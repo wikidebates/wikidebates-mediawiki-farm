@@ -260,8 +260,18 @@ describe( 'errors and block ergonomics', () => {
 		const $list = list();
 		const $first = block( 'First', 1 ).appendTo( $list );
 		$( '<div class="instanceAddAbove"><a class="addAboveButton"></a></div>' ).appendTo( $first.children( '.multipleTemplateInstanceTable' ) );
+		const $add = $first.find( '.addAboveButton' );
+		const $remove = $first.find( '.removeButton' );
+		const existingHandler = jest.fn();
+		$add.on( 'click', existingHandler );
 		mw.pageFormsInstances.update( $list );
 		const $actions = $first.children( '.pf-instance-actions' );
+		expect( $actions.children( '.pf-instance-control' ) ).toHaveLength( 4 );
+		expect( $actions.children( '.instanceAddAbove, .instanceRemove' ) ).toHaveLength( 0 );
+		expect( $actions.children( '.addAboveButton' )[ 0 ] ).toBe( $add[ 0 ] );
+		expect( $actions.children( '.removeButton' )[ 0 ] ).toBe( $remove[ 0 ] );
+		$add.trigger( 'click' );
+		expect( existingHandler ).toHaveBeenCalledTimes( 1 );
 		const $table = $first.children( '.multipleTemplateInstanceTable' );
 		expect( $table.children().toArray().map( ( child ) => child.className ) ).toEqual( [ 'instanceRearranger', 'instanceMain' ] );
 		expect( $actions[ 0 ].nextElementSibling ).toBe( $table[ 0 ] );
@@ -278,6 +288,7 @@ describe( 'errors and block ergonomics', () => {
 		expect( $actions.find( '.pf-instance-up' ).prop( 'disabled' ) ).toBe( true );
 		expect( $second.find( '.pf-instance-down' ).prop( 'disabled' ) ).toBe( true );
 		expect( $first.find( '.pf-instance-actions' ) ).toHaveLength( 1 );
+		expect( $actions.children( '.pf-instance-control' ) ).toHaveLength( 4 );
 		expect( $actions.find( 'svg.pf-instance-icon' ) ).toHaveLength( 2 );
 		expect( $actions.find( '.pf-instance-up' ).text() ).toBe( '\u2191' );
 		expect( $actions.find( '.pf-instance-down' ).text() ).toBe( '\u2193' );

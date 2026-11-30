@@ -72,9 +72,17 @@ def check_instance_geometry(page, mobile):
 	}""")
 	page.add_script_tag(path=str(libs / 'PF_instances.js'))
 	page.evaluate("mw.pageFormsInstances.update(jQuery('#pfForm'))")
-	# Model site/skin styles that suppress SVG or reset button text size.
-	# Movement icons must still actually paint, not merely exist in the DOM.
-	page.add_style_tag(content='#pfForm button svg { display: none !important; } #pfForm button { font-size: 0; }')
+	# Model site/skin styles that suppress SVG, reset native buttons, or
+	# independently position legacy action wrappers. The compact toolbar
+	# must be independent of those selectors and keep all actions together.
+	page.add_style_tag(content="""
+		#pfForm button svg { display: none !important; }
+		#pfForm button { font-size: 0; float: left; margin-right: auto; }
+		#pfForm .instanceAddAbove, #pfForm .instanceRemove {
+			position: absolute !important; top: -11px; right: 4px;
+		}
+		#pfForm .instanceAddAbove { right: 38px; }
+	""")
 	# Styles are loaded into an already rendered document in this harness.
 	# Wait for CSS transitions before sampling geometry, just as a user sees
 	# the settled form. All related rectangles are then read atomically.
@@ -95,7 +103,7 @@ def check_instance_geometry(page, mobile):
 			const handle = grid.querySelector(':scope > .instanceRearranger');
 			const rect = node => node.getBoundingClientRect().toJSON();
 			return {toolbar: rect(toolbar), grid: rect(grid), field: rect(field), handle: rect(handle),
-				buttons: Array.from(toolbar.querySelectorAll(':scope > button, :scope > div > a'))
+				buttons: Array.from(toolbar.querySelectorAll(':scope > .pf-instance-control'))
 					.filter(button => button.getClientRects().length)
 					.map(button => ({ ...rect(button), name: button.className }))};
 		}""")
@@ -110,7 +118,8 @@ def check_instance_geometry(page, mobile):
 		else:
 			h = geometry['handle']
 			assert h and h['width'] == 8 and abs(h['height'] - f['height']) <= 1, ('handle distorts grid', instance_id, h, f)
-		buttons = toolbar.locator(':scope > button:visible, :scope > div > a:visible').all()
+		assert toolbar.locator(':scope > .instanceAddAbove, :scope > .instanceRemove').count() == 0
+		buttons = toolbar.locator(':scope > .pf-instance-control:visible').all()
 		assert len(buttons) == (2 if instance_id == 'inner' else 4)
 		# Read all positions in a single rendering snapshot (the selector's
 		# order is not a layout invariant). The toolbar must not overlap.
@@ -135,12 +144,16 @@ def check_instance_geometry(page, mobile):
 				assert button.locator('svg.pf-instance-icon').count() == 1
 		assert len(rects) == len(buttons)
 		rects.sort(key=lambda rect: rect['x'])
+		assert abs(t['x'] + t['width'] - (g['x'] + g['width'])) <= 1, ('toolbar not right-aligned', instance_id, mobile, t, g)
+		assert abs(t['width'] - sum(rect['width'] for rect in rects) - 2 * (len(rects) - 1)) <= 1, ('toolbar not compact', instance_id, mobile, t, rects)
+		expected_order = ['addAboveButton', 'removeButton'] if instance_id == 'inner' else ['pf-instance-up', 'pf-instance-down', 'addAboveButton', 'removeButton']
+		assert all(expected in rect['name'].split() for expected, rect in zip(expected_order, rects)), ('action order', instance_id, rects)
 		previous = None
 		for rect in rects:
 			assert rect['width'] == (44 if mobile else 32) and rect['height'] == (44 if mobile else 32), (instance_id, mobile, rects)
 			assert rect['x'] >= t['x'] - 1 and rect['x'] + rect['width'] <= t['x'] + t['width'] + 1, (instance_id, mobile, rects, t)
 			if previous:
-				assert rect['x'] >= previous['x'] + previous['width'] - 1 and abs(rect['y'] - previous['y']) <= 1, ('actions overlap or wrap', instance_id, mobile, rects, t)
+				assert abs(rect['x'] - previous['x'] - previous['width'] - 2) <= 1 and abs(rect['y'] - previous['y']) <= 1, ('actions not adjacent', instance_id, mobile, rects, t)
 			previous = rect
 	assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'Horizontal overflow'
 	# Reordering retains all existing layout nodes and their content.
@@ -253,5 +266,5 @@ with sync_playwright() as p:
 		check_instance_geometry(layout, mobile)
 		layout.close()
 	assert not errors, '\n'.join(errors)
-	print(json.dumps({'browser':browser.version, 'checks': ['visible-only initialization', 'offscreen value retained', 'scroll initialization', 'invalid submit prevented', 'error focus', 'progressive repair', 'undo restores values', 'composition and focus', 'single valid submission', 'full stylesheet desktop/mobile geometry', 'nested and collapsed instances', 'no toolbar/field overlap', 'movement glyphs visibly painted even with SVG suppressed'], 'page_errors':errors}, indent='\t'))
+	print(json.dumps({'browser':browser.version, 'checks': ['visible-only initialization', 'offscreen value retained', 'scroll initialization', 'invalid submit prevented', 'error focus', 'progressive repair', 'undo restores values', 'composition and focus', 'single valid submission', 'full stylesheet desktop/mobile geometry', 'nested and collapsed instances', 'no toolbar/field overlap', 'movement glyphs visibly painted even with SVG suppressed', 'all actions adjacent and aligned at right edge'], 'page_errors':errors}, indent='\t'))
 	browser.close()
