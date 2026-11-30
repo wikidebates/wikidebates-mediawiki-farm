@@ -33,15 +33,35 @@ $wgMainCacheType = CACHE_NONE;
 $wgParserCacheType = CACHE_NONE;
 $wgMessageCacheType = CACHE_NONE;
 $wgJobRunRate = 0;
-$wgDefaultSkin = 'vector-2022';
 $wgVectorResponsive = true;
 $wgPageFormsHeightForMinimizingInstances = -1;
 $wgGroupPermissions['*']['edit'] = true;
-wfLoadSkin( 'Vector' );
 wfLoadExtension( 'VisualEditor' );
 wfLoadExtension( 'VEForAll' );
 wfLoadExtension( 'PageFormsWikidebates' );
 PHP
+case "${PF_TEST_SKIN:-vector-2022}" in
+	vector-2022)
+		cat >> "$config/LocalSettings.php" <<'PHP'
+$wgDefaultSkin = 'vector-2022';
+wfLoadSkin( 'Vector' );
+PHP
+		;;
+	minerva)
+		# The private fork's runner must supply its pinned skin locally.
+		test -f skins/MinervaNeue/skin.json
+		test -f extensions/MobileFrontend/extension.json
+		cat >> "$config/LocalSettings.php" <<'PHP'
+$wgDefaultSkin = 'minerva';
+wfLoadExtension( 'MobileFrontend' );
+wfLoadSkin( 'MinervaNeue' );
+PHP
+		;;
+	*)
+		echo "Unsupported test skin" >&2
+		exit 2
+		;;
+esac
 export MW_CONFIG_FILE="$config/LocalSettings.php"
 php maintenance/run.php update --quick
 

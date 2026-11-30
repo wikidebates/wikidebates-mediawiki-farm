@@ -10,7 +10,8 @@ origin = os.environ['PF_TEST_ORIGIN'].rstrip('/')
 assert urlparse(origin).hostname in ('127.0.0.1', 'localhost'), 'Disposable loopback wiki required'
 artifacts = Path(os.environ['PF_ARTIFACT_DIR'])
 artifacts.mkdir(parents=True, exist_ok=True)
-skin = 'vector-2022'
+skin = os.environ.get('PF_TEST_SKIN', 'vector-2022')
+assert skin in ('vector-2022', 'minerva'), 'Unsupported test skin'
 
 
 def measure(page, expected_count, mobile):
@@ -90,6 +91,10 @@ def check_painted_icons(page):
 
 def run_case(browser, mobile):
 	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
+	# Block incidental non-loopback requests (e.g. skin links or images).
+	context.route('**/*', lambda route: route.continue_()
+		if urlparse(route.request.url).hostname in ('127.0.0.1', 'localhost', None)
+		else route.abort())
 	page = context.new_page()
 	label = 'mobile' if mobile else 'desktop'
 	errors = []
@@ -113,7 +118,7 @@ def run_case(browser, mobile):
 		page.wait_for_function("window.mw && mw.loader.getState('ext.pageforms.main') === 'ready'")
 		page.wait_for_function("document.querySelectorAll('#pfForm .multipleTemplateInstance > .pf-instance-actions').length === 3")
 		assert page.evaluate("mw.config.get('skin')") == skin
-		assert page.locator('body').evaluate("(body) => body.classList.contains('skin-vector-2022')")
+		assert page.locator('body').evaluate("(body, skin) => body.classList.contains('skin-' + skin)", skin)
 		page.evaluate("async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); }")
 		initial = check_layout(page, 3, mobile)
 		(artifacts / (label + '-geometry.json')).write_text(json.dumps(initial, indent='\t'), encoding='utf-8')
@@ -149,6 +154,8 @@ with sync_playwright() as playwright:
 	engine = os.environ.get('PF_BROWSER', 'chromium')
 	if engine == 'firefox':
 		browser = playwright.firefox.launch(headless=True)
+	elif engine == 'webkit':
+		browser = playwright.webkit.launch(headless=True)
 	else:
 		browser = playwright.chromium.launch(headless=True, executable_path=os.environ.get('CHROMIUM') or None, args=['--no-sandbox'])
 	try:

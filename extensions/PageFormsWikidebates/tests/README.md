@@ -11,6 +11,10 @@ field width and add/move/remove/undo in Chromium and Firefox, both at desktop
 and narrow touch viewports. Screenshots, measured geometry and served CSS are
 saved as CI artifacts. The older synthetic smoke test remains complementary.
 
+The same test accepts `PF_TEST_SKIN=minerva` inside the private MinervaNeue
+repository's isolated runner, with the exact gitlink mounted locally. The
+private source must never be copied into public CI artifacts or this repository.
+
 A passing Vector run does not certify the private MinervaNeue fork, real wiki
 CSS (MediaWiki:Common.css, skin CSS, user CSS), actual VisualEditor conversion,
 or the production reverse proxy. Do not describe the narrow Vector viewport
