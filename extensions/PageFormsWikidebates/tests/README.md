@@ -316,3 +316,9 @@ The receipt of a successful native publication remains authoritative.
 The authenticated disposable HTTP browser test also checks the recovery banner
 in light and dark skins, its mobile targets, separate new edits during a
 recovery offer, and the actual native form POST and publication receipt.
+
+The reversible removal placeholder is styled in the instance script's module.
+It stays at the removed block's location until undone or acknowledged by a
+save. The live status is separate from the undo button. Real rendered browser
+tests cover light/dark contrast, compact height, touch targets, separation
+from neighboring floating toolbars, focus, and restoration of field values.

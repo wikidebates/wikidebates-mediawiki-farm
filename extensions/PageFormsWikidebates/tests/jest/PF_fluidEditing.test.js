@@ -222,7 +222,13 @@ describe( 'errors and block ergonomics', () => {
 		mw.pageFormsInstances.remove( $item );
 		expect( context.$form.serialize() ).not.toContain( 'Unsaved' );
 		expect( $list.children( '.multipleTemplateInstance' ) ).toHaveLength( 0 );
-		$list.find( '.pf-instance-undo button' ).trigger( 'click' );
+		const $notice = $list.children( '.pf-instance-undo' );
+		expect( $notice.find( '[role="status"]' ).text() ).toBe( 'pf-instance-removed' );
+		expect( $notice.find( '[role="status"] button' ) ).toHaveLength( 0 );
+		expect( $notice.find( 'button' ).attr( 'type' ) ).toBe( 'button' );
+		expect( document.activeElement ).toBe( $notice.find( 'button' )[ 0 ] );
+		$notice.find( 'button' ).trigger( 'click' );
+		expect( $list.children( '.pf-instance-undo' ) ).toHaveLength( 0 );
 		expect( $list.children( '.multipleTemplateInstance' )[ 0 ] ).toBe( node );
 		expect( $item.find( 'textarea' ).val() ).toBe( 'Unsaved citation' );
 	} );

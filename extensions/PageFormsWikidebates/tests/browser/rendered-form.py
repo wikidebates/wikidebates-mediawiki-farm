@@ -293,6 +293,51 @@ def check_missing_toolbar_styles(page):
 	return result
 
 
+def check_undo_notice(page, mobile, label):
+	instances = page.locator('#pfForm .multipleTemplateList > .multipleTemplateInstance')
+	before = instances.locator('[name$="[Name]"]').evaluate_all('(nodes) => nodes.map(node => node.value)')
+	instances.nth(1).locator(':scope > .pf-instance-actions > .removeButton').click()
+	assert instances.count() == len(before) - 1
+	notice = page.locator('#pfForm .pf-instance-undo')
+	button = notice.locator('button')
+	assert notice.locator('[role="status"]').inner_text() == 'Bloc retiré.'
+	assert button.inner_text() == 'Annuler'
+	assert notice.locator('[role="status"] button').count() == 0
+	assert button.evaluate('(el) => document.activeElement === el')
+	geometry = notice.evaluate("""el => {
+		const rect = node => node.getBoundingClientRect().toJSON();
+		const button = el.querySelector('button');
+		const message = el.querySelector('[role="status"]');
+		const style = getComputedStyle(el);
+		const buttonStyle = getComputedStyle(button);
+		const luminance = color => color.match(/[\\d.]+/g).slice(0, 3).map(Number)
+			.map(n => n / 255).map(n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)
+			.reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0);
+		const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+		return {notice: rect(el), button: rect(button), message: rect(message),
+			display: style.display, border: style.borderTopStyle,
+			contrast: contrast(luminance(buttonStyle.color), luminance(style.backgroundColor)),
+			previous: rect(el.previousElementSibling),
+			nextToolbar: rect(el.nextElementSibling.querySelector('.pf-instance-actions'))};
+	}""")
+	n, b, m = geometry['notice'], geometry['button'], geometry['message']
+	assert geometry['display'] == 'flex' and geometry['border'] == 'solid', geometry
+	assert geometry['contrast'] >= 4.5, geometry
+	assert b['height'] >= (44 if mobile else 32), geometry
+	assert n['height'] <= (60 if mobile else 48), geometry
+	assert b['left'] >= m['right'] - 1 or b['top'] >= m['bottom'] - 1, geometry
+	assert b['right'] <= n['right'] and b['bottom'] <= n['bottom'], geometry
+	assert n['top'] >= geometry['previous']['bottom'] - 1, geometry
+	assert n['bottom'] <= geometry['nextToolbar']['top'] + 1, geometry
+	notice.screenshot(path=str(artifacts / (label + '-undo.png')), animations='disabled')
+	page.locator('#pfForm .multipleTemplateList').first.screenshot(
+		path=str(artifacts / (label + '-undo-list.png')), animations='disabled')
+	button.click()
+	assert notice.count() == 0
+	assert instances.locator('[name$="[Name]"]').evaluate_all('(nodes) => nodes.map(node => node.value)') == before
+	return geometry
+
+
 def run_case(browser, mobile):
 	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
 	# Block incidental non-loopback requests (e.g. skin links or images).
@@ -322,6 +367,8 @@ def run_case(browser, mobile):
 			'modules': 'ext.pageforms.main', 'only': 'styles', 'skin': skin, 'lang': 'fr'
 		}))
 		assert main.ok and '.pf-instance-control' in main.text(), 'Toolbar CSS missing from main module'
+		assert '.pf-instance-undo-message' in main.text(), 'Undo CSS missing from main module'
+		assert '.pf-instance-undo-message' not in css, 'Undo CSS must travel with the instance script'
 		(artifacts / (label + '-resource-loader-main.css')).write_text(main.text(), encoding='utf-8')
 		response = page.goto(url, wait_until='load')
 		assert response and response.ok, 'Form HTTP error'
@@ -346,6 +393,8 @@ def run_case(browser, mobile):
 		missing = check_missing_toolbar_styles(page)
 		(artifacts / (label + '-missing-css.json')).write_text(json.dumps(missing, indent='\t'), encoding='utf-8')
 		check_layout(page, 3, mobile)
+		undo_light = check_undo_notice(page, mobile, label + '-light')
+		check_layout(page, 3, mobile)
 		# The supplied screenshot is in dark mode. Test the actual skin's
 		# night palette, not hardcoded substitute colors.
 		page.evaluate("""() => {
@@ -358,6 +407,10 @@ def run_case(browser, mobile):
 		check_painted_icons(page)
 		page.locator('#pfForm .multipleTemplateList').first.screenshot(path=str(artifacts / (label + '-night-instances.png')), animations='disabled')
 		page.screenshot(path=str(artifacts / (label + '-night-form.png')), full_page=True, animations='disabled')
+		undo_dark = check_undo_notice(page, mobile, label + '-night')
+		check_layout(page, 3, mobile)
+		(artifacts / (label + '-undo-geometry.json')).write_text(
+			json.dumps({'light': undo_light, 'dark': undo_dark}, indent='\t'), encoding='utf-8')
 
 		instances = page.locator('#pfForm .multipleTemplateList > .multipleTemplateInstance')
 		# Wikidebates renders its single-line text input as an autogrowing textarea.
