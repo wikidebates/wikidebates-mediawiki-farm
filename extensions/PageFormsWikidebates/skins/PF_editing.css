@@ -1,6 +1,5 @@
 /* In-flow feedback only. No sticky/fixed action bar. */
-.pf-dependent-status,
-.pf-instance-undo {
+.pf-dependent-status {
 	margin-block: 0.5em;
 }
 
@@ -31,20 +30,12 @@
 	stroke-width: 2;
 }
 
-.pf-instance-undo button,
 .pf-dependent-status button,
 .pf-widget-retry {
 	font: inherit;
 	min-height: 2.25em;
 	margin-inline-end: 0.4em;
 	cursor: pointer;
-}
-
-/* Recovery presentation is bundled with PF_drafts.js. */
-@media (hover: none) and (pointer: coarse) {
-	.pf-instance-undo button {
-		min-height: 44px;
-	}
 }
 
 #pf-error-summary button {

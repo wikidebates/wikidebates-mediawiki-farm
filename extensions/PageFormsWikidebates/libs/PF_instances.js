@@ -117,8 +117,12 @@
 		const $form = $instance.closest( 'form' );
 		const $list = $instance.parent();
 		const id = ++sequence;
-		const $notice = $( '<div>' ).addClass( 'pf-instance-undo' ).attr( 'role', 'status' )
-			.text( mw.msg( 'pf-instance-removed' ) ).insertBefore( $instance );
+		const $notice = $( '<div>' ).addClass( 'pf-instance-undo' ).insertBefore( $instance );
+		const $status = $( '<span>' ).addClass( 'pf-instance-undo-message' )
+			.attr( 'role', 'status' ).appendTo( $notice );
+		$status.text( mw.msg( 'pf-instance-removed' ) );
+		// Keep the interactive control outside the live status region.
+		$notice.append( document.createTextNode( ' ' ) );
 		$instance.find( 'select' ).each( function () {
 			if ( $( this ).data( 'select2' ) ) {
 				$( this ).select2( 'close' );
@@ -128,7 +132,8 @@
 		mw.pageFormsDependencies.cancel( $instance );
 		$instance.addClass( 'pf-removed-instance' ).detach();
 		removed.set( id, { $instance, $notice, $form } );
-		const $undo = $( '<button>' ).attr( 'type', 'button' ).text( mw.msg( 'pf-instance-undo' ) ).appendTo( $notice );
+		const $undo = $( '<button>' ).attr( 'type', 'button' )
+			.addClass( 'pf-instance-undo-action' ).text( mw.msg( 'pf-instance-undo' ) ).appendTo( $notice );
 		$undo.on( 'click', () => {
 			const maximum = Number( $list.attr( 'maximumInstances' ) );
 			if ( maximum && listItems( $list ).length >= maximum ) {

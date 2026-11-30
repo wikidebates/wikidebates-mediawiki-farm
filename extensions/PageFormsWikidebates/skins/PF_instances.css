@@ -168,3 +168,73 @@
 		grid-column: 1;
 	}
 }
+
+/* Keep the undo placeholder at the removed block's position, not in a
+ * temporary toast. Its styles travel with the script that creates it. */
+#pfForm .pf-instance-undo,
+.multipleTemplateList > .pf-instance-undo {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 0.25rem 0.75rem;
+	min-width: 0;
+	margin: 0.5rem 0;
+	padding: 2px 6px;
+	padding-inline-start: 0.75rem;
+	border: 1px solid var( --border-color-subtle, #c8ccd1 );
+	border-radius: 6px;
+	background: var( --background-color-base, #fff );
+	color: var( --color-base, #202122 );
+	font-size: 0.875rem;
+	line-height: 1.4;
+}
+
+#pfForm .pf-instance-undo-message,
+.multipleTemplateList > .pf-instance-undo .pf-instance-undo-message {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+#pfForm .pf-instance-undo > button,
+.multipleTemplateList > .pf-instance-undo > button {
+	box-sizing: border-box;
+	flex: 0 1 auto;
+	min-height: 32px;
+	min-width: 0;
+	max-width: 100%;
+	margin: 0;
+	margin-inline-start: auto;
+	padding: 0.25em 0.75em;
+	background: transparent;
+	color: inherit;
+	border: 1px solid var( --border-color-subtle, #a2a9b1 );
+	border-radius: 4px;
+	font: inherit;
+	font-weight: 600;
+	line-height: 1.4;
+	cursor: pointer;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+#pfForm .pf-instance-undo > button:hover,
+.multipleTemplateList > .pf-instance-undo > button:hover {
+	background: var( --background-color-interactive-subtle, #eaecf0 );
+	text-decoration: underline;
+}
+
+#pfForm .pf-instance-undo > button:focus-visible,
+.multipleTemplateList > .pf-instance-undo > button:focus-visible {
+	outline: 2px solid var( --border-color-progressive, #36c );
+	outline-offset: 1px;
+}
+
+@media (max-width: 720px), (pointer: coarse) {
+	#pfForm .pf-instance-undo > button,
+	.multipleTemplateList > .pf-instance-undo > button {
+		min-height: 44px;
+	}
+}
