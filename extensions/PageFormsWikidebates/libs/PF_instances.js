@@ -24,6 +24,9 @@
 				const $table = $instance.children( '.multipleTemplateInstanceTable' );
 				let $actions = $table.children( '.pf-instance-actions' );
 				const $controls = $table.add( $actions );
+				// Older/custom layouts may render their action anchors directly.
+				$controls.children( 'a.removeButton' ).wrap( '<div class="instanceRemove"></div>' );
+				$controls.children( 'a.addAboveButton' ).wrap( '<div class="instanceAddAbove"></div>' );
 				const $remove = $controls.children( '.instanceRemove' ).children( 'a.removeButton' );
 				if ( !$remove.length || $instance.closest( '.multipleTemplateStarter' ).length ) {
 					return;
