@@ -47,14 +47,14 @@ def check_instance_geometry(page, mobile):
 		<div class="multipleTemplateWrapper"><div class="multipleTemplateList">
 			<div class="multipleTemplateInstance" id="outer"><div class="multipleTemplateInstanceTable">
 				<div class="instanceRearranger"></div>
-				<div class="instanceMain"><div class="pf-formlayout"><textarea style="width:100%;box-sizing:border-box">First</textarea></div>
+				<div class="instanceMain"><p></p><div class="pf-formlayout"><textarea style="width:100%;box-sizing:border-box">First</textarea></div>
 					<div class="multipleTemplateWrapper"><div class="multipleTemplateList">
 						<div class="multipleTemplateInstance" id="inner"><div class="multipleTemplateInstanceTable">
-							<div class="instanceRearranger"></div><div class="instanceMain"><textarea style="width:100%;box-sizing:border-box">Nested</textarea></div>
+							<div class="instanceRearranger"></div><div class="instanceMain"><p></p><textarea style="width:100%;box-sizing:border-box">Nested</textarea><p></p></div>
 							<div class="instanceAddAbove"><a class="addAboveButton"></a></div><div class="instanceRemove"><a class="removeButton"></a></div>
 						</div></div>
 					</div></div>
-				</div><div class="instanceAddAbove"><a class="addAboveButton"></a></div><div class="instanceRemove"><a class="removeButton"></a></div>
+				<p></p></div><div class="instanceAddAbove"><a class="addAboveButton"></a></div><div class="instanceRemove"><a class="removeButton"></a></div>
 			</div></div>
 			<div class="multipleTemplateInstance minimized" id="collapsed"><div class="multipleTemplateInstanceTable">
 				<div class="instanceRearranger"></div><div class="fieldValuesDisplay">Collapsed summary</div>
@@ -184,6 +184,16 @@ def check_instance_geometry(page, mobile):
 	}""")
 	assert wrapped['toolbar']['bottom'] <= wrapped['grid']['top'] + 1, ('wrapped actions overlap fields', wrapped)
 	page.locator('#inner').evaluate("(el) => { el.style.removeProperty('width'); }")
+	# Empty paragraphs from parsed forms must not create vertical gaps.
+	assert page.evaluate("""() => {
+		const main = document.querySelector('#outer > .multipleTemplateInstanceTable > .instanceMain');
+		const nested = document.querySelector('#inner > .multipleTemplateInstanceTable > .instanceMain');
+		return [main, nested].every(el => {
+			const paragraphs = [...el.querySelectorAll(':scope > p')];
+			return paragraphs.length === 2 && paragraphs.every(p => getComputedStyle(p).display === 'none') &&
+				Math.abs(el.children[1].getBoundingClientRect().top - el.getBoundingClientRect().top) <= 1;
+		});
+	}"""), 'Empty paragraphs reserve space'
 	# Reordering retains all existing layout nodes and their content.
 	page.locator('#collapsed > .pf-instance-actions > .pf-instance-up').click()
 	assert page.locator('.multipleTemplateList > .multipleTemplateInstance').first.get_attribute('id') == 'collapsed'
