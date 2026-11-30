@@ -205,3 +205,7 @@
 	path = extensions/Interlanguage
 	url = https://github.com/wikidebates/Interlanguage.git
 	branch = main
+[submodule "extensions/WikidebatesExercises"]
+	path = extensions/WikidebatesExercises
+	url = git@github.com:wikidebates/wikidebates-exercises.git
+	branch = main
