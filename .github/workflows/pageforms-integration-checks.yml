@@ -11,13 +11,27 @@
 			],
 			"paths": [
 				"extensions/PageFormsWikidebates/**",
-				".github/workflows/pageforms-integration-checks.yml"
+				".github/workflows/pageforms-integration-checks.yml",
+				"skins/Vector",
+				"skins/MinervaNeue",
+				"extensions/VEForAll",
+				"extensions/VisualEditor",
+				".gitmodules",
+				"composer.json",
+				"composer.lock"
 			]
 		},
 		"pull_request": {
 			"paths": [
 				"extensions/PageFormsWikidebates/**",
-				".github/workflows/pageforms-integration-checks.yml"
+				".github/workflows/pageforms-integration-checks.yml",
+				"skins/Vector",
+				"skins/MinervaNeue",
+				"extensions/VEForAll",
+				"extensions/VisualEditor",
+				".gitmodules",
+				"composer.json",
+				"composer.lock"
 			]
 		},
 		"workflow_dispatch": {}
@@ -124,6 +138,68 @@
 					"run": "bash extensions/PageFormsWikidebates/tests/ci/php-integration.sh",
 					"env": {
 						"PF_CI_ENABLE_SMW": "1"
+					}
+				}
+			]
+		},
+		"rendered_form": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 25,
+			"strategy": {
+				"fail-fast": false,
+				"matrix": {
+					"browser": [
+						"chromium",
+						"firefox"
+					]
+				}
+			},
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"name": "Checkout actual pinned public skin and editor forks",
+					"run": "git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- skins/Vector extensions/VisualEditor extensions/VEForAll\nfor path in skins/Vector extensions/VisualEditor extensions/VEForAll; do\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\"\ndone\n# MinervaNeue is private: never substitute upstream and call it the Wikidebates fork.\necho 'Private MinervaNeue skin not exercised by this public CI job.'"
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring,intl,sqlite3,pdo_sqlite,gd,zip,curl,xml",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Install browser test driver",
+					"run": "python3 -m venv /tmp/pf-browser\n/tmp/pf-browser/bin/pip install playwright==1.57.0\nif [ \"$PF_BROWSER\" = firefox ]; then\n\t/tmp/pf-browser/bin/python -m playwright install --with-deps firefox\nfi",
+					"env": {
+						"PF_BROWSER": "${{ matrix.browser }}"
+					}
+				},
+				{
+					"name": "Exercise PHP-generated form and actual ResourceLoader styles",
+					"run": "bash extensions/PageFormsWikidebates/tests/ci/rendered-form.sh",
+					"env": {
+						"PF_BROWSER": "${{ matrix.browser }}",
+						"PF_BROWSER_PYTHON": "/tmp/pf-browser/bin/python",
+						"PF_ARTIFACT_DIR": "${{ runner.temp }}/pf-rendered-form"
+					}
+				},
+				{
+					"name": "Publish rendered form screenshots and diagnostics",
+					"if": "always()",
+					"uses": "actions/upload-artifact@v5",
+					"with": {
+						"name": "pageforms-rendered-${{ matrix.browser }}",
+						"path": "${{ runner.temp }}/pf-rendered-form",
+						"if-no-files-found": "warn",
+						"retention-days": 7
 					}
 				}
 			]
