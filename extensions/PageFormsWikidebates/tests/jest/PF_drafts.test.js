@@ -292,6 +292,16 @@ test( 'a tracked dirty editor is converted before draft capture', async () => {
 	expect( localStorage.getItem( controller.key ) ).toContain( 'Changed wiki text' );
 } );
 
+test( 'a dirty editor at pagehide never overwrites a complete local draft with stale source', async () => {
+	bind();
+	$( '#body' ).val( 'Last complete copy' );
+	await controller.save();
+	const before = localStorage.getItem( controller.key );
+	$( '#body' ).addClass( 'visualeditor ve-for-all-waiting-for-update' ).val( 'Stale source' );
+	window.dispatchEvent( new Event( 'pagehide' ) );
+	expect( localStorage.getItem( controller.key ) ).toBe( before );
+} );
+
 test( 'undoing all edits clears the tab draft silently', async () => {
 	bind();
 	const original = $( '#body' ).val();

@@ -120,15 +120,15 @@
 		height: 44px;
 	}
 
-	.multipleTemplateInstance .multipleTemplateInstanceTable:has( > .pf-instance-actions ) {
+	.multipleTemplateInstance .multipleTemplateInstanceTable.pf-instance-has-actions {
 		grid-template-columns: minmax( 0, 1fr );
 	}
 
-	.multipleTemplateInstanceTable:has( > .pf-instance-actions ) > .instanceRearranger {
+	.multipleTemplateInstanceTable.pf-instance-has-actions > .instanceRearranger {
 		display: none;
 	}
 
-	.multipleTemplateInstanceTable:has( > .pf-instance-actions ) > .fieldValuesDisplay {
+	.multipleTemplateInstanceTable.pf-instance-has-actions > .fieldValuesDisplay {
 		grid-column: 1;
 	}
 }

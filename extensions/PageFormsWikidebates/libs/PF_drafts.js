@@ -407,11 +407,15 @@
 			try {
 				// Only dirty VEForAll fields need conversion; never write editor HTML.
 				await bounded( () => mw.pageFormsActivateVEFields( undefined, $form ) );
-				if ( enabled && !frozen && !$form.data( 'pfSubmissionPending' ) && !unsyncedEditors() ) {
+				if ( enabled && !frozen && !$form.data( 'pfSubmissionPending' ) ) {
+					if ( unsyncedEditors() ) {
+						throw new Error( 'VisualEditor still has unsynchronized content' );
+					}
 					if ( mw.pageFormsEditState.isDirty( $form ) ) {
 						put( drafts.capture( $form ) );
 					} else {
 						clearOwn();
+						message( 'pf-draft-cleared' );
 					}
 				}
 			} catch ( error ) {

@@ -22,15 +22,14 @@
 				const $instance = $( this );
 				// Only operate on this instance, not its nested instances or starter.
 				const $table = $instance.children( '.multipleTemplateInstanceTable' );
-				const own = ( selector ) => $table.find( selector ).filter( function () {
-					return $( this ).closest( '.multipleTemplateInstance' )[ 0 ] === $instance[ 0 ];
-				} );
-				const $remove = own( 'a.removeButton' );
+				let $actions = $table.children( '.pf-instance-actions' );
+				const $controls = $table.add( $actions );
+				const $remove = $controls.children( '.instanceRemove' ).children( 'a.removeButton' );
 				if ( !$remove.length || $instance.closest( '.multipleTemplateStarter' ).length ) {
 					return;
 				}
 				$instance.attr( 'data-instance-order', index );
-				const $add = own( 'a.addAboveButton' );
+				const $add = $controls.children( '.instanceAddAbove' ).children( 'a.addAboveButton' );
 				$add.add( $remove ).each( function () {
 					const $button = $( this );
 					const label = mw.msg( $button.hasClass( 'removeButton' ) ? 'pf_formedit_remove' : 'pf_formedit_addanotherabove' );
@@ -42,9 +41,9 @@
 							}
 						} );
 				} );
-				let $actions = $table.children( '.pf-instance-actions' );
 				if ( !$actions.length ) {
 					$actions = $( '<div>' ).addClass( 'pf-instance-actions' ).prependTo( $table );
+					$table.addClass( 'pf-instance-has-actions' );
 					[ [ -1, 'pf-instance-up' ], [ 1, 'pf-instance-down' ] ].forEach( ( action ) => {
 						const label = mw.msg( action[ 1 ] );
 						$( '<button>' ).attr( { type: 'button', title: label, 'aria-label': label } )

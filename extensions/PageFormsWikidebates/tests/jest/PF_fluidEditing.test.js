@@ -274,6 +274,19 @@ describe( 'errors and block ergonomics', () => {
 		expect( $first.find( '.pf-instance-actions' ) ).toHaveLength( 1 );
 	} );
 
+	test( 'grouping outer actions never moves controls from a nested starter', () => {
+		const $list = list();
+		const $outer = block( 'Outer', 1 ).appendTo( $list );
+		const $starter = $( '<div class="multipleTemplateWrapper"><div class="multipleTemplateList">' +
+			'<div class="multipleTemplateStarter"><div class="multipleTemplateInstanceTable">' +
+			'<div class="instanceAddAbove"><a class="addAboveButton"></a></div><div class="instanceRemove"><a class="removeButton"></a></div>' +
+			'</div></div></div></div>' ).appendTo( $outer.find( '.instanceMain' ) );
+		mw.pageFormsInstances.update( $list );
+		expect( $starter.find( '.removeButton, .addAboveButton' ) ).toHaveLength( 2 );
+		expect( $outer.children( '.multipleTemplateInstanceTable' ).children( '.pf-instance-actions' ).find( '.removeButton' ) ).toHaveLength( 1 );
+		expect( $starter.find( '.pf-instance-actions' ) ).toHaveLength( 0 );
+	} );
+
 	test( 'read-only blocks do not acquire new editing controls', () => {
 		const $item = block( 'Read only' ).appendTo( list() );
 		$item.find( '.removeButton' ).remove();
