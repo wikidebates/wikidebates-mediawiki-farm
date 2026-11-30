@@ -17,6 +17,13 @@ removes the toolbar rules after initialization and checks that even the unstyled
 actions cannot expand to two full-width SVG viewports. It also checks dark mode.
 The static stylesheet retains only a bounded SVG rule for old cached JS.
 
+The compact action group straddles the instance's top border with an in-flow
+negative margin, not absolute positioning. It reserves enough inter-instance
+space, retains 44px touch targets, uses 28px desktop targets, and can wrap
+without hiding fields. Browser assertions measure the protrusion, the first
+field's offset, separation between adjacent instances, and actual hit testing.
+Screenshots cover the list and whole form so the floating row is not cropped.
+
 The same test accepts `PF_TEST_SKIN=minerva` inside the private MinervaNeue
 repository's isolated runner, with the exact gitlink mounted locally. The
 private source must never be copied into public CI artifacts or this repository.

@@ -25,7 +25,7 @@ def measure(page, expected_count, mobile):
 			const controls = Array.from(toolbar.querySelectorAll(':scope > .pf-instance-control'))
 				.filter(node => node.getClientRects().length);
 			return {
-				toolbar: rect(toolbar), grid: rect(grid), main: rect(main),
+				instance: rect(instance), toolbar: rect(toolbar), grid: rect(grid), main: rect(main),
 				display: getComputedStyle(toolbar).display,
 				fieldGrid: getComputedStyle(grid).display,
 				controls: controls.map(node => ({
@@ -42,17 +42,25 @@ def measure(page, expected_count, mobile):
 def check_layout(page, count, mobile):
 	data = measure(page, count, mobile)
 	assert len(data) == count, data
-	size = 44 if mobile else 32
+	size = 44 if mobile else 28
+	lift = 24 if mobile else 16
 	for index, item in enumerate(data):
 		t, g, f = item['toolbar'], item['grid'], item['main']
 		buttons = item['controls']
+		box = item['instance']
+		assert abs(t['top'] - box['top'] + lift) <= 1, ('toolbar not straddling top edge', item)
+		assert t['bottom'] > box['top'], ('toolbar completely outside instance', item)
+		assert abs(t['height'] - size - 4) <= 1, ('toolbar height', item)
+		assert g['top'] - box['top'] <= (29 if mobile else 21), ('excessive space above fields', item)
+		if index:
+			assert t['top'] >= data[index - 1]['instance']['bottom'] + 5, ('toolbar overlaps previous instance', item)
 		assert item['display'] == 'flex' and item['fieldGrid'] == 'grid', item
 		assert len(buttons) == (4 if count > 1 else 2), item
 		assert t['y'] + t['height'] <= g['y'] + 1, ('toolbar overlaps field grid', item)
 		assert abs(t['right'] - g['right']) <= 1, ('toolbar not right aligned', item)
 		assert f['width'] >= g['width'] - (1 if mobile else 25), ('fields narrowed', item)
 		assert abs(f['y'] - g['y']) <= 1, ('field row', item)
-		assert abs(t['width'] - (len(buttons) * size + (len(buttons) - 1) * 2)) <= 1, ('toolbar not compact', item)
+		assert abs(t['width'] - (len(buttons) * size + (len(buttons) - 1) * 2 + 4)) <= 1, ('toolbar not compact', item)
 		expected = ['pf-instance-up', 'pf-instance-down', 'addAboveButton', 'removeButton'] if count > 1 else ['addAboveButton', 'removeButton']
 		buttons.sort(key=lambda button: button['x'])
 		for i, (name, button) in enumerate(zip(expected, buttons)):
@@ -70,6 +78,12 @@ def check_layout(page, count, mobile):
 def check_painted_icons(page):
 	# A DOM icon can exist but be invisible. Compare actual raster output.
 	for control in page.locator('#pfForm .pf-instance-actions > .pf-instance-control:visible').all():
+		control.scroll_into_view_if_needed()
+		assert control.evaluate("""el => {
+			const rect = el.getBoundingClientRect();
+			const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+			return hit === el || el.contains(hit);
+		}"""), ('control obscured', control.get_attribute('class'))
 		painted = control.screenshot(animations='disabled')
 		assert control.locator('svg').count() == 0
 		old = control.inner_text()
@@ -170,7 +184,10 @@ def run_case(browser, mobile):
 		page.evaluate("async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); }")
 		initial = check_layout(page, 3, mobile)
 		(artifacts / (label + '-geometry.json')).write_text(json.dumps(initial, indent='\t'), encoding='utf-8')
-		page.locator('#pfForm .multipleTemplateInstance').first.screenshot(path=str(artifacts / (label + '-instance.png')), animations='disabled')
+		# Capture the list and form, not the instance alone: the floating
+		# toolbar intentionally extends above the instance's border box.
+		page.locator('#pfForm .multipleTemplateList').first.screenshot(path=str(artifacts / (label + '-instances.png')), animations='disabled')
+		page.locator('#pfForm .pf-instance-actions').first.screenshot(path=str(artifacts / (label + '-toolbar.png')), animations='disabled')
 		page.screenshot(path=str(artifacts / (label + '-form.png')), full_page=True, animations='disabled')
 		check_painted_icons(page)
 		# Exercise the exact stylesheet-loss regression in the real HTTP page.
@@ -186,7 +203,8 @@ def run_case(browser, mobile):
 		}""")
 		check_layout(page, 3, mobile)
 		check_painted_icons(page)
-		page.locator('#pfForm .multipleTemplateInstance').first.screenshot(path=str(artifacts / (label + '-night-instance.png')), animations='disabled')
+		page.locator('#pfForm .multipleTemplateList').first.screenshot(path=str(artifacts / (label + '-night-instances.png')), animations='disabled')
+		page.screenshot(path=str(artifacts / (label + '-night-form.png')), full_page=True, animations='disabled')
 
 		instances = page.locator('#pfForm .multipleTemplateList > .multipleTemplateInstance')
 		# Wikidebates renders its single-line text input as an autogrowing textarea.
