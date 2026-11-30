@@ -75,6 +75,43 @@ def check_layout(page, count, mobile):
 	return data
 
 
+def check_empty_paragraphs(page):
+	# MediaWiki can generate <p></p> around the converted formtable.
+	# Check the actual first field offset, not just the toolbar/grid geometry.
+	result = page.evaluate("""() => {
+		const instances = Array.from(document.querySelectorAll('#pfForm .multipleTemplateList > .multipleTemplateInstance'));
+		return instances.map(instance => {
+			const main = instance.querySelector(':scope > .multipleTemplateInstanceTable > .instanceMain');
+			const layout = main.querySelector(':scope > .pf-formlayout');
+			const empty = Array.from(main.querySelectorAll(':scope > p:empty:first-child, :scope > p:empty:last-child'));
+			const offset = layout.getBoundingClientRect().top - main.getBoundingClientRect().top;
+			const hiddenActual = empty.every(p => p.getClientRects().length === 0);
+			// Also exercise both boundaries when a parser version omits one.
+			const leading = document.createElement('p');
+			const trailing = document.createElement('p');
+			main.prepend(leading);
+			main.append(trailing);
+			try {
+				const hidden = [leading, trailing].every(p => getComputedStyle(p).display === 'none');
+				leading.textContent = 'Form instructions';
+				trailing.textContent = 'Form notes';
+				const preservesText = [leading, trailing].every(p => getComputedStyle(p).display !== 'none' && p.getBoundingClientRect().height > 0);
+				return {offset, actualEmptyParagraphs: empty.length,
+					hiddenActual,
+					hidden, preservesText};
+			} finally {
+				leading.remove();
+				trailing.remove();
+			}
+		});
+	}""")
+	assert len(result) == 3, result
+	for item in result:
+		assert abs(item['offset']) <= 1, ('empty paragraph offsets first field', result)
+		assert item['hiddenActual'] and item['hidden'] and item['preservesText'], ('empty paragraph rule is not narrowly scoped', result)
+	return result
+
+
 def check_painted_icons(page):
 	# A DOM icon can exist but be invisible. Compare actual raster output.
 	for control in page.locator('#pfForm .pf-instance-actions > .pf-instance-control:visible').all():
@@ -183,6 +220,8 @@ def run_case(browser, mobile):
 		assert page.locator('body').evaluate("(body, skin) => body.classList.contains('skin-' + skin)", skin)
 		page.evaluate("async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); }")
 		initial = check_layout(page, 3, mobile)
+		paragraphs = check_empty_paragraphs(page)
+		(artifacts / (label + '-empty-paragraphs.json')).write_text(json.dumps(paragraphs, indent='\t'), encoding='utf-8')
 		(artifacts / (label + '-geometry.json')).write_text(json.dumps(initial, indent='\t'), encoding='utf-8')
 		# Capture the list and form, not the instance alone: the floating
 		# toolbar intentionally extends above the instance's border box.
@@ -202,6 +241,7 @@ def run_case(browser, mobile):
 			root.classList.add('skin-theme-clientpref-night');
 		}""")
 		check_layout(page, 3, mobile)
+		check_empty_paragraphs(page)
 		check_painted_icons(page)
 		page.locator('#pfForm .multipleTemplateList').first.screenshot(path=str(artifacts / (label + '-night-instances.png')), animations='disabled')
 		page.screenshot(path=str(artifacts / (label + '-night-form.png')), full_page=True, animations='disabled')
