@@ -212,6 +212,7 @@
 				// Restore the clicked button before submitting: its name/value matters.
 				submission.end( $form );
 				const attempt = {};
+				const $draftReceipt = mw.pageFormsDrafts ? mw.pageFormsDrafts.prepareNavigation( $form, submitter ) : $();
 				$form.data( 'pfValidatedSubmit', attempt );
 				try {
 					if ( typeof HTMLFormElement.prototype.requestSubmit === 'function' ) {
@@ -242,6 +243,7 @@
 						mw.hook( 'pf.formSubmit' ).fire( $form );
 					}
 				} finally {
+					$draftReceipt.remove();
 					$form.removeData( 'pfValidatedSubmit' );
 				}
 			} ).catch( () => {

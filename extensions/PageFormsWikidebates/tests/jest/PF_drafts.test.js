@@ -9,6 +9,7 @@ const prefix = 'pageforms-draft-v1:' + encodeURIComponent( identity ) + ':';
 
 beforeEach( async () => {
 	localStorage.clear();
+	document.cookie = 'pfDraftSaved=; Path=/; Max-Age=0';
 	context = await setup( { wgPageFormsDraftContext: Object.assign( {}, base ) } );
 	mw.Api = jest.fn( () => ( { get: jest.fn().mockResolvedValue( { query: { pages: [
 		{ title: base.form, lastrevid: 5 }, { title: base.target, lastrevid: 10 }
@@ -312,6 +313,42 @@ test( 'undoing all edits clears the tab draft silently', async () => {
 	await controller.save();
 	expect( localStorage.getItem( controller.key ) ).toBeNull();
 	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+} );
+
+test( 'normal save stores a receipt for the submitted snapshot and never for preview', () => {
+	bind();
+	$( '#body' ).val( 'Ready for publication' );
+	expect( mw.pageFormsDrafts.prepareNavigation( context.$form, { name: 'wpPreview' } ) ).toHaveLength( 0 );
+	const $receipt = mw.pageFormsDrafts.prepareNavigation( context.$form, { name: 'wpSave' } );
+	expect( $receipt.val() ).toMatch( /^[0-9a-f]{32}$/ );
+	const submitted = JSON.parse( localStorage.getItem( controller.key ) );
+	expect( submitted.receipt ).toBe( $receipt.val() );
+	window.dispatchEvent( new Event( 'pagehide' ) );
+	expect( JSON.parse( localStorage.getItem( controller.key ) ).receipt ).toBe( submitted.receipt );
+	$( '#body' ).val( 'New edit after submission' );
+	window.dispatchEvent( new Event( 'pagehide' ) );
+	expect( JSON.parse( localStorage.getItem( controller.key ) ).receipt ).toBeUndefined();
+	$receipt.remove();
+} );
+
+test( 'only the matching acknowledged native draft is discarded on the next form load', () => {
+	const receipt = 'a'.repeat( 32 );
+	localStorage.setItem( prefix + 'published', JSON.stringify( record( { receipt } ) ) );
+	localStorage.setItem( prefix + 'otherTab', JSON.stringify( record( { receipt: 'b'.repeat( 32 ) } ) ) );
+	document.cookie = 'pfDraftSaved=' + receipt + '; Path=/';
+	bind();
+	expect( localStorage.getItem( prefix + 'published' ) ).toBeNull();
+	expect( localStorage.getItem( prefix + 'otherTab' ) ).not.toBeNull();
+	expect( document.cookie ).not.toContain( receipt );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
+} );
+
+test( 'normal submission without confirmation does not destroy the recovery copy', () => {
+	const receipt = 'c'.repeat( 32 );
+	localStorage.setItem( prefix + 'unconfirmed', JSON.stringify( record( { receipt } ) ) );
+	bind();
+	expect( localStorage.getItem( prefix + 'unconfirmed' ) ).not.toBeNull();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
 } );
 
 test( 'acknowledged saves remove only this tab draft, never another tab copy', async () => {

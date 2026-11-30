@@ -7,6 +7,36 @@
 	const maxBytes = 1024 * 1024;
 	const maxInstances = 500;
 	const maxDepth = 6;
+	const receiptName = 'pfDraftSaved';
+	const receiptPattern = /^[0-9a-f]{32}$/;
+
+	// A normal form POST navigates away. A short, bounded host-only receipt
+	// confirms only the submitted snapshot, never a newer local edit.
+	function receipts() {
+		const cookie = document.cookie.split( ';' ).map( ( value ) => value.trim() )
+			.find( ( value ) => value.startsWith( receiptName + '=' ) );
+		try {
+			return new Set( cookie ? decodeURIComponent( cookie.slice( receiptName.length + 1 ) )
+				.split( ',' ).filter( ( value ) => receiptPattern.test( value ) ).slice( -16 ) : [] );
+		} catch ( error ) {
+			return new Set();
+		}
+	}
+
+	function consumeReceipts( consumed ) {
+		if ( !consumed.size ) {
+			return;
+		}
+		const remaining = Array.from( receipts() ).filter( ( value ) => !consumed.has( value ) );
+		document.cookie = receiptName + '=' + encodeURIComponent( remaining.join( ',' ) ) +
+			'; Path=/; SameSite=Lax; Max-Age=' + ( remaining.length ? ttl / 1000 : 0 ) +
+			( location.protocol === 'https:' ? '; Secure' : '' );
+	}
+
+	drafts.prepareNavigation = function ( $form, submitter ) {
+		const controller = $form.data( 'pfDraftController' );
+		return controller && submitter && submitter.name === 'wpSave' ? controller.prepareNavigation() : $();
+	};
 
 	function bounded( operation ) {
 		let timer;
@@ -371,15 +401,15 @@
 					( target && target.pendingUpdatePromise );
 			} );
 		}
-		function put( data ) {
+		function put( data, receipt ) {
 			const payload = JSON.stringify( { context: contextKey, baseRevision, formRevision: context.formRevision, data } );
-			if ( payload === lastPayload ) {
+			if ( !receipt && payload === lastPayload ) {
 				message( 'pf-draft-saved' );
 				return;
 			}
 			const value = JSON.stringify( {
 				version: 1, identity, context: contextKey, time: Date.now(),
-				baseRevision, formRevision: context.formRevision, data
+				baseRevision, formRevision: context.formRevision, data, receipt
 			} );
 			if ( value.length * 2 > maxBytes ) {
 				throw new Error( 'Draft size limit' );
@@ -391,6 +421,23 @@
 				restoringKey = null;
 			}
 			message( 'pf-draft-saved' );
+		}
+
+		function prepareNavigation() {
+			if ( !enabled || frozen || unsyncedEditors() || !mw.pageFormsEditState.isDirty( $form ) ||
+				!window.crypto || typeof window.crypto.getRandomValues !== 'function' ) {
+				return $();
+			}
+			try {
+				const receipt = Array.from( window.crypto.getRandomValues( new Uint8Array( 16 ) ),
+					( value ) => value.toString( 16 ).padStart( 2, '0' ) ).join( '' );
+				put( drafts.capture( $form ), receipt );
+				return $( '<input>' ).attr( { type: 'hidden', name: 'pfDraftAck', value: receipt } ).appendTo( $form );
+			} catch ( error ) {
+				// Draft storage must never block publication.
+				storageError();
+				return $();
+			}
 		}
 
 		async function save() {
@@ -509,6 +556,8 @@
 				message( 'pf-draft-browser-disabled' );
 			}
 			let newest;
+			const acknowledged = receipts();
+			const consumed = new Set();
 			for ( let i = localStorage.length - 1; i >= 0; i-- ) {
 				const storedKey = localStorage.key( i );
 				if ( !storedKey || !storedKey.startsWith( prefix ) || storedKey === enabledKey ) {
@@ -516,7 +565,13 @@
 				}
 				const text = localStorage.getItem( storedKey );
 				try {
-					const age = JSON.parse( text ).time;
+					const stored = JSON.parse( text );
+					const age = stored.time;
+					if ( stored.version === 1 && stored.identity === identity && acknowledged.has( stored.receipt ) ) {
+						localStorage.removeItem( storedKey );
+						consumed.add( stored.receipt );
+						continue;
+					}
 					if ( !Number.isFinite( age ) || Date.now() - age >= ttl ) {
 						localStorage.removeItem( storedKey );
 						continue;
@@ -531,6 +586,7 @@
 					restoringKey = storedKey;
 				}
 			}
+			consumeReceipts( consumed );
 			if ( newest ) {
 				record = newest;
 				frozen = true;
@@ -576,7 +632,7 @@
 				}
 			} catch ( error ) { storageError(); }
 		} );
-		$form.data( 'pfDraftController', { save, recover, key } );
+		$form.data( 'pfDraftController', { save, recover, key, prepareNavigation } );
 		mw.hook( 'pf.editStateChanged' ).add( ( $changedForm ) => { if ( $changedForm[ 0 ] === $form[ 0 ] ) { schedule(); } } );
 		mw.hook( 'pf.formSaved' ).add( ( $savedForm, ticket ) => {
 			if ( $savedForm[ 0 ] !== $form[ 0 ] ) {

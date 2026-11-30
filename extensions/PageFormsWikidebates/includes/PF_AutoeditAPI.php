@@ -411,6 +411,33 @@ class PFAutoeditAPI extends ApiBase {
 		$this->setResultFromOutput();
 	}
 
+	/**
+	 * Acknowledge an ordinary successful form POST. The receipt contains only
+	 * an opaque random identifier, never draft data or a page/user identifier.
+	 */
+	private function acknowledgeLocalDraft(): void {
+		$request = $this->getRequest();
+		if ( !( $GLOBALS['wgPageFormsEnableLocalDrafts'] ?? true ) || !$request->wasPosted() ) {
+			return;
+		}
+		$receipt = $request->getText( 'pfDraftAck' );
+		if ( !preg_match( '/\\A[0-9a-f]{32}\\z/', $receipt ) ) {
+			return;
+		}
+		$previous = (string)$request->getCookie( 'pfDraftSaved', '', '' );
+		$receipts = array_filter( explode( ',', substr( $previous, -1024 ) ),
+			static fn ( $value ) => preg_match( '/\\A[0-9a-f]{32}\\z/', $value ) );
+		$receipts[] = $receipt;
+		$receipts = array_slice( array_values( array_unique( $receipts ) ), -16 );
+		$request->response()->setCookie( 'pfDraftSaved', implode( ',', $receipts ), time() + 7 * 86400, [
+			'prefix' => '',
+			'domain' => '',
+			'path' => '/',
+			'httpOnly' => false,
+			'sameSite' => 'lax'
+		] );
+	}
+
 	protected function doStore( EditPage $editor ) {
 		global $wgPageFormsDelayReload;
 
@@ -536,6 +563,7 @@ class PFAutoeditAPI extends ApiBase {
 				throw new MWException( $status->getHTML() );
 
 			case EditPage::AS_SUCCESS_NEW_ARTICLE:
+				$this->acknowledgeLocalDraft();
 				$this->getResult()->addValue( null, 'revision', (int)$editor->getArticle()->getPage()->getLatest() );
 				// Article successfully created
 				// @phan-suppress-next-line PhanTypePossiblyInvalidDimOffset
@@ -577,6 +605,7 @@ class PFAutoeditAPI extends ApiBase {
 				return false;
 
 			case EditPage::AS_SUCCESS_UPDATE:
+				$this->acknowledgeLocalDraft();
 				$this->getResult()->addValue( null, 'revision', (int)$editor->getArticle()->getPage()->getLatest() );
 				// Article successfully updated
 				$extraQuery = '';
