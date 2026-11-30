@@ -94,14 +94,21 @@ def check_instance_geometry(page, mobile):
 			assert h and h['width'] == 8 and abs(h['height'] - f['height']) <= 1, ('handle distorts grid', instance_id, h, f)
 		buttons = toolbar.locator(':scope > button:visible, :scope > div > a:visible').all()
 		assert len(buttons) == (2 if instance_id == 'inner' else 4)
-		previous = None
+		# Read all positions in a single rendering snapshot (the selector's
+		# order is not a layout invariant). The toolbar must not overlap.
+		rects = toolbar.evaluate("""el => Array.from(el.querySelectorAll(':scope > button, :scope > div > a'))
+			.filter(button => button.getClientRects().length)
+			.map(button => ({ ...button.getBoundingClientRect().toJSON(), name: button.className }))""")
 		for button in buttons:
-			rect = button.bounding_box()
-			assert rect and rect['width'] == (44 if mobile else 32) and rect['height'] == (44 if mobile else 32)
 			assert button.locator('svg.pf-instance-icon').count() == 1
-			assert rect['x'] >= t['x'] - 1 and rect['x'] + rect['width'] <= t['x'] + t['width'] + 1
+		assert len(rects) == len(buttons)
+		rects.sort(key=lambda rect: rect['x'])
+		previous = None
+		for rect in rects:
+			assert rect['width'] == (44 if mobile else 32) and rect['height'] == (44 if mobile else 32), (instance_id, mobile, rects)
+			assert rect['x'] >= t['x'] - 1 and rect['x'] + rect['width'] <= t['x'] + t['width'] + 1, (instance_id, mobile, rects, t)
 			if previous:
-				assert rect['x'] >= previous['x'] + previous['width'] - 1 and abs(rect['y'] - previous['y']) <= 1, ('actions overlap or wrap', instance_id)
+				assert rect['x'] >= previous['x'] + previous['width'] - 1 and abs(rect['y'] - previous['y']) <= 1, ('actions overlap or wrap', instance_id, mobile, rects, t)
 			previous = rect
 	assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'Horizontal overflow'
 	# Reordering retains all existing layout nodes and their content.
