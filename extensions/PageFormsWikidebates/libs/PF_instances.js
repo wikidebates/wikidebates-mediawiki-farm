@@ -42,15 +42,16 @@
 				const $table = $instance.children( '.multipleTemplateInstanceTable' );
 				let $actions = $instance.children( '.pf-instance-actions' );
 				const $controls = $table.add( $actions );
-				// Older/custom layouts may render their action anchors directly.
-				$controls.children( 'a.removeButton' ).wrap( '<div class="instanceRemove"></div>' );
-				$controls.children( 'a.addAboveButton' ).wrap( '<div class="instanceAddAbove"></div>' );
-				const $remove = $controls.children( '.instanceRemove' ).children( 'a.removeButton' );
+				// Legacy wrappers position add/remove independently. Keep the existing
+				// anchors and handlers, but put all four controls on the same level.
+				const $remove = $controls.children( 'a.removeButton' )
+					.add( $table.children( '.instanceRemove' ).children( 'a.removeButton' ) );
 				if ( !$remove.length ) {
 					return;
 				}
 				$instance.attr( 'data-instance-order', index );
-				const $add = $controls.children( '.instanceAddAbove' ).children( 'a.addAboveButton' );
+				const $add = $controls.children( 'a.addAboveButton' )
+					.add( $table.children( '.instanceAddAbove' ).children( 'a.addAboveButton' ) );
 				$add.add( $remove ).each( function () {
 					const $button = $( this );
 					const removing = $button.hasClass( 'removeButton' );
@@ -58,7 +59,8 @@
 					if ( !$button.children( '.pf-instance-icon' ).length ) {
 						$button.append( icon( removing ? 'M5 5l10 10M15 5L5 15' : 'M10 4v12M4 10h12' ) );
 					}
-					$button.attr( { role: 'button', tabindex: '0', title: label, 'aria-label': label } )
+					$button.addClass( 'pf-instance-control' )
+						.attr( { role: 'button', tabindex: '0', title: label, 'aria-label': label } )
 						.off( 'keydown.pfInstanceKeyboard' ).on( 'keydown.pfInstanceKeyboard', function ( event ) {
 							if ( event.key === 'Enter' || event.key === ' ' ) {
 								event.preventDefault();
@@ -74,7 +76,7 @@
 					[ [ -1, 'pf-instance-up', '\u2191' ], [ 1, 'pf-instance-down', '\u2193' ] ].forEach( ( action ) => {
 						const label = mw.msg( action[ 1 ] );
 						$( '<button>' ).attr( { type: 'button', title: label, 'aria-label': label } )
-							.addClass( action[ 1 ] ).text( action[ 2 ] ).appendTo( $actions ).on( 'click', ( event ) => {
+							.addClass( 'pf-instance-control ' + action[ 1 ] ).text( action[ 2 ] ).appendTo( $actions ).on( 'click', ( event ) => {
 								event.stopPropagation();
 								instances.move( $instance, action[ 0 ] );
 								// Keep keyboard navigation on the moved block, even at a boundary.
@@ -86,7 +88,12 @@
 								}
 							} );
 					} );
-					$actions.append( $add.parent(), $remove.parent() );
+					const $legacyWrappers = $add.add( $remove ).parent()
+						.filter( '.instanceAddAbove, .instanceRemove' );
+					$actions.append( $add, $remove );
+					$legacyWrappers.filter( function () {
+						return !$( this ).children().length;
+					} ).remove();
 				}
 				$actions.find( '.pf-instance-up' ).prop( 'disabled', index === 0 );
 				$actions.find( '.pf-instance-down' ).prop( 'disabled', index === $items.length - 1 );

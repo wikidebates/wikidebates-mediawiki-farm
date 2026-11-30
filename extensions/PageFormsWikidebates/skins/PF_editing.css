@@ -20,6 +20,7 @@
 }
 
 /* Keep the action row outside the two-column field grid. */
+#pfForm .multipleTemplateInstance.pf-instance-has-actions > .pf-instance-actions,
 .multipleTemplateInstance.pf-instance-has-actions > .pf-instance-actions {
 	box-sizing: border-box;
 	display: flex;
@@ -28,11 +29,13 @@
 	align-items: center;
 	flex-wrap: wrap;
 	gap: 2px;
-	width: 100%;
+	/* A compact group cannot distribute its controls across the field width. */
+	width: max-content;
 	min-width: 0;
 	max-width: 100%;
-	margin: 0 0 4px;
+	margin: 0 0 4px auto;
 	padding: 0;
+	float: none;
 }
 
 /* Explicit tracks prevent the drag handle and collapsed summary from
@@ -63,34 +66,22 @@
 	min-width: 0;
 }
 
-/* Reset the legacy absolutely positioned circular controls only here.
- * Leave the original controls used elsewhere (e.g. CreateTemplate) alone. */
-.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove,
-.multipleTemplateInstance > .pf-instance-actions > .instanceRemove {
-	position: static;
-	inset: auto;
-	display: flex;
-	flex: 0 0 auto;
-	width: auto;
-	height: auto;
-	margin: 0;
-	padding: 0;
-	float: none;
-	opacity: 1;
-	transition: none;
-}
-
-.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove > a.addAboveButton,
-.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton,
-.multipleTemplateInstance > .pf-instance-actions > button {
+/* All actions share the same layout, independent of the legacy wrappers.
+ * Scope the reset to the compact toolbar, not other form buttons. */
+#pfForm .multipleTemplateInstance > .pf-instance-actions > .pf-instance-control,
+.multipleTemplateInstance > .pf-instance-actions > .pf-instance-control {
 	box-sizing: border-box;
 	display: inline-flex;
 	position: static;
+	inset: auto;
+	float: none;
 	flex: 0 0 auto;
+	align-self: center;
 	align-items: center;
 	justify-content: center;
 	width: 32px;
 	min-width: 32px;
+	max-width: 32px;
 	height: 32px;
 	min-height: 32px;
 	padding: 0;
@@ -104,6 +95,7 @@
 	cursor: pointer;
 	font: inherit;
 	text-decoration: none;
+	text-align: center;
 	transition: none;
 }
 
@@ -120,6 +112,7 @@
 	text-transform: none;
 }
 
+#pfForm .multipleTemplateInstance > .pf-instance-actions > button[hidden],
 .multipleTemplateInstance > .pf-instance-actions > button[hidden] {
 	display: none;
 }
@@ -137,23 +130,23 @@
 	pointer-events: none;
 }
 
-.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove > a.addAboveButton:hover,
-.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton:hover,
-.multipleTemplateInstance > .pf-instance-actions > button:not(:disabled):hover {
+#pfForm .multipleTemplateInstance > .pf-instance-actions > .pf-instance-control:not(:disabled):hover,
+.multipleTemplateInstance > .pf-instance-actions > .pf-instance-control:not(:disabled):hover {
 	background: var( --background-color-interactive-subtle, #eaecf0 );
 }
 
-.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton:hover {
+#pfForm .multipleTemplateInstance > .pf-instance-actions > a.removeButton:hover,
+.multipleTemplateInstance > .pf-instance-actions > a.removeButton:hover {
 	color: var( --color-destructive, #b32424 );
 }
 
-.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove > a.addAboveButton:focus-visible,
-.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton:focus-visible,
-.multipleTemplateInstance > .pf-instance-actions > button:focus-visible {
+#pfForm .multipleTemplateInstance > .pf-instance-actions > .pf-instance-control:focus-visible,
+.multipleTemplateInstance > .pf-instance-actions > .pf-instance-control:focus-visible {
 	outline: 2px solid var( --border-color-progressive, #36c );
 	outline-offset: 1px;
 }
 
+#pfForm .multipleTemplateInstance > .pf-instance-actions > button:disabled,
 .multipleTemplateInstance > .pf-instance-actions > button:disabled {
 	color: var( --color-disabled, #72777d );
 	opacity: 0.55;
@@ -161,11 +154,11 @@
 }
 
 @media (max-width: 720px), (pointer: coarse) {
-	.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove > a.addAboveButton,
-	.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton,
-	.multipleTemplateInstance > .pf-instance-actions > button {
+	#pfForm .multipleTemplateInstance > .pf-instance-actions > .pf-instance-control,
+	.multipleTemplateInstance > .pf-instance-actions > .pf-instance-control {
 		width: 44px;
 		min-width: 44px;
+		max-width: 44px;
 		height: 44px;
 		min-height: 44px;
 	}
