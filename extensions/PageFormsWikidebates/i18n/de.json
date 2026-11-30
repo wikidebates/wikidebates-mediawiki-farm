@@ -344,12 +344,13 @@
 	"pf-form-saving": "Wird gespeichert …",
 	"pf-draft-enable": " Lokalen Entwurf in diesem Browser behalten",
 	"pf-draft-storage-error": "Der lokale Entwurf konnte nicht aktualisiert werden. Die letzte vollständige Kopie wurde, falls vorhanden, behalten. Speichern Sie im Wiki, um Ihre Arbeit zu sichern.",
-	"pf-draft-found": "Für dieses Formular wurde ein Wiederherstellungsentwurf gefunden. Ihre aktuellen Eingaben werden nicht ohne Bestätigung ersetzt.",
-	"pf-draft-restore": "Entwurf wiederherstellen",
-	"pf-draft-discard": "Diesen Entwurf löschen",
-	"pf-draft-export": "Wiederherstellungsdaten exportieren",
+	"pf-draft-found": "In diesem Browser wurden unveröffentlichte Änderungen gefunden.",
+	"pf-draft-restore": "Fortsetzen",
+	"pf-draft-discard": "Verwerfen",
+	"pf-draft-export": "Entwurf herunterladen",
 	"pf-draft-confirm": "Aktuelle Eingaben durch diesen lokalen Entwurf ersetzen? Erst beim Speichern des Formulars wird etwas veröffentlicht.",
 	"pf-draft-confirm-old": "Die Wiki-Seite oder das Formular wurde seit diesem Entwurf geändert. Trotzdem wiederherstellen? Prüfen Sie alle Felder vor dem Speichern, um neuere Beiträge nicht zu überschreiben.",
 	"pf-draft-reload": "Die Seite oder das Formular wurde seit dem Öffnen geändert. Laden Sie das Formular vor der Wiederherstellung neu. Die lokale Kopie wurde behalten.",
-	"pf-draft-restore-error": "Der Entwurf konnte nicht vollständig wiederhergestellt werden und wurde behalten. Falls die Wiederherstellung begonnen hatte, wurde eine separate Kopie der vorherigen Eingaben gespeichert. Laden Sie das Formular neu oder exportieren Sie die Daten."
+	"pf-draft-restore-error": "Der Entwurf konnte nicht vollständig wiederhergestellt werden und wurde behalten. Falls die Wiederherstellung begonnen hatte, wurde eine separate Kopie der vorherigen Eingaben gespeichert. Laden Sie das Formular neu oder exportieren Sie die Daten.",
+	"pf-draft-title": "Entwurf fortsetzen?"
 }

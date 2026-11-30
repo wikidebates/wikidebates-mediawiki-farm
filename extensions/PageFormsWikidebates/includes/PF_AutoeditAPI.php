@@ -990,6 +990,14 @@ class PFAutoeditAPI extends ApiBase {
 			}
 		}
 
+		// Only an ordinary, existing-page GET loaded from the wiki can prove
+		// that a byte-equivalent local recovery copy is already published.
+		$publishedPreload = $preloadContent;
+		$publishedBaseline = $pageExists && !$isFormSubmitted && !$oldRequest->wasPosted() &&
+			$publishedPreload !== '' && !array_diff( array_keys( $oldRequest->getValues() ), [
+				'title', 'action', 'form', 'target', 'useskin', 'uselang', 'mobileaction', 'debug'
+			] );
+
 		// Allow extensions to set/change the preload text, for new
 		// pages.
 		if ( !$pageExists ) {
@@ -997,6 +1005,8 @@ class PFAutoeditAPI extends ApiBase {
 		} else {
 			MediaWikiServices::getInstance()->getHookContainer()->run( 'PageForms::EditFormInitialText', [ &$preloadContent, $targetTitle, $formTitle ] );
 		}
+
+		$publishedBaseline = $publishedBaseline && $preloadContent === $publishedPreload;
 
 		// Flag to keep track of formHTML() runs.
 		$formHtmlHasRun = false;
@@ -1105,6 +1115,7 @@ class PFAutoeditAPI extends ApiBase {
 				'formRevision' => (int)$formTitle->getLatestRevID(),
 				'target' => $targetTitle ? $targetTitle->getPrefixedText() : '',
 				'targetRevision' => $targetTitle ? (int)$targetTitle->getLatestRevID() : 0,
+				'publishedBaseline' => $publishedBaseline,
 			] );
 
 			$this->getResult()->addValue( [ 'form' ], 'HTML', $formHTML );

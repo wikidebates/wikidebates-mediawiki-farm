@@ -450,7 +450,11 @@
 		}
 		function put( data, receipt ) {
 			const payload = JSON.stringify( { context: contextKey, baseRevision, formRevision: context.formRevision, data } );
-			if ( !receipt && payload === lastPayload ) {
+			if ( !receipt && payload === lastPayload && localStorage.getItem( key ) !== null ) {
+				if ( adopted ) {
+					removeSnapshot( adopted );
+					adopted = undefined;
+				}
 				message( 'pf-draft-saved' );
 				return;
 			}
@@ -552,7 +556,7 @@
 			if ( pending || recovering || $form.data( 'pfSubmissionPending' ) ) {
 				return;
 			}
-		recovering = true;
+			recovering = true;
 			$actions.find( 'button' ).prop( 'disabled', true );
 			const selected = offer && ( candidate === offer.record ||
 				JSON.stringify( candidate ) === offer.text ) ? offer : undefined;
@@ -615,8 +619,8 @@
 				$settings.prop( 'hidden', false );
 				message( 'pf-draft-browser-disabled' );
 			}
-			// Compare with the untouched displayed server form. Do not delete
-			// equal records: a preview or a prefilled form may not be published.
+			// Compare with the untouched displayed server form. Remove exact
+			// duplicates only when the server confirms a published baseline.
 			let displayed;
 			try {
 				if ( baseRevision > 0 && !mw.pageFormsEditState.isDirty( $form ) && !unsyncedEditors() ) {
@@ -652,10 +656,17 @@
 					continue;
 				}
 				const snapshot = { key: storedKey, text, record: candidate };
-				if ( displayed && Number( candidate.formRevision ) === Number( context.formRevision ) &&
-					( sameValues( candidate.data, displayed ) ||
-						( baseRevision > Number( candidate.baseRevision ) && sameValues( candidate.data, displayed, true ) ) ) ) {
-					continue;
+				if ( displayed && Number( candidate.formRevision ) === Number( context.formRevision ) ) {
+					if ( sameValues( candidate.data, displayed ) ) {
+						if ( context.publishedBaseline === true && JSON.stringify( candidate.data ) === JSON.stringify( displayed ) &&
+							Number( candidate.baseRevision ) <= baseRevision ) {
+							removeSnapshot( snapshot );
+						}
+						continue;
+					}
+					if ( baseRevision > Number( candidate.baseRevision ) && sameValues( candidate.data, displayed, true ) ) {
+						continue;
+					}
 				}
 				if ( !offer || candidate.time > offer.record.time ) {
 					offer = snapshot;
@@ -727,6 +738,12 @@
 					if ( adopted ) {
 						removeSnapshot( adopted );
 						adopted = undefined;
+					}
+					if ( offer && sameValues( offer.record.data, drafts.capture( $form ), true ) ) {
+						if ( JSON.stringify( offer.record.data ) === JSON.stringify( drafts.capture( $form ) ) ) {
+							removeSnapshot( offer );
+						}
+						closeOffer();
 					}
 					message( 'pf-draft-cleared' );
 				} else {
