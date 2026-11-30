@@ -50,6 +50,7 @@ with sync_playwright() as p:
 	} """)
 	page.add_style_tag(path=str(libs / 'foreign/select2/select2.css'))
 	page.add_style_tag(content='.pf-hidden,.multipleTemplateStarter{display:none;} .inputSpan{display:block;margin:8px;}')
+	page.add_style_tag(path=str(libs.parent / 'skins/PF_editing.css'))
 	for name in ['foreign/select2/select2', 'ext.pf.select2.base', 'ext.pf.select2.tokens', 'PF_ComboBoxInput', 'PF_lazyWidgets', 'PF_dependentFields', 'PF_formErrors', 'PF_instances', 'PF_editState', 'PF_drafts', 'PF_formSubmission', 'PageForms']:
 		page.add_script_tag(path=str(libs / (name + '.js')))
 	page.wait_for_timeout(30)
@@ -77,6 +78,10 @@ with sync_playwright() as p:
 	page.wait_for_function("!!jQuery('#near').data('select2')")
 	assert page.evaluate("!jQuery('#far').data('select2')"), 'Offscreen combobox initialized too early'
 	assert page.evaluate("jQuery('#far').val() === 'b'"), 'Lazy field value lost'
+	assert page.locator('.pf-instance-actions .removeButton').count() == 1
+	assert not page.locator('.pf-instance-up').is_visible(), 'Single-block arrows should be hidden'
+	assert page.locator('.pf-instance-actions .removeButton').evaluate("(el) => el.getBoundingClientRect().width") == 32
+	assert page.locator('.pf-edit-state').evaluate("(el) => el.getBoundingClientRect().height") <= 1
 	page.locator('#far').scroll_into_view_if_needed()
 	page.wait_for_function("!!jQuery('#far').data('select2')")
 	page.locator('button[name=wpSave]').click()
@@ -102,6 +107,24 @@ with sync_playwright() as p:
 	page.locator('button[name=wpSave]').click()
 	page.wait_for_timeout(300)
 	page.wait_for_function('window.sent === 1', timeout=3000)
+	# Verify touch targets in an isolated mobile context using the actual CSS.
+	mobile = browser.new_page(viewport={'width': 360, 'height': 700}, has_touch=True)
+	mobile.set_content('<div class="multipleTemplateWrapper"><div class="multipleTemplateInstance">'
+		'<div class="multipleTemplateInstanceTable pf-instance-has-actions"><div class="pf-instance-actions">'
+		'<button class="pf-instance-up" type="button" aria-label="Up"></button>'
+		'<button class="pf-instance-down" type="button" aria-label="Down"></button>'
+		'<div class="instanceAddAbove"><a class="addAboveButton"></a></div>'
+		'<div class="instanceRemove"><a class="removeButton"></a></div>'
+		'</div><div class="instanceRearranger">Drag</div></div></div></div>')
+	mobile.add_style_tag(path=str(libs.parent / 'skins/PF_editing.css'))
+	if mobile.evaluate("matchMedia('(hover: none) and (pointer: coarse)').matches"):
+		for button in mobile.locator('.pf-instance-actions button, .pf-instance-actions a').all():
+			rect = button.bounding_box()
+			assert rect['width'] >= 44 and rect['height'] >= 44, 'Touch action too small'
+		assert not mobile.locator('.instanceRearranger').is_visible(), 'Drag handle visible on touch'
+	elif engine == 'chromium':
+		raise AssertionError('Chromium did not emulate a coarse pointer')
+	mobile.close()
 	assert not errors, '\n'.join(errors)
 	print(json.dumps({'browser':browser.version, 'checks': ['visible-only initialization', 'offscreen value retained', 'scroll initialization', 'invalid submit prevented', 'error focus', 'progressive repair', 'undo restores values', 'composition and focus', 'single valid submission'], 'page_errors':errors}, indent='\t'))
 	browser.close()

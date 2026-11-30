@@ -335,6 +335,8 @@
 	"pf-edit-unsaved": "Unsaved changes",
 	"pf-edit-saved-at": "Saved at $1",
 	"pf-edit-unchanged": "No unsaved changes",
+	"pf-draft-preference": "Automatically keep local recovery drafts for seven days in this browser (not published; disable on shared devices).",
+	"pf-draft-browser-disabled": "Local drafts were previously disabled in this browser. You can enable them again.",
 	"pf-draft-title": "Local recovery draft",
 	"pf-draft-privacy": "Optional: keep a recovery copy in this browser for seven days. Nothing is published automatically. Do not enable on a shared device: anyone with access to this browser profile may read the draft. Browser storage may be cleared or unavailable; a draft is not a wiki save.",
 	"pf-draft-enable": " Keep a local draft in this browser",

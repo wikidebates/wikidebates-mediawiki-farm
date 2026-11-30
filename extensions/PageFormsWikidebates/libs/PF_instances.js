@@ -20,30 +20,53 @@
 			const $items = listItems( $list );
 			$items.each( function ( index ) {
 				const $instance = $( this );
-				// The server omits editing controls for read-only/disabled forms.
-				if ( !$instance.find( '.removeButton' ).filter( function () {
-					return $( this ).closest( '.multipleTemplateInstance' )[ 0 ] === $instance[ 0 ];
-				} ).length || $instance.closest( '.multipleTemplateStarter' ).length ) {
+				// Only operate on this instance, not its nested instances or starter.
+				const $table = $instance.children( '.multipleTemplateInstanceTable' );
+				let $actions = $table.children( '.pf-instance-actions' );
+				const $controls = $table.add( $actions );
+				// Older/custom layouts may render their action anchors directly.
+				$controls.children( 'a.removeButton' ).wrap( '<div class="instanceRemove"></div>' );
+				$controls.children( 'a.addAboveButton' ).wrap( '<div class="instanceAddAbove"></div>' );
+				const $remove = $controls.children( '.instanceRemove' ).children( 'a.removeButton' );
+				if ( !$remove.length || $instance.closest( '.multipleTemplateStarter' ).length ) {
 					return;
 				}
 				$instance.attr( 'data-instance-order', index );
-				$instance.find( 'a.removeButton, a.addAboveButton' ).attr( { role: 'button', tabindex: '0' } )
-					.off( 'keydown.pfInstanceKeyboard' ).on( 'keydown.pfInstanceKeyboard', function ( event ) {
-						if ( event.key === 'Enter' || event.key === ' ' ) { event.preventDefault(); $( this ).trigger( 'click' ); }
-					} );
-				let $actions = $instance.children( '.pf-instance-actions' );
+				const $add = $controls.children( '.instanceAddAbove' ).children( 'a.addAboveButton' );
+				$add.add( $remove ).each( function () {
+					const $button = $( this );
+					const label = mw.msg( $button.hasClass( 'removeButton' ) ? 'pf_formedit_remove' : 'pf_formedit_addanotherabove' );
+					$button.attr( { role: 'button', tabindex: '0', title: label, 'aria-label': label } )
+						.off( 'keydown.pfInstanceKeyboard' ).on( 'keydown.pfInstanceKeyboard', function ( event ) {
+							if ( event.key === 'Enter' || event.key === ' ' ) {
+								event.preventDefault();
+								$( this ).trigger( 'click' );
+							}
+						} );
+				} );
 				if ( !$actions.length ) {
-					$actions = $( '<span>' ).addClass( 'pf-instance-actions' ).prependTo( $instance );
+					$actions = $( '<div>' ).addClass( 'pf-instance-actions' ).prependTo( $table );
+					$table.addClass( 'pf-instance-has-actions' );
 					[ [ -1, 'pf-instance-up' ], [ 1, 'pf-instance-down' ] ].forEach( ( action ) => {
-						$( '<button>' ).attr( 'type', 'button' ).addClass( action[ 1 ] )
-							.text( mw.msg( action[ 1 ] ) ).appendTo( $actions ).on( 'click', ( event ) => {
+						const label = mw.msg( action[ 1 ] );
+						$( '<button>' ).attr( { type: 'button', title: label, 'aria-label': label } )
+							.addClass( action[ 1 ] ).appendTo( $actions ).on( 'click', ( event ) => {
 								event.stopPropagation();
 								instances.move( $instance, action[ 0 ] );
+								// Keep keyboard navigation on the moved block, even at a boundary.
+								const $buttons = $actions.find( 'button:not(:disabled)' );
+								if ( event.currentTarget.disabled ) {
+									( $buttons.length ? $buttons.first() : $remove ).trigger( 'focus' );
+								} else {
+									$( event.currentTarget ).trigger( 'focus' );
+								}
 							} );
 					} );
+					$actions.append( $add.parent(), $remove.parent() );
 				}
 				$actions.find( '.pf-instance-up' ).prop( 'disabled', index === 0 );
 				$actions.find( '.pf-instance-down' ).prop( 'disabled', index === $items.length - 1 );
+				$actions.find( '.pf-instance-up, .pf-instance-down' ).prop( 'hidden', $items.length < 2 );
 			} );
 		} );
 	};
@@ -101,7 +124,9 @@
 				$( this ).setAutocompleteForDependentField( $( this ).attr( 'origname' ) !== undefined );
 			} );
 			instances.update( $list );
-			$instance.children( '.pf-instance-actions' ).find( 'button:not(:disabled)' ).first().trigger( 'focus' );
+			const $actions = $instance.children( '.multipleTemplateInstanceTable' ).children( '.pf-instance-actions' );
+			const $focus = $actions.find( 'button:not(:disabled):not([hidden])' ).first();
+			( $focus.length ? $focus : $actions.find( '.removeButton' ) ).trigger( 'focus' );
 			changed( $form );
 		} );
 		instances.update( $list );
