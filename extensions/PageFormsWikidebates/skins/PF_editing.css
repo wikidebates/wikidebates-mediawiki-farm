@@ -107,6 +107,19 @@
 	transition: none;
 }
 
+/* Native arrow glyphs remain visible with site/skin button font resets. */
+#pfForm .multipleTemplateInstance > .pf-instance-actions > button.pf-instance-up,
+#pfForm .multipleTemplateInstance > .pf-instance-actions > button.pf-instance-down,
+.multipleTemplateInstance > .pf-instance-actions > button.pf-instance-up,
+.multipleTemplateInstance > .pf-instance-actions > button.pf-instance-down {
+	font-family: system-ui, sans-serif;
+	font-size: 20px;
+	font-weight: 600;
+	line-height: 1;
+	text-indent: 0;
+	text-transform: none;
+}
+
 .multipleTemplateInstance > .pf-instance-actions > button[hidden] {
 	display: none;
 }
