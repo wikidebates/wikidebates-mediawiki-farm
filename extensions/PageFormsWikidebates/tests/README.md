@@ -1,5 +1,30 @@
 # Regression checks
 
+## Required visual verification of multiple-instance forms
+
+The `rendered_form` CI jobs install a disposable MediaWiki 1.43 / PHP 8.4 wiki,
+check out the **pinned public Vector, VisualEditor and VEForAll forks**, create
+an actual template, form and target page, and load Special:FormEdit over HTTP.
+They verify the ResourceLoader-compiled CSS and browser geometry (not a
+hand-translated approximation of LESS), icon painting, right alignment,
+field width and add/move/remove/undo in Chromium and Firefox, both at desktop
+and narrow touch viewports. Screenshots, measured geometry and served CSS are
+saved as CI artifacts. The older synthetic smoke test remains complementary.
+
+The same test accepts `PF_TEST_SKIN=minerva` inside the private MinervaNeue
+repository's isolated runner, with the exact gitlink mounted locally. The
+private source must never be copied into public CI artifacts or this repository.
+
+A passing Vector run does not certify the private MinervaNeue fork, real wiki
+CSS (MediaWiki:Common.css, skin CSS, user CSS), actual VisualEditor conversion,
+or the production reverse proxy. Do not describe the narrow Vector viewport
+as a Minerva test. Before recommending a deployment of a visual change, review
+the screenshots and verify the actual wiki/skin cascade on a staging form; if
+that is inaccessible, explicitly report the missing verification rather than
+claim production readiness. No disposable-wiki script should run in a
+production checkout.
+
+
 ## MediaWiki 1.43 ResourceLoader edit-state dependency
 
 The form bootstrapping code (`PageForms.js`) and unsaved-changes warning
