@@ -122,7 +122,8 @@ def run_case(browser, mobile):
 		check_painted_icons(page)
 
 		instances = page.locator('#pfForm .multipleTemplateList > .multipleTemplateInstance')
-		names = lambda: instances.locator('input[name$="[Name]"]').evaluate_all('(nodes) => nodes.map(node => node.value)')
+		# Wikidebates renders its single-line text input as an autogrowing textarea.
+		names = lambda: instances.locator('[name$="[Name]"]').evaluate_all('(nodes) => nodes.map(node => node.value)')
 		assert names() == ['First', 'Second', 'Third'], names()
 		instances.nth(1).locator(':scope > .pf-instance-actions > .pf-instance-up').click()
 		assert names() == ['Second', 'First', 'Third'], names()
