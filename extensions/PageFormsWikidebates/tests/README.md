@@ -27,6 +27,10 @@ on mobile, including the toolbar. This is measured against the previous
 20px/28px inset on the same PHP-generated form. The toolbar sits higher in
 the inter-instance gap rather than hiding or narrowing fields. This is a
 visual inset improvement, not a 12px/16px reduction in total list height.
+The bottom inset matches the top; expanded converted layouts ending in a textarea
+or checkbox group receive a 0.375rem compensation for the controls' internal
+whitespace. The drag handle remains symmetric and the checkbox hit areas stay
+unchanged. The rendered fixture includes a real last-row checkbox group.
 Screenshots cover the list and whole form so the floating row is not cropped.
 
 The same test accepts `PF_TEST_SKIN=minerva` inside the private MinervaNeue

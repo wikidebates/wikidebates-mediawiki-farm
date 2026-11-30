@@ -23,11 +23,22 @@ def measure(page, expected_count, mobile):
 			const grid = instance.querySelector(':scope > .multipleTemplateInstanceTable');
 			const main = grid.querySelector(':scope > .instanceMain');
 			const row = main.querySelector('.pf-formlayout__row');
+			const checkbox = main.querySelector('.checkboxesSpan input[type="checkbox"]');
+			const lastRow = main.querySelector('.pf-formlayout > .pf-formlayout__row:last-child');
+			const lastControls = [...lastRow.querySelectorAll('textarea,input[type="checkbox"]')].filter(el => el.getClientRects().length);
+			const lastLabels = [...lastRow.querySelectorAll('label.checkboxLabel')].filter(el => el.getClientRects().length);
+			const dragHandle = grid.querySelector('.instanceRearranger');
 			const controls = Array.from(toolbar.querySelectorAll(':scope > .pf-instance-control'))
 				.filter(node => node.getClientRects().length);
 			return {
 				instance: rect(instance), toolbar: rect(toolbar), grid: rect(grid), main: rect(main),
 				firstRow: row ? rect(row) : null,
+				lastRow: rect(lastRow),
+				lastControlBottom: Math.max(...lastControls.map(node => rect(node).bottom)),
+				lastLabels: lastLabels.map(rect),
+				checkbox: checkbox ? rect(checkbox) : null,
+				dragHandle: rect(dragHandle),
+				endCompensation: getComputedStyle(instance).getPropertyValue('--pf-instance-end-compensation').trim(),
 				display: getComputedStyle(toolbar).display,
 				fieldGrid: getComputedStyle(grid).display,
 				controls: controls.map(node => ({
@@ -55,6 +66,10 @@ def check_layout(page, count, mobile):
 		assert abs(t['height'] - size - 4) <= 1, ('toolbar height', item)
 		assert abs(g['top'] - box['top'] - (12 if mobile else 8)) <= 1, ('unexpected field inset', item)
 		assert abs(g['top'] - t['bottom'] - 2) <= 1, ('unnecessary gap after controls', item)
+		assert abs(box['bottom'] - g['bottom'] - (6 if mobile else 2)) <= 1, ('unexpected compensated bottom inset', item)
+		if not mobile:
+			h = item['dragHandle']
+			assert abs((h['top'] - box['top']) - (box['bottom'] - h['bottom'])) <= 1, ('asymmetric drag handle', item)
 		assert item['firstRow'] is not None, ('missing real form row', item)
 		assert abs(item['firstRow']['top'] - g['top']) <= 1, ('gap before first real field row', item)
 		if index:
@@ -111,6 +126,63 @@ def compare_previous_spacing(page, count, mobile, label):
 		result.append({'before_inset': old_inset, 'after_inset': new_inset,
 			'before_box_height': old['instance']['height'], 'after_box_height': new['instance']['height']})
 	(artifacts / (label + '-spacing-comparison.json')).write_text(json.dumps(result, indent='\t'), encoding='utf-8')
+	return result
+
+
+def check_bottom_spacing(page, count, mobile, label):
+	# A final checkbox group is deliberately part of the actual PHP-rendered
+	# fixture. Compare the old bottom padding with the new compensated inset,
+	# and verify that the checkbox labels retain their full clickable area.
+	after = measure(page, count, mobile)
+	style = page.add_style_tag(content="""
+		#pfForm .multipleTemplateInstance.pf-instance-has-actions {
+			--pf-instance-end-compensation: 0px;
+			padding-block-end: var( --pf-instance-padding-top );
+		}
+	""")
+	try:
+		before = measure(page, count, mobile)
+	finally:
+		style.evaluate('(el) => el.remove()')
+	result = []
+	for old, new in zip(before, after):
+		assert new['checkbox'] is not None, ('missing real checkbox fixture', new)
+		assert new['lastLabels'], ('missing checkbox label geometry', new)
+		top = new['grid']['top'] - new['instance']['top']
+		old_bottom = old['instance']['bottom'] - old['lastControlBottom']
+		new_bottom = new['instance']['bottom'] - new['lastControlBottom']
+		assert abs(top - (old['grid']['top'] - old['instance']['top'])) <= 1, (old, new)
+		assert abs(old_bottom - new_bottom - 7) <= 1, ('bottom whitespace not reduced', old, new)
+		assert abs(new['toolbar']['height'] - old['toolbar']['height']) <= 1, (old, new)
+		assert len(new['lastLabels']) == len(old['lastLabels']), (old, new)
+		for a, b in zip(new['lastLabels'], old['lastLabels']):
+			assert abs(a['height'] - b['height']) <= 1 and abs(a['width'] - b['width']) <= 1, ('checkbox hit area changed', a, b)
+		result.append({'topInset': top, 'bottomBefore': old_bottom, 'bottomAfter': new_bottom})
+	# The textarea-only case must also receive the compensation, but a custom
+	# last row and a minimized instance must not inherit it.
+	assert page.evaluate("""() => {
+		const el = document.querySelector('#pfForm .multipleTemplateInstance');
+		const layout = el.querySelector('.pf-formlayout');
+		const row = layout.lastElementChild;
+		const read = () => parseFloat(getComputedStyle(el).paddingBlockEnd);
+		const compensated = read();
+		row.remove();
+		const textareaOnly = read();
+		const extra = document.createElement('div');
+		extra.className = 'pf-formlayout__row';
+		extra.textContent = 'Other field';
+		layout.append(extra);
+		const ordinary = read();
+		extra.remove();
+		layout.append(row);
+		el.classList.add('minimized');
+		const collapsed = read();
+		el.classList.remove('minimized');
+		return Math.abs(textareaOnly - compensated) < 1 &&
+			Math.abs(ordinary - compensated - 6) < 1 &&
+			Math.abs(collapsed - ordinary) < 1;
+	}"""), 'bottom compensation is not scoped to the final field'
+	(artifacts / (label + '-bottom-spacing.json')).write_text(json.dumps(result, indent='\t'), encoding='utf-8')
 	return result
 
 
@@ -260,6 +332,7 @@ def run_case(browser, mobile):
 		page.evaluate("async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); }")
 		initial = check_layout(page, 3, mobile)
 		spacing = compare_previous_spacing(page, 3, mobile, label)
+		bottom_spacing = check_bottom_spacing(page, 3, mobile, label)
 		paragraphs = check_empty_paragraphs(page)
 		(artifacts / (label + '-empty-paragraphs.json')).write_text(json.dumps(paragraphs, indent='\t'), encoding='utf-8')
 		(artifacts / (label + '-geometry.json')).write_text(json.dumps(initial, indent='\t'), encoding='utf-8')
@@ -301,7 +374,7 @@ def run_case(browser, mobile):
 		page.locator('#pfForm .pf-instance-undo button').click()
 		assert instances.count() == 4, 'Undo failed'
 		assert not errors, errors
-		print(json.dumps({'skin': skin, 'mobile': mobile, 'instances': 3, 'layout': 'pass', 'spacing': spacing, 'icons_painted': 'pass', 'missing_toolbar_css': missing, 'dark_mode': 'pass', 'add_move_remove_undo': 'pass'}))
+		print(json.dumps({'skin': skin, 'mobile': mobile, 'instances': 3, 'layout': 'pass', 'spacing': spacing, 'bottom_spacing': bottom_spacing, 'icons_painted': 'pass', 'missing_toolbar_css': missing, 'dark_mode': 'pass', 'add_move_remove_undo': 'pass'}))
 	except Exception:
 		page.screenshot(path=str(artifacts / (label + '-failure.png')), full_page=True, animations='disabled', timeout=10000)
 		(artifacts / (label + '-failure.html')).write_text(page.content(), encoding='utf-8')

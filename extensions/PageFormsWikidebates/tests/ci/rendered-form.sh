@@ -76,6 +76,9 @@ cat <<'WIKI' | php maintenance/run.php edit 'Form:PFLayout'
 |-
 ! Text
 | {{{field|Text|input type=textarea|rows=3}}}
+|-
+! Avertissements
+| {{{field|Warnings|input type=checkboxes|values=Sous-partie trop longue,À développer,Peu claire,Partisane,Références manquantes,Style à revoir}}}
 |}
 {{{end template}}}
 {{{standard input|save}}}
