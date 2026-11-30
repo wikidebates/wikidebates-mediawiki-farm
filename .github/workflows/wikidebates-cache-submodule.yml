@@ -65,5 +65,8 @@ jobs:
           php extensions/Wikidebates/tests/readingFragments/preparationQueue.php
           php extensions/Wikidebates/tests/readingFragments/coordinatedPreparation.php
           php extensions/Wikidebates/tests/readingFragments/semanticTouchBarrier.php
+          php extensions/Wikidebates/tests/readingFragments/legacyTouchDispatch.php
+          php extensions/Wikidebates/tests/readingFragments/semanticPurgesRetired.php
+          (cd extensions/Wikidebates && bash tests/checkRetiredSemanticCache.sh)
           php extensions/MinervaFileCache/tests/prewarm-command-unit.php
           php extensions/MinervaFileCache/tests/unit.php
