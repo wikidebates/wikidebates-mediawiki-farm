@@ -118,6 +118,9 @@ def check_instance_geometry(page, mobile):
 		assert abs(t['height'] - size - 4) <= 1, ('toolbar height', instance_id, geometry)
 		assert abs(g['top'] - box['top'] - (12 if mobile else 8)) <= 1, ('unexpected field inset', instance_id, geometry)
 		assert abs(g['top'] - t['bottom'] - 2) <= 1, ('unnecessary gap after controls', instance_id, geometry)
+		# These custom/nested/summary fixtures do not end in a converted
+		# textarea or checkbox row; they keep the symmetric box padding.
+		assert abs((box['bottom'] - g['bottom']) - (12 if mobile else 8)) <= 1, ('unbalanced ordinary instance padding', instance_id, geometry)
 		assert t['y'] + t['height'] <= g['y'] + 1, ('toolbar overlaps grid', instance_id, t, g)
 		assert f['width'] >= g['width'] - (1 if mobile else 22), ('field width lost', instance_id, f, g)
 		assert abs(f['y'] - g['y']) <= 1, ('field placed in wrong grid row', instance_id, mobile, f, g, table.evaluate("(el) => ({display:getComputedStyle(el).display, rows:getComputedStyle(el).gridTemplateRows, columns:getComputedStyle(el).gridTemplateColumns, html:el.outerHTML.slice(0,600)})"))

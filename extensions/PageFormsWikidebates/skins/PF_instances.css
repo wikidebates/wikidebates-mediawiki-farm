@@ -12,8 +12,20 @@
 	--pf-instance-action-size: 28px;
 	--pf-instance-action-lift: 26px;
 	--pf-instance-padding-top: 0.5rem;
+	--pf-instance-end-compensation: 0px;
 	padding-block-start: var( --pf-instance-padding-top );
+	padding-block-end: max( 0px, calc( var( --pf-instance-padding-top ) - 1px - var( --pf-instance-end-compensation ) ) );
 	margin-block-start: max( 1rem, calc( var( --pf-instance-action-lift ) + 6px ) );
+}
+
+/* The last textarea's inline baseline or a checkbox group's padded widgets
+ * already provide visible space below the controls. Avoid adding the full
+ * instance padding again. Limit this to the final field in an expanded
+ * converted form layout; keep the controls' hit areas intact. */
+.multipleTemplateInstance.pf-instance-has-actions:not(.minimized):has(
+	> .multipleTemplateInstanceTable > .instanceMain > .pf-formlayout:last-of-type > .pf-formlayout__row:last-child > .pf-formlayout__input :is( .inputSpan > textarea, .checkboxesSpan )
+) {
+	--pf-instance-end-compensation: 0.375rem;
 }
 
 #pfForm .multipleTemplateInstance.pf-instance-has-actions > .pf-instance-actions,
@@ -59,6 +71,8 @@
 	grid-row: 1;
 	min-height: 0;
 	align-self: stretch;
+	/* Keep the visible drag handle inset symmetric even in compensated forms. */
+	margin-block-end: var( --pf-instance-end-compensation );
 }
 
 .multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .instanceMain,
