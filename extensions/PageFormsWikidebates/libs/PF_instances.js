@@ -14,20 +14,6 @@
 		return $list.children( '.multipleTemplateInstance' );
 	}
 
-	// Inline, inert SVG icons avoid ResourceLoader image URL/mask handling.
-	function icon( path ) {
-		const ns = 'http://www.w3.org/2000/svg';
-		const svg = document.createElementNS( ns, 'svg' );
-		const shape = document.createElementNS( ns, 'path' );
-		svg.setAttribute( 'class', 'pf-instance-icon' );
-		svg.setAttribute( 'viewBox', '0 0 20 20' );
-		svg.setAttribute( 'aria-hidden', 'true' );
-		svg.setAttribute( 'focusable', 'false' );
-		shape.setAttribute( 'd', path );
-		svg.appendChild( shape );
-		return svg;
-	}
-
 	instances.update = function ( $root ) {
 		$root.find( '.multipleTemplateList' ).addBack( '.multipleTemplateList' ).each( function () {
 			const $list = $( this );
@@ -56,8 +42,11 @@
 					const $button = $( this );
 					const removing = $button.hasClass( 'removeButton' );
 					const label = mw.msg( removing ? 'pf_formedit_remove' : 'pf_formedit_addanotherabove' );
-					if ( !$button.children( '.pf-instance-icon' ).length ) {
-						$button.append( icon( removing ? 'M5 5l10 10M15 5L5 15' : 'M10 4v12M4 10h12' ) );
+					// Text glyphs are intrinsically small even if styles are missing.
+					// Never insert an SVG with an unconstrained intrinsic viewport.
+					const glyph = removing ? '\u00d7' : '+';
+					if ( $button.text() !== glyph || $button.children().length ) {
+						$button.text( glyph );
 					}
 					$button.addClass( 'pf-instance-control' )
 						.attr( { role: 'button', tabindex: '0', title: label, 'aria-label': label } )
@@ -71,8 +60,7 @@
 				if ( !$actions.length ) {
 					$actions = $( '<div>' ).addClass( 'pf-instance-actions' ).insertBefore( $table );
 					$instance.addClass( 'pf-instance-has-actions' );
-					// Use native arrow glyphs for buttons: their paint does not depend on
-					// a skin preserving inline SVG inside native button elements.
+					// All four actions use text glyphs, independent of SVG sizing or loading.
 					[ [ -1, 'pf-instance-up', '\u2191' ], [ 1, 'pf-instance-down', '\u2193' ] ].forEach( ( action ) => {
 						const label = mw.msg( action[ 1 ] );
 						$( '<button>' ).attr( { type: 'button', title: label, 'aria-label': label } )

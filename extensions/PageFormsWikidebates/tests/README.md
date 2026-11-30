@@ -11,6 +11,12 @@ field width and add/move/remove/undo in Chromium and Firefox, both at desktop
 and narrow touch viewports. Screenshots, measured geometry and served CSS are
 saved as CI artifacts. The older synthetic smoke test remains complementary.
 
+The toolbar CSS lives in `ext.pageforms.main` alongside the JS which creates
+it. All four icons are text glyphs, not inline SVG. A real browser regression
+removes the toolbar rules after initialization and checks that even the unstyled
+actions cannot expand to two full-width SVG viewports. It also checks dark mode.
+The static stylesheet retains only a bounded SVG rule for old cached JS.
+
 The same test accepts `PF_TEST_SKIN=minerva` inside the private MinervaNeue
 repository's isolated runner, with the exact gitlink mounted locally. The
 private source must never be copied into public CI artifacts or this repository.

@@ -276,7 +276,11 @@ describe( 'errors and block ergonomics', () => {
 		expect( $table.children().toArray().map( ( child ) => child.className ) ).toEqual( [ 'instanceRearranger', 'instanceMain' ] );
 		expect( $actions[ 0 ].nextElementSibling ).toBe( $table[ 0 ] );
 		expect( $actions.find( '.addAboveButton, .removeButton' ) ).toHaveLength( 2 );
-		expect( $actions.find( 'svg.pf-instance-icon[aria-hidden="true"]' ) ).toHaveLength( 2 );
+		expect( $actions.find( 'svg' ) ).toHaveLength( 0 );
+		expect( $add.text() ).toBe( '+' );
+		expect( $remove.text() ).toBe( '\u00d7' );
+		expect( $add.attr( 'aria-label' ) ).toBe( 'pf_formedit_addanotherabove' );
+		expect( $remove.attr( 'aria-label' ) ).toBe( 'pf_formedit_remove' );
 		expect( $actions.find( '.pf-instance-up' ).prop( 'hidden' ) ).toBe( true );
 		expect( $actions.find( '.pf-instance-up' ).attr( 'aria-label' ) ).toBe( 'pf-instance-up' );
 		expect( $actions.find( '.pf-instance-up' ).text() ).toBe( '\u2191' );
@@ -289,7 +293,9 @@ describe( 'errors and block ergonomics', () => {
 		expect( $second.find( '.pf-instance-down' ).prop( 'disabled' ) ).toBe( true );
 		expect( $first.find( '.pf-instance-actions' ) ).toHaveLength( 1 );
 		expect( $actions.children( '.pf-instance-control' ) ).toHaveLength( 4 );
-		expect( $actions.find( 'svg.pf-instance-icon' ) ).toHaveLength( 2 );
+		expect( $actions.find( 'svg' ) ).toHaveLength( 0 );
+		expect( $add.text() ).toBe( '+' );
+		expect( $remove.text() ).toBe( '\u00d7' );
 		expect( $actions.find( '.pf-instance-up' ).text() ).toBe( '\u2191' );
 		expect( $actions.find( '.pf-instance-down' ).text() ).toBe( '\u2193' );
 	} );
