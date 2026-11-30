@@ -85,7 +85,7 @@ def check_instance_geometry(page, mobile):
 		assert t and g and f, instance_id
 		assert t['y'] + t['height'] <= g['y'] + 1, ('toolbar overlaps grid', instance_id, t, g)
 		assert f['width'] >= g['width'] - (1 if mobile else 22), ('field width lost', instance_id, f, g)
-		assert abs(f['y'] - g['y']) <= 1, ('field placed in wrong grid row', instance_id)
+		assert abs(f['y'] - g['y']) <= 1, ('field placed in wrong grid row', instance_id, mobile, f, g, table.evaluate("(el) => ({display:getComputedStyle(el).display, rows:getComputedStyle(el).gridTemplateRows, columns:getComputedStyle(el).gridTemplateColumns, html:el.outerHTML.slice(0,600)})"))
 		assert f['x'] + f['width'] <= g['x'] + g['width'] + 1, ('field overflows grid', instance_id)
 		if mobile:
 			assert not handle.is_visible(), 'Drag handle visible on mobile'
