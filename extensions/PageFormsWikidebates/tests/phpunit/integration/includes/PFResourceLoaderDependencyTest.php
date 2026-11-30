@@ -61,6 +61,8 @@ class PFResourceLoaderDependencyTest extends MediaWikiIntegrationTestCase {
 		$this->assertInstanceOf( FileModule::class, $initial );
 		$this->assertStringContainsString( '.pf-instance-control', implode( "\n", $main->getStyles( $context ) ) );
 		$this->assertStringNotContainsString( '.pf-instance-control', implode( "\n", $initial->getStyles( $context ) ) );
+		$this->assertStringContainsString( '.pf-draft-restore', implode( "\n", $main->getStyles( $context ) ) );
+		$this->assertStringNotContainsString( '.pf-draft-restore', implode( "\n", $initial->getStyles( $context ) ) );
 	}
 
 }

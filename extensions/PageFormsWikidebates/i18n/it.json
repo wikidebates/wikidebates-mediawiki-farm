@@ -262,12 +262,13 @@
 	"pf-form-saving": "Salvataggio…",
 	"pf-draft-enable": " Conserva una bozza locale in questo browser",
 	"pf-draft-storage-error": "Impossibile aggiornare la bozza locale. L'ultima copia completa, se presente, è stata conservata. Salva nel wiki per proteggere il tuo lavoro.",
-	"pf-draft-found": "È stata trovata una bozza di recupero per questo modulo. I dati attuali non verranno sostituiti senza conferma.",
-	"pf-draft-restore": "Ripristina bozza",
-	"pf-draft-discard": "Elimina questa bozza",
-	"pf-draft-export": "Esporta dati di recupero",
+	"pf-draft-found": "In questo browser sono state trovate modifiche non pubblicate.",
+	"pf-draft-restore": "Riprendi",
+	"pf-draft-discard": "Scarta",
+	"pf-draft-export": "Scarica la bozza",
 	"pf-draft-confirm": "Sostituire i dati attuali con questa bozza locale? Nulla verrà pubblicato fino al salvataggio del modulo.",
 	"pf-draft-confirm-old": "La pagina del wiki o il modulo è cambiato dopo questa bozza. Ripristinarla comunque? Controlla tutti i campi prima di salvare per non sovrascrivere contributi più recenti.",
 	"pf-draft-reload": "La pagina o il modulo è cambiato dopo l'apertura. Ricarica il modulo prima di ripristinare la bozza. La copia locale è stata conservata.",
-	"pf-draft-restore-error": "Impossibile ripristinare interamente la bozza, che è stata conservata. Se il ripristino era iniziato, è stata salvata una copia separata dei dati precedenti. Ricarica il modulo o esporta i dati."
+	"pf-draft-restore-error": "Impossibile ripristinare interamente la bozza, che è stata conservata. Se il ripristino era iniziato, è stata salvata una copia separata dei dati precedenti. Ricarica il modulo o esporta i dati.",
+	"pf-draft-title": "Riprendere la bozza?"
 }

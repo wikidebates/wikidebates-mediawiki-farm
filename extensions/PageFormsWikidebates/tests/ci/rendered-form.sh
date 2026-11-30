@@ -90,6 +90,12 @@ cat <<'WIKI' | php maintenance/run.php edit 'PFLayoutTarget'
 {{PFLayoutItem|Name=Third|Text=Third text}}
 WIKI
 
+# Separate targets for actual draft publication tests (do not modify the layout fixture).
+for target in PFDraftTargetDesktop PFDraftTargetMobile; do
+	printf '%s\n' '{{PFLayoutItem|Name=Draft fixture|Text=Published text}}' |
+		php maintenance/run.php edit "$target"
+done
+
 # Keep the server bound to loopback; no deployment or production access.
 php -S 127.0.0.1:8765 -t "$root" > "$artifacts/server.log" 2>&1 &
 server_pid=$!

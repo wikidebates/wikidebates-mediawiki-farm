@@ -38,6 +38,7 @@ def load_form_styles(page):
 	page.add_style_tag(path=str(skins / 'PF_wizard.css'))
 	page.add_style_tag(path=str(skins / 'PF_editing.css'))
 	page.add_style_tag(path=str(skins / 'PF_instances.css'))
+	page.add_style_tag(path=str(skins / 'PF_drafts.css'))
 
 
 def check_instance_geometry(page, mobile):
@@ -275,7 +276,7 @@ with sync_playwright() as p:
 	assert page.locator('.pf-instance-actions .removeButton').evaluate("(el) => el.getBoundingClientRect().width") == 28
 	assert page.locator('.multipleTemplateInstance > .pf-instance-actions').count() == 1
 	assert page.locator('.multipleTemplateInstanceTable > .pf-instance-actions').count() == 0
-	assert page.locator('.pf-edit-state').evaluate("(el) => el.getBoundingClientRect().height") <= 1
+	assert page.locator('.pf-edit-state').count() == 0, 'Redundant footer message must not be generated'
 	page.locator('#far').scroll_into_view_if_needed()
 	page.wait_for_function("!!jQuery('#far').data('select2')")
 	page.locator('button[name=wpSave]').click()

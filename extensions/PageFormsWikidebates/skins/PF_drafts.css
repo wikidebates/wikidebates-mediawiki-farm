@@ -1,0 +1,106 @@
+/* Recovery is the exception, not a persistent editing status.
+ * Load together with PF_drafts.js, including on mobile and cached pages. */
+#pfForm .pf-drafts {
+	box-sizing: border-box;
+	display: grid;
+	grid-template-columns: minmax( 0, 1fr ) auto;
+	align-items: center;
+	gap: 0.25rem 1rem;
+	margin: 0 0 1rem;
+	padding: 0.75rem 1rem;
+	border: 1px solid var( --border-color-subtle, #a2a9b1 );
+	border-inline-start: 3px solid var( --border-color-progressive, #36c );
+	border-radius: 6px;
+	background: var( --background-color-neutral-subtle, #f8f9fa );
+	color: var( --color-base, #202122 );
+	font-size: 0.875rem;
+	line-height: 1.45;
+}
+
+#pfForm .pf-drafts [hidden],
+#pfForm .pf-drafts[hidden] {
+	display: none !important;
+}
+
+#pfForm .pf-draft-heading {
+	grid-column: 1;
+	font-size: 1em;
+	font-weight: 600;
+}
+
+#pfForm .pf-draft-message {
+	grid-column: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	color: var( --color-subtle, #54595d );
+}
+
+#pfForm .pf-draft-recovery {
+	grid-column: 2;
+	grid-row: 1 / span 2;
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0.375rem;
+}
+
+#pfForm .pf-draft-recovery button {
+	box-sizing: border-box;
+	min-height: 32px;
+	min-width: 0;
+	max-width: 100%;
+	margin: 0;
+	padding: 0.35em 0.8em;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	background: transparent;
+	color: var( --color-subtle, #54595d );
+	font: inherit;
+	font-weight: 500;
+	line-height: 1.4;
+	cursor: pointer;
+	white-space: normal;
+}
+
+#pfForm .pf-draft-recovery .pf-draft-restore {
+	/* Keep the foreground/background pair together. The skin's inverted
+	 * text token becomes dark in night mode, but this blue remains dark. */
+	background: #36c;
+	border-color: #36c;
+	color: #fff;
+	font-weight: 600;
+}
+
+#pfForm .pf-draft-recovery button:not(:disabled):hover {
+	text-decoration: underline;
+}
+
+#pfForm .pf-draft-recovery button:focus-visible {
+	outline: 2px solid var( --border-color-progressive, #36c );
+	outline-offset: 2px;
+}
+
+#pfForm .pf-draft-recovery button:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+#pfForm .pf-drafts > label {
+	grid-column: 1 / -1;
+}
+
+@media (max-width: 720px), (pointer: coarse) {
+	#pfForm .pf-drafts {
+		grid-template-columns: minmax( 0, 1fr );
+		padding: 0.625rem 0.75rem;
+	}
+
+	#pfForm .pf-draft-recovery {
+		grid-column: 1;
+		grid-row: auto;
+	}
+
+	#pfForm .pf-draft-recovery button {
+		min-height: 44px;
+	}
+}
