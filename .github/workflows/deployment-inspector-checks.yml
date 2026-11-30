@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'maintenance/inspectFarmDeployment.sh'
+      - 'maintenance/withFarmDeploymentLock.py'
+      - 'tests/ci/testFarmDeploymentLock.py'
       - 'docs/wikidebates-deployment-readonly-audit.md'
       - '.github/workflows/deployment-inspector-checks.yml'
   push:
@@ -10,6 +12,8 @@ on:
       - main
     paths:
       - 'maintenance/inspectFarmDeployment.sh'
+      - 'maintenance/withFarmDeploymentLock.py'
+      - 'tests/ci/testFarmDeploymentLock.py'
       - 'docs/wikidebates-deployment-readonly-audit.md'
       - '.github/workflows/deployment-inspector-checks.yml'
   workflow_dispatch:
@@ -27,6 +31,8 @@ jobs:
           submodules: false
       - name: Check bash syntax
         run: bash -n maintenance/inspectFarmDeployment.sh
+      - name: Test shared deployment lock
+        run: python3 tests/ci/testFarmDeploymentLock.py
       - name: Verify missing submodules are detected without mutation
         run: |
           before=$(git rev-parse HEAD)
