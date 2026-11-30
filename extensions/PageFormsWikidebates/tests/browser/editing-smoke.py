@@ -72,6 +72,10 @@ def check_instance_geometry(page, mobile):
 	}""")
 	page.add_script_tag(path=str(libs / 'PF_instances.js'))
 	page.evaluate("mw.pageFormsInstances.update(jQuery('#pfForm'))")
+	# Styles are loaded into an already rendered document in this harness.
+	# Wait for CSS transitions before sampling geometry, just as a user sees
+	# the settled form. All related rectangles are then read atomically.
+	page.evaluate("async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); await Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))); }")
 	for instance_id in ['outer', 'inner', 'collapsed']:
 		instance = page.locator('#' + instance_id)
 		toolbar = instance.locator(':scope > .pf-instance-actions')
@@ -81,8 +85,19 @@ def check_instance_geometry(page, mobile):
 		assert toolbar.count() == 1
 		assert table.locator(':scope > .pf-instance-actions').count() == 0
 		assert table.locator(':scope > .instanceAddAbove, :scope > .instanceRemove').count() == 0
-		t, g, f = toolbar.bounding_box(), table.bounding_box(), field.bounding_box()
-		assert t and g and f, instance_id
+		geometry = instance.evaluate("""el => {
+			const toolbar = el.querySelector(':scope > .pf-instance-actions');
+			const grid = el.querySelector(':scope > .multipleTemplateInstanceTable');
+			const field = grid.querySelector(':scope > .fieldValuesDisplay') || grid.querySelector(':scope > .instanceMain');
+			const handle = grid.querySelector(':scope > .instanceRearranger');
+			const rect = node => node.getBoundingClientRect().toJSON();
+			return {toolbar: rect(toolbar), grid: rect(grid), field: rect(field), handle: rect(handle),
+				buttons: Array.from(toolbar.querySelectorAll(':scope > button, :scope > div > a'))
+					.filter(button => button.getClientRects().length)
+					.map(button => ({ ...rect(button), name: button.className }))};
+		}""")
+		t, g, f = geometry['toolbar'], geometry['grid'], geometry['field']
+		assert t['width'] > 0 and g['width'] > 0 and f['width'] > 0, (instance_id, geometry)
 		assert t['y'] + t['height'] <= g['y'] + 1, ('toolbar overlaps grid', instance_id, t, g)
 		assert f['width'] >= g['width'] - (1 if mobile else 22), ('field width lost', instance_id, f, g)
 		assert abs(f['y'] - g['y']) <= 1, ('field placed in wrong grid row', instance_id, mobile, f, g, table.evaluate("(el) => ({display:getComputedStyle(el).display, rows:getComputedStyle(el).gridTemplateRows, columns:getComputedStyle(el).gridTemplateColumns, html:el.outerHTML.slice(0,600)})"))
@@ -90,15 +105,13 @@ def check_instance_geometry(page, mobile):
 		if mobile:
 			assert not handle.is_visible(), 'Drag handle visible on mobile'
 		else:
-			h = handle.bounding_box()
+			h = geometry['handle']
 			assert h and h['width'] == 8 and abs(h['height'] - f['height']) <= 1, ('handle distorts grid', instance_id, h, f)
 		buttons = toolbar.locator(':scope > button:visible, :scope > div > a:visible').all()
 		assert len(buttons) == (2 if instance_id == 'inner' else 4)
 		# Read all positions in a single rendering snapshot (the selector's
 		# order is not a layout invariant). The toolbar must not overlap.
-		rects = toolbar.evaluate("""el => Array.from(el.querySelectorAll(':scope > button, :scope > div > a'))
-			.filter(button => button.getClientRects().length)
-			.map(button => ({ ...button.getBoundingClientRect().toJSON(), name: button.className }))""")
+		rects = geometry['buttons']
 		for button in buttons:
 			assert button.locator('svg.pf-instance-icon').count() == 1
 		assert len(rects) == len(buttons)

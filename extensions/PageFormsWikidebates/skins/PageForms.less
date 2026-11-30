@@ -333,7 +333,8 @@ div.otherForms {
 	margin: 15px 0 15px 0;
 	border-radius: 3px;
 	position: relative;
-	transition: opacity 220ms ease, transform 220ms ease, max-height 220ms ease, margin 220ms ease, padding 220ms ease;
+	/* Never animate geometry: it changes field widths and editor positioning. */
+	transition: opacity 120ms ease, transform 120ms ease;
 	transform-origin: top center;
 }
 
