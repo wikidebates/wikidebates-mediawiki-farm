@@ -1,5 +1,17 @@
 /* Loaded with PF_instances.js in ext.pageforms.main, not in the independently
  * cached initial stylesheet. Keep the action row outside the field grid. */
+
+/* Straddle the top border without absolute positioning. The negative margin
+ * lifts the row into the reserved inter-instance gap; the row still reserves
+ * its real height, including when controls wrap in a narrow nested instance. */
+.multipleTemplateInstance.pf-instance-has-actions {
+	--pf-instance-action-size: 28px;
+	--pf-instance-action-lift: 16px;
+	--pf-instance-padding-top: 0.5rem;
+	padding-block-start: var( --pf-instance-padding-top );
+	margin-block-start: max( 1rem, calc( var( --pf-instance-action-lift ) + 6px ) );
+}
+
 #pfForm .multipleTemplateInstance.pf-instance-has-actions > .pf-instance-actions,
 .multipleTemplateInstance.pf-instance-has-actions > .pf-instance-actions {
 	box-sizing: border-box;
@@ -13,9 +25,15 @@
 	width: max-content;
 	min-width: 0;
 	max-width: 100%;
-	margin: 0 0 4px auto;
-	padding: 0;
+	margin: 0;
+	margin-inline-start: auto;
+	margin-block-start: calc( -1 * ( var( --pf-instance-action-lift ) + var( --pf-instance-padding-top ) + 1px ) );
+	margin-block-end: 4px;
+	padding: 1px;
 	float: none;
+	background: var( --background-color-base, #fff );
+	border: 1px solid var( --border-color-subtle, #c8ccd1 );
+	border-radius: 6px;
 }
 
 /* Explicit tracks prevent the drag handle and collapsed summary from
@@ -59,11 +77,11 @@
 	align-self: center;
 	align-items: center;
 	justify-content: center;
-	width: 32px;
-	min-width: 32px;
-	max-width: 32px;
-	height: 32px;
-	min-height: 32px;
+	width: var( --pf-instance-action-size );
+	min-width: var( --pf-instance-action-size );
+	max-width: var( --pf-instance-action-size );
+	height: var( --pf-instance-action-size );
+	min-height: var( --pf-instance-action-size );
 	padding: 0;
 	margin: 0;
 	color: var( --color-base, #202122 );
@@ -74,7 +92,7 @@
 	opacity: 1;
 	cursor: pointer;
 	font-family: system-ui, sans-serif;
-	font-size: 20px;
+	font-size: 18px;
 	font-weight: 600;
 	line-height: 1;
 	text-indent: 0;
@@ -113,13 +131,10 @@
 }
 
 @media (max-width: 720px), (pointer: coarse) {
-	#pfForm .multipleTemplateInstance > .pf-instance-actions > .pf-instance-control,
-	.multipleTemplateInstance > .pf-instance-actions > .pf-instance-control {
-		width: 44px;
-		min-width: 44px;
-		max-width: 44px;
-		height: 44px;
-		min-height: 44px;
+	.multipleTemplateInstance.pf-instance-has-actions {
+		--pf-instance-action-size: 44px;
+		--pf-instance-action-lift: 24px;
+		--pf-instance-padding-top: 0.75rem;
 	}
 
 	.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable {

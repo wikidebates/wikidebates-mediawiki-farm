@@ -103,13 +103,20 @@ def check_instance_geometry(page, mobile):
 			const field = grid.querySelector(':scope > .fieldValuesDisplay') || grid.querySelector(':scope > .instanceMain');
 			const handle = grid.querySelector(':scope > .instanceRearranger');
 			const rect = node => node.getBoundingClientRect().toJSON();
-			return {toolbar: rect(toolbar), grid: rect(grid), field: rect(field), handle: rect(handle),
+			return {instance: rect(el), toolbar: rect(toolbar), grid: rect(grid), field: rect(field), handle: rect(handle),
 				buttons: Array.from(toolbar.querySelectorAll(':scope > .pf-instance-control'))
 					.filter(button => button.getClientRects().length)
 					.map(button => ({ ...rect(button), name: button.className }))};
 		}""")
 		t, g, f = geometry['toolbar'], geometry['grid'], geometry['field']
+		box = geometry['instance']
+		lift = 24 if mobile else 16
+		size = 44 if mobile else 28
 		assert t['width'] > 0 and g['width'] > 0 and f['width'] > 0, (instance_id, geometry)
+		assert abs(t['top'] - box['top'] + lift) <= 1, ('toolbar not floating at top edge', instance_id, geometry)
+		assert t['bottom'] > box['top'], ('toolbar not straddling border', instance_id, geometry)
+		assert abs(t['height'] - size - 4) <= 1, ('toolbar height', instance_id, geometry)
+		assert g['top'] - box['top'] <= (29 if mobile else 21), ('too much space above fields', instance_id, geometry)
 		assert t['y'] + t['height'] <= g['y'] + 1, ('toolbar overlaps grid', instance_id, t, g)
 		assert f['width'] >= g['width'] - (1 if mobile else 22), ('field width lost', instance_id, f, g)
 		assert abs(f['y'] - g['y']) <= 1, ('field placed in wrong grid row', instance_id, mobile, f, g, table.evaluate("(el) => ({display:getComputedStyle(el).display, rows:getComputedStyle(el).gridTemplateRows, columns:getComputedStyle(el).gridTemplateColumns, html:el.outerHTML.slice(0,600)})"))
@@ -136,7 +143,7 @@ def check_instance_geometry(page, mobile):
 			glyph, label = next(value for key, value in expected_icons.items() if key in name.split())
 			assert button.inner_text() == glyph
 			assert button.locator('svg').count() == 0
-			assert button.evaluate("(el) => getComputedStyle(el).fontSize") == '20px'
+			assert button.evaluate("(el) => getComputedStyle(el).fontSize") == '18px'
 			assert button.get_attribute('aria-label') == label
 			# Check actual raster paint, not merely the DOM node.
 			painted = button.screenshot(animations='disabled')
@@ -149,17 +156,34 @@ def check_instance_geometry(page, mobile):
 		assert len(rects) == len(buttons)
 		rects.sort(key=lambda rect: rect['x'])
 		assert abs(t['x'] + t['width'] - (g['x'] + g['width'])) <= 1, ('toolbar not right-aligned', instance_id, mobile, t, g)
-		assert abs(t['width'] - sum(rect['width'] for rect in rects) - 2 * (len(rects) - 1)) <= 1, ('toolbar not compact', instance_id, mobile, t, rects)
+		assert abs(t['width'] - sum(rect['width'] for rect in rects) - 2 * (len(rects) - 1) - 4) <= 1, ('toolbar not compact', instance_id, mobile, t, rects)
 		expected_order = ['addAboveButton', 'removeButton'] if instance_id == 'inner' else ['pf-instance-up', 'pf-instance-down', 'addAboveButton', 'removeButton']
 		assert all(expected in rect['name'].split() for expected, rect in zip(expected_order, rects)), ('action order', instance_id, rects)
 		previous = None
 		for rect in rects:
-			assert rect['width'] == (44 if mobile else 32) and rect['height'] == (44 if mobile else 32), (instance_id, mobile, rects)
+			assert rect['width'] == size and rect['height'] == size, (instance_id, mobile, rects)
 			assert rect['x'] >= t['x'] - 1 and rect['x'] + rect['width'] <= t['x'] + t['width'] + 1, (instance_id, mobile, rects, t)
 			if previous:
 				assert abs(rect['x'] - previous['x'] - previous['width'] - 2) <= 1 and abs(rect['y'] - previous['y']) <= 1, ('actions not adjacent', instance_id, mobile, rects, t)
 			previous = rect
 	assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'Horizontal overflow'
+	# The toolbar of the next instance must not encroach on the previous one.
+	assert page.evaluate("""() => {
+		const outer = document.querySelector('#outer').getBoundingClientRect();
+		const next = document.querySelector('#collapsed > .pf-instance-actions').getBoundingClientRect();
+		return next.top >= outer.bottom + 5;
+	}"""), 'Adjacent instance toolbar overlaps preceding instance'
+	# At exceptionally narrow widths the group wraps in flow instead of
+	# covering the fields. Exercise a nested instance, where this can happen
+	# even on an otherwise wide viewport.
+	page.locator('#inner').evaluate("(el) => { el.style.width = '68px'; }")
+	wrapped = page.locator('#inner').evaluate("""el => {
+		const toolbar = el.querySelector(':scope > .pf-instance-actions').getBoundingClientRect();
+		const grid = el.querySelector(':scope > .multipleTemplateInstanceTable').getBoundingClientRect();
+		return {toolbar: toolbar.toJSON(), grid: grid.toJSON()};
+	}""")
+	assert wrapped['toolbar']['bottom'] <= wrapped['grid']['top'] + 1, ('wrapped actions overlap fields', wrapped)
+	page.locator('#inner').evaluate("(el) => { el.style.removeProperty('width'); }")
 	# Reordering retains all existing layout nodes and their content.
 	page.locator('#collapsed > .pf-instance-actions > .pf-instance-up').click()
 	assert page.locator('.multipleTemplateList > .multipleTemplateInstance').first.get_attribute('id') == 'collapsed'
@@ -234,7 +258,7 @@ with sync_playwright() as p:
 	assert page.evaluate("jQuery('#far').val() === 'b'"), 'Lazy field value lost'
 	assert page.locator('.pf-instance-actions .removeButton').count() == 1
 	assert not page.locator('.pf-instance-up').is_visible(), 'Single-block arrows should be hidden'
-	assert page.locator('.pf-instance-actions .removeButton').evaluate("(el) => el.getBoundingClientRect().width") == 32
+	assert page.locator('.pf-instance-actions .removeButton').evaluate("(el) => el.getBoundingClientRect().width") == 28
 	assert page.locator('.multipleTemplateInstance > .pf-instance-actions').count() == 1
 	assert page.locator('.multipleTemplateInstanceTable > .pf-instance-actions').count() == 0
 	assert page.locator('.pf-edit-state').evaluate("(el) => el.getBoundingClientRect().height") <= 1
