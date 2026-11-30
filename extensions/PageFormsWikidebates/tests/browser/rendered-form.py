@@ -71,22 +71,64 @@ def check_painted_icons(page):
 	# A DOM icon can exist but be invisible. Compare actual raster output.
 	for control in page.locator('#pfForm .pf-instance-actions > .pf-instance-control:visible').all():
 		painted = control.screenshot(animations='disabled')
-		svg = control.locator('svg')
-		if svg.count():
-			old = svg.evaluate("(node) => { const old = node.style.visibility; node.style.visibility = 'hidden'; return old; }")
-			try:
-				blank = control.screenshot(animations='disabled')
-			finally:
-				svg.evaluate('(node, old) => { node.style.visibility = old; }', old)
-		else:
-			old = control.inner_text()
-			assert old in ('\u2191', '\u2193')
-			try:
-				control.evaluate("(node) => { node.textContent = ''; }")
-				blank = control.screenshot(animations='disabled')
-			finally:
-				control.evaluate('(node, old) => { node.textContent = old; }', old)
+		assert control.locator('svg').count() == 0
+		old = control.inner_text()
+		assert old in ('\u2191', '\u2193', '+', '\u00d7')
+		assert control.get_attribute('aria-label')
+		try:
+			control.evaluate("(node) => { node.textContent = ''; }")
+			blank = control.screenshot(animations='disabled')
+		finally:
+			control.evaluate('(node, old) => { node.textContent = old; }', old)
 		assert painted != blank, ('invisible icon', control.get_attribute('class'))
+
+
+def check_missing_toolbar_styles(page):
+	# Reproduce the reported failure: JavaScript ran but its toolbar CSS did
+	# not apply. Delete only matching rules (including nested media rules)
+	# from the actual ResourceLoader stylesheets, then restore them.
+	result = page.evaluate("""() => {
+		const removed = [];
+		function removeRules(sheet) {
+			for (let i = sheet.cssRules.length - 1; i >= 0; i--) {
+				const rule = sheet.cssRules[i];
+				if (rule.selectorText && rule.selectorText.includes('.pf-instance-actions')) {
+					removed.push([sheet, i, rule.cssText]);
+					sheet.deleteRule(i);
+				} else if (rule.cssRules) {
+					removeRules(rule);
+				}
+			}
+		}
+		for (const sheet of document.styleSheets) {
+			try { removeRules(sheet); } catch (e) {
+				if (e.name !== 'SecurityError') throw e;
+			}
+		}
+		try {
+			const bars = Array.from(document.querySelectorAll('#pfForm .multipleTemplateInstance > .pf-instance-actions'));
+			return {
+				removed: removed.length,
+				bars: bars.map(bar => ({
+					height: bar.getBoundingClientRect().height,
+					display: getComputedStyle(bar).display,
+					svgs: bar.querySelectorAll('svg').length,
+					text: bar.textContent
+				}))
+			};
+		} finally {
+			for (const [sheet, index, css] of removed.reverse()) {
+				sheet.insertRule(css, index);
+			}
+		}
+	}""")
+	assert result['removed'] > 0, ('failure injection did not remove toolbar styles', result)
+	assert len(result['bars']) == 3, result
+	for bar in result['bars']:
+		assert bar['display'] != 'flex', ('toolbar CSS still active', result)
+		assert bar['svgs'] == 0 and bar['height'] <= 100, ('oversized unstyled toolbar', result)
+		assert all(glyph in bar['text'] for glyph in ('\u2191', '\u2193', '+', '\u00d7')), result
+	return result
 
 
 def run_case(browser, mobile):
@@ -112,7 +154,13 @@ def run_case(browser, mobile):
 		assert 'text/css' in styles.headers.get('content-type', ''), styles.headers
 		css = styles.text()
 		(artifacts / (label + '-resource-loader.css')).write_text(css, encoding='utf-8')
-		assert '.pf-formlayout' in css and '.pf-instance-control' in css, 'Incomplete ResourceLoader stylesheet'
+		assert '.pf-formlayout' in css, 'Incomplete initial ResourceLoader stylesheet'
+		assert '.pf-instance-control' not in css, 'Toolbar rules must travel with the main JavaScript module'
+		main = context.request.get(origin + '/load.php?' + urlencode({
+			'modules': 'ext.pageforms.main', 'only': 'styles', 'skin': skin, 'lang': 'fr'
+		}))
+		assert main.ok and '.pf-instance-control' in main.text(), 'Toolbar CSS missing from main module'
+		(artifacts / (label + '-resource-loader-main.css')).write_text(main.text(), encoding='utf-8')
 		response = page.goto(url, wait_until='load')
 		assert response and response.ok, 'Form HTTP error'
 		page.wait_for_function("window.mw && mw.loader.getState('ext.pageforms.main') === 'ready'")
@@ -125,6 +173,20 @@ def run_case(browser, mobile):
 		page.locator('#pfForm .multipleTemplateInstance').first.screenshot(path=str(artifacts / (label + '-instance.png')), animations='disabled')
 		page.screenshot(path=str(artifacts / (label + '-form.png')), full_page=True, animations='disabled')
 		check_painted_icons(page)
+		# Exercise the exact stylesheet-loss regression in the real HTTP page.
+		missing = check_missing_toolbar_styles(page)
+		(artifacts / (label + '-missing-css.json')).write_text(json.dumps(missing, indent='\t'), encoding='utf-8')
+		check_layout(page, 3, mobile)
+		# The supplied screenshot is in dark mode. Test the actual skin's
+		# night palette, not hardcoded substitute colors.
+		page.evaluate("""() => {
+			const root = document.documentElement;
+			root.classList.remove('skin-theme-clientpref-day', 'skin-theme-clientpref-os');
+			root.classList.add('skin-theme-clientpref-night');
+		}""")
+		check_layout(page, 3, mobile)
+		check_painted_icons(page)
+		page.locator('#pfForm .multipleTemplateInstance').first.screenshot(path=str(artifacts / (label + '-night-instance.png')), animations='disabled')
 
 		instances = page.locator('#pfForm .multipleTemplateList > .multipleTemplateInstance')
 		# Wikidebates renders its single-line text input as an autogrowing textarea.
@@ -141,7 +203,7 @@ def run_case(browser, mobile):
 		page.locator('#pfForm .pf-instance-undo button').click()
 		assert instances.count() == 4, 'Undo failed'
 		assert not errors, errors
-		print(json.dumps({'skin': skin, 'mobile': mobile, 'instances': 3, 'layout': 'pass', 'icons_painted': 'pass', 'add_move_remove_undo': 'pass'}))
+		print(json.dumps({'skin': skin, 'mobile': mobile, 'instances': 3, 'layout': 'pass', 'icons_painted': 'pass', 'missing_toolbar_css': missing, 'dark_mode': 'pass', 'add_move_remove_undo': 'pass'}))
 	except Exception:
 		page.screenshot(path=str(artifacts / (label + '-failure.png')), full_page=True, animations='disabled', timeout=10000)
 		(artifacts / (label + '-failure.html')).write_text(page.content(), encoding='utf-8')

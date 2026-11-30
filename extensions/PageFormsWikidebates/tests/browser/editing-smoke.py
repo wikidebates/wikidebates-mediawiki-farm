@@ -37,6 +37,7 @@ def load_form_styles(page):
 	page.add_style_tag(content=css)
 	page.add_style_tag(path=str(skins / 'PF_wizard.css'))
 	page.add_style_tag(path=str(skins / 'PF_editing.css'))
+	page.add_style_tag(path=str(skins / 'PF_instances.css'))
 
 
 def check_instance_geometry(page, mobile):
@@ -126,22 +127,25 @@ def check_instance_geometry(page, mobile):
 		rects = geometry['buttons']
 		for button in buttons:
 			name = button.get_attribute('class') or ''
-			if 'pf-instance-up' in name or 'pf-instance-down' in name:
-				glyph = '\u2191' if 'pf-instance-up' in name else '\u2193'
-				assert button.inner_text() == glyph
-				assert button.evaluate("(el) => getComputedStyle(el).fontSize") == '20px'
-				assert button.get_attribute('aria-label') == ('pf-instance-up' if glyph == '\u2191' else 'pf-instance-down')
-				# A stable screenshot must change when only the glyph is removed.
-				# This catches invisible foregrounds, not just missing DOM nodes.
-				painted = button.screenshot(animations='disabled')
-				try:
-					button.evaluate("(el) => { el.textContent = ''; }")
-					blank = button.screenshot(animations='disabled')
-					assert painted != blank, ('invisible movement icon', instance_id, name)
-				finally:
-					button.evaluate("(el, glyph) => { el.textContent = glyph; }", glyph)
-			else:
-				assert button.locator('svg.pf-instance-icon').count() == 1
+			expected_icons = {
+				'pf-instance-up': ('\u2191', 'pf-instance-up'),
+				'pf-instance-down': ('\u2193', 'pf-instance-down'),
+				'addAboveButton': ('+', 'pf_formedit_addanotherabove'),
+				'removeButton': ('\u00d7', 'pf_formedit_remove')
+			}
+			glyph, label = next(value for key, value in expected_icons.items() if key in name.split())
+			assert button.inner_text() == glyph
+			assert button.locator('svg').count() == 0
+			assert button.evaluate("(el) => getComputedStyle(el).fontSize") == '20px'
+			assert button.get_attribute('aria-label') == label
+			# Check actual raster paint, not merely the DOM node.
+			painted = button.screenshot(animations='disabled')
+			try:
+				button.evaluate("(el) => { el.textContent = ''; }")
+				blank = button.screenshot(animations='disabled')
+				assert painted != blank, ('invisible action icon', instance_id, name)
+			finally:
+				button.evaluate("(el, glyph) => { el.textContent = glyph; }", glyph)
 		assert len(rects) == len(buttons)
 		rects.sort(key=lambda rect: rect['x'])
 		assert abs(t['x'] + t['width'] - (g['x'] + g['width'])) <= 1, ('toolbar not right-aligned', instance_id, mobile, t, g)

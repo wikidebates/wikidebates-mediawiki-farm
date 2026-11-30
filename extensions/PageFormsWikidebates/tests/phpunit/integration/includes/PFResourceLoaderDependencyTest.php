@@ -2,6 +2,8 @@
 
 use MediaWiki\MediaWikiServices;
 use MediaWiki\ResourceLoader\FileModule;
+use MediaWiki\ResourceLoader\Context;
+use MediaWiki\Request\FauxRequest;
 
 /**
  * Verify the ResourceLoader dependency that must initialize the PageForms edit state
@@ -45,4 +47,20 @@ class PFResourceLoaderDependencyTest extends MediaWikiIntegrationTestCase {
 			$manifest['ResourceModules']['ext.pageforms.main']['scripts']
 		);
 	}
+
+	public function testToolbarStylesTravelWithTheirJavaScript(): void {
+		$loader = MediaWikiServices::getInstance()->getResourceLoader();
+		$context = new Context( $loader, new FauxRequest( [
+			'lang' => 'en',
+			'skin' => 'fallback',
+			'only' => 'styles',
+		] ) );
+		$main = $loader->getModule( 'ext.pageforms.main' );
+		$initial = $loader->getModule( 'ext.pageforms.main.styles' );
+		$this->assertInstanceOf( FileModule::class, $main );
+		$this->assertInstanceOf( FileModule::class, $initial );
+		$this->assertStringContainsString( '.pf-instance-control', implode( "\n", $main->getStyles( $context ) ) );
+		$this->assertStringNotContainsString( '.pf-instance-control', implode( "\n", $initial->getStyles( $context ) ) );
+	}
+
 }

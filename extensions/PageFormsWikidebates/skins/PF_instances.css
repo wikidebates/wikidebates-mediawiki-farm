@@ -1,0 +1,138 @@
+/* Loaded with PF_instances.js in ext.pageforms.main, not in the independently
+ * cached initial stylesheet. Keep the action row outside the field grid. */
+#pfForm .multipleTemplateInstance.pf-instance-has-actions > .pf-instance-actions,
+.multipleTemplateInstance.pf-instance-has-actions > .pf-instance-actions {
+	box-sizing: border-box;
+	display: flex;
+	position: relative;
+	justify-content: flex-end;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 2px;
+	/* A compact group cannot distribute its controls across the field width. */
+	width: max-content;
+	min-width: 0;
+	max-width: 100%;
+	margin: 0 0 4px auto;
+	padding: 0;
+	float: none;
+}
+
+/* Explicit tracks prevent the drag handle and collapsed summary from
+ * entering different rows or giving the fields the narrow handle column. */
+.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable {
+	display: grid;
+	grid-template-columns: 8px minmax( 0, 1fr );
+	grid-template-rows: auto;
+	align-items: start;
+	gap: 0.75rem;
+	min-width: 0;
+	width: 100%;
+	padding: 0;
+	margin: 0;
+}
+
+.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .instanceRearranger {
+	grid-column: 1;
+	grid-row: 1;
+	min-height: 0;
+	align-self: stretch;
+}
+
+.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .instanceMain,
+.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .fieldValuesDisplay {
+	grid-column: 2;
+	grid-row: 1;
+	min-width: 0;
+}
+
+/* All actions share the same layout, independent of the legacy wrappers.
+ * Scope the reset to the compact toolbar, not other form buttons. */
+#pfForm .multipleTemplateInstance > .pf-instance-actions > .pf-instance-control,
+.multipleTemplateInstance > .pf-instance-actions > .pf-instance-control {
+	box-sizing: border-box;
+	display: inline-flex;
+	position: static;
+	inset: auto;
+	float: none;
+	flex: 0 0 auto;
+	align-self: center;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	min-width: 32px;
+	max-width: 32px;
+	height: 32px;
+	min-height: 32px;
+	padding: 0;
+	margin: 0;
+	color: var( --color-base, #202122 );
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	box-shadow: none;
+	opacity: 1;
+	cursor: pointer;
+	font-family: system-ui, sans-serif;
+	font-size: 20px;
+	font-weight: 600;
+	line-height: 1;
+	text-indent: 0;
+	text-transform: none;
+	text-decoration: none;
+	text-align: center;
+	transition: none;
+}
+
+#pfForm .multipleTemplateInstance > .pf-instance-actions > button[hidden],
+.multipleTemplateInstance > .pf-instance-actions > button[hidden] {
+	display: none;
+}
+
+#pfForm .multipleTemplateInstance > .pf-instance-actions > .pf-instance-control:not(:disabled):hover,
+.multipleTemplateInstance > .pf-instance-actions > .pf-instance-control:not(:disabled):hover {
+	background: var( --background-color-interactive-subtle, #eaecf0 );
+}
+
+#pfForm .multipleTemplateInstance > .pf-instance-actions > a.removeButton:hover,
+.multipleTemplateInstance > .pf-instance-actions > a.removeButton:hover {
+	color: var( --color-destructive, #b32424 );
+}
+
+#pfForm .multipleTemplateInstance > .pf-instance-actions > .pf-instance-control:focus-visible,
+.multipleTemplateInstance > .pf-instance-actions > .pf-instance-control:focus-visible {
+	outline: 2px solid var( --border-color-progressive, #36c );
+	outline-offset: 1px;
+}
+
+#pfForm .multipleTemplateInstance > .pf-instance-actions > button:disabled,
+.multipleTemplateInstance > .pf-instance-actions > button:disabled {
+	color: var( --color-disabled, #72777d );
+	opacity: 0.55;
+	cursor: default;
+}
+
+@media (max-width: 720px), (pointer: coarse) {
+	#pfForm .multipleTemplateInstance > .pf-instance-actions > .pf-instance-control,
+	.multipleTemplateInstance > .pf-instance-actions > .pf-instance-control {
+		width: 44px;
+		min-width: 44px;
+		max-width: 44px;
+		height: 44px;
+		min-height: 44px;
+	}
+
+	.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable {
+		grid-template-columns: minmax( 0, 1fr );
+	}
+
+	.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .instanceRearranger {
+		display: none;
+	}
+
+	.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .instanceMain,
+	.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .fieldValuesDisplay {
+		grid-column: 1;
+	}
+}
+
