@@ -3,10 +3,14 @@
 
 /* Straddle the top border without absolute positioning. The negative margin
  * lifts the row into the reserved inter-instance gap; the row still reserves
- * its real height, including when controls wrap in a narrow nested instance. */
+ * its real height, including when controls wrap in a narrow nested instance.
+ * The toolbar is mostly above the border, leaving a normal field inset:
+ * 32 - 26 + 2 = 8px on desktop, 48 - 38 + 2 = 12px on touch screens.
+ * The preceding gap grows by the lift, so the controls cannot cover the
+ * previous instance. Their touch area remains 44px. */
 .multipleTemplateInstance.pf-instance-has-actions {
 	--pf-instance-action-size: 28px;
-	--pf-instance-action-lift: 16px;
+	--pf-instance-action-lift: 26px;
 	--pf-instance-padding-top: 0.5rem;
 	padding-block-start: var( --pf-instance-padding-top );
 	margin-block-start: max( 1rem, calc( var( --pf-instance-action-lift ) + 6px ) );
@@ -28,7 +32,7 @@
 	margin: 0;
 	margin-inline-start: auto;
 	margin-block-start: calc( -1 * ( var( --pf-instance-action-lift ) + var( --pf-instance-padding-top ) + 1px ) );
-	margin-block-end: 4px;
+	margin-block-end: 2px;
 	padding: 1px;
 	float: none;
 	background: var( --background-color-base, #fff );
@@ -133,7 +137,7 @@
 @media (max-width: 720px), (pointer: coarse) {
 	.multipleTemplateInstance.pf-instance-has-actions {
 		--pf-instance-action-size: 44px;
-		--pf-instance-action-lift: 24px;
+		--pf-instance-action-lift: 38px;
 		--pf-instance-padding-top: 0.75rem;
 	}
 

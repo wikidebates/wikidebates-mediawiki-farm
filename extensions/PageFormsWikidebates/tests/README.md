@@ -22,6 +22,11 @@ negative margin, not absolute positioning. It reserves enough inter-instance
 space, retains 44px touch targets, uses 28px desktop targets, and can wrap
 without hiding fields. Browser assertions measure the protrusion, the first
 field's offset, separation between adjacent instances, and actual hit testing.
+The first field row starts 8px below the instance border on desktop and 12px
+on mobile, including the toolbar. This is measured against the previous
+20px/28px inset on the same PHP-generated form. The toolbar sits higher in
+the inter-instance gap rather than hiding or narrowing fields. This is a
+visual inset improvement, not a 12px/16px reduction in total list height.
 Screenshots cover the list and whole form so the floating row is not cropped.
 
 The same test accepts `PF_TEST_SKIN=minerva` inside the private MinervaNeue

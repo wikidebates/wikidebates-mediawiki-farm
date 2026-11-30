@@ -22,10 +22,12 @@ def measure(page, expected_count, mobile):
 			const toolbar = instance.querySelector(':scope > .pf-instance-actions');
 			const grid = instance.querySelector(':scope > .multipleTemplateInstanceTable');
 			const main = grid.querySelector(':scope > .instanceMain');
+			const row = main.querySelector('.pf-formlayout__row');
 			const controls = Array.from(toolbar.querySelectorAll(':scope > .pf-instance-control'))
 				.filter(node => node.getClientRects().length);
 			return {
 				instance: rect(instance), toolbar: rect(toolbar), grid: rect(grid), main: rect(main),
+				firstRow: row ? rect(row) : null,
 				display: getComputedStyle(toolbar).display,
 				fieldGrid: getComputedStyle(grid).display,
 				controls: controls.map(node => ({
@@ -43,7 +45,7 @@ def check_layout(page, count, mobile):
 	data = measure(page, count, mobile)
 	assert len(data) == count, data
 	size = 44 if mobile else 28
-	lift = 24 if mobile else 16
+	lift = 38 if mobile else 26
 	for index, item in enumerate(data):
 		t, g, f = item['toolbar'], item['grid'], item['main']
 		buttons = item['controls']
@@ -51,7 +53,10 @@ def check_layout(page, count, mobile):
 		assert abs(t['top'] - box['top'] + lift) <= 1, ('toolbar not straddling top edge', item)
 		assert t['bottom'] > box['top'], ('toolbar completely outside instance', item)
 		assert abs(t['height'] - size - 4) <= 1, ('toolbar height', item)
-		assert g['top'] - box['top'] <= (29 if mobile else 21), ('excessive space above fields', item)
+		assert abs(g['top'] - box['top'] - (12 if mobile else 8)) <= 1, ('unexpected field inset', item)
+		assert abs(g['top'] - t['bottom'] - 2) <= 1, ('unnecessary gap after controls', item)
+		assert item['firstRow'] is not None, ('missing real form row', item)
+		assert abs(item['firstRow']['top'] - g['top']) <= 1, ('gap before first real field row', item)
 		if index:
 			assert t['top'] >= data[index - 1]['instance']['bottom'] + 5, ('toolbar overlaps previous instance', item)
 		assert item['display'] == 'flex' and item['fieldGrid'] == 'grid', item
@@ -73,6 +78,40 @@ def check_layout(page, count, mobile):
 			assert buttons[0]['disabled'] == (index == 0), item
 			assert buttons[1]['disabled'] == (index == count - 1), item
 	return data
+
+
+def compare_previous_spacing(page, count, mobile, label):
+	# Compare the actual rendered form against the previous toolbar offsets,
+	# not against an isolated mockup. No production data is involved.
+	before_style = page.add_style_tag(content="""
+		.multipleTemplateInstance.pf-instance-has-actions {
+			--pf-instance-action-lift: 16px;
+		}
+		#pfForm .multipleTemplateInstance.pf-instance-has-actions > .pf-instance-actions {
+			margin-block-end: 4px;
+		}
+		@media (max-width: 720px), (pointer: coarse) {
+			.multipleTemplateInstance.pf-instance-has-actions {
+				--pf-instance-action-lift: 24px;
+			}
+		}
+	""")
+	try:
+		before = measure(page, count, mobile)
+		page.screenshot(path=str(artifacts / (label + '-previous-spacing.png')), full_page=True, animations='disabled')
+	finally:
+		before_style.evaluate('(el) => el.remove()')
+	after = check_layout(page, count, mobile)
+	result = []
+	for old, new in zip(before, after):
+		old_inset = old['firstRow']['top'] - old['instance']['top']
+		new_inset = new['firstRow']['top'] - new['instance']['top']
+		assert abs(old_inset - new_inset - (16 if mobile else 12)) <= 1, (old, new)
+		assert abs(old['instance']['height'] - new['instance']['height'] - (16 if mobile else 12)) <= 1, (old, new)
+		result.append({'before_inset': old_inset, 'after_inset': new_inset,
+			'before_box_height': old['instance']['height'], 'after_box_height': new['instance']['height']})
+	(artifacts / (label + '-spacing-comparison.json')).write_text(json.dumps(result, indent='\t'), encoding='utf-8')
+	return result
 
 
 def check_empty_paragraphs(page):
@@ -220,6 +259,7 @@ def run_case(browser, mobile):
 		assert page.locator('body').evaluate("(body, skin) => body.classList.contains('skin-' + skin)", skin)
 		page.evaluate("async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); }")
 		initial = check_layout(page, 3, mobile)
+		spacing = compare_previous_spacing(page, 3, mobile, label)
 		paragraphs = check_empty_paragraphs(page)
 		(artifacts / (label + '-empty-paragraphs.json')).write_text(json.dumps(paragraphs, indent='\t'), encoding='utf-8')
 		(artifacts / (label + '-geometry.json')).write_text(json.dumps(initial, indent='\t'), encoding='utf-8')
@@ -261,7 +301,7 @@ def run_case(browser, mobile):
 		page.locator('#pfForm .pf-instance-undo button').click()
 		assert instances.count() == 4, 'Undo failed'
 		assert not errors, errors
-		print(json.dumps({'skin': skin, 'mobile': mobile, 'instances': 3, 'layout': 'pass', 'icons_painted': 'pass', 'missing_toolbar_css': missing, 'dark_mode': 'pass', 'add_move_remove_undo': 'pass'}))
+		print(json.dumps({'skin': skin, 'mobile': mobile, 'instances': 3, 'layout': 'pass', 'spacing': spacing, 'icons_painted': 'pass', 'missing_toolbar_css': missing, 'dark_mode': 'pass', 'add_move_remove_undo': 'pass'}))
 	except Exception:
 		page.screenshot(path=str(artifacts / (label + '-failure.png')), full_page=True, animations='disabled', timeout=10000)
 		(artifacts / (label + '-failure.html')).write_text(page.content(), encoding='utf-8')

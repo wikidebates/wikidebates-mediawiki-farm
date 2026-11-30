@@ -110,13 +110,14 @@ def check_instance_geometry(page, mobile):
 		}""")
 		t, g, f = geometry['toolbar'], geometry['grid'], geometry['field']
 		box = geometry['instance']
-		lift = 24 if mobile else 16
+		lift = 38 if mobile else 26
 		size = 44 if mobile else 28
 		assert t['width'] > 0 and g['width'] > 0 and f['width'] > 0, (instance_id, geometry)
 		assert abs(t['top'] - box['top'] + lift) <= 1, ('toolbar not floating at top edge', instance_id, geometry)
 		assert t['bottom'] > box['top'], ('toolbar not straddling border', instance_id, geometry)
 		assert abs(t['height'] - size - 4) <= 1, ('toolbar height', instance_id, geometry)
-		assert g['top'] - box['top'] <= (29 if mobile else 21), ('too much space above fields', instance_id, geometry)
+		assert abs(g['top'] - box['top'] - (12 if mobile else 8)) <= 1, ('unexpected field inset', instance_id, geometry)
+		assert abs(g['top'] - t['bottom'] - 2) <= 1, ('unnecessary gap after controls', instance_id, geometry)
 		assert t['y'] + t['height'] <= g['y'] + 1, ('toolbar overlaps grid', instance_id, t, g)
 		assert f['width'] >= g['width'] - (1 if mobile else 22), ('field width lost', instance_id, f, g)
 		assert abs(f['y'] - g['y']) <= 1, ('field placed in wrong grid row', instance_id, mobile, f, g, table.evaluate("(el) => ({display:getComputedStyle(el).display, rows:getComputedStyle(el).gridTemplateRows, columns:getComputedStyle(el).gridTemplateColumns, html:el.outerHTML.slice(0,600)})"))
