@@ -349,6 +349,30 @@
 		}
 	}
 
+	// Compare actual values and instance order, not rendered HTML,
+	// transient instance IDs or option display labels. Unknown shapes stay
+	// recoverable. Only ignore publication metadata for a newer revision.
+	function sameValues( left, right, ignoreMetadata = false, depth = 0 ) {
+		if ( depth > maxDepth || !left || !right || !Array.isArray( left.fields ) ||
+			!Array.isArray( right.fields ) || !Array.isArray( left.groups ) || !Array.isArray( right.groups ) ) {
+			return false;
+		}
+		const metadata = new Set( [ 'wpSummary', 'wpMinoredit', 'wpWatchthis' ] );
+		const fields = ( scope ) => scope.fields.filter( ( field ) =>
+			!( ignoreMetadata && depth === 0 && field && metadata.has( field.name ) ) );
+		const a = fields( left );
+		const b = fields( right );
+		return a.length === b.length && left.groups.length === right.groups.length &&
+			a.every( ( field, i ) => field && b[ i ] && field.name === b[ i ].name &&
+				field.type === b[ i ].type && JSON.stringify( field.value ) === JSON.stringify( b[ i ].value ) ) &&
+			left.groups.every( ( group, i ) => {
+				const other = right.groups[ i ];
+				return group && other && Array.isArray( group.instances ) && Array.isArray( other.instances ) &&
+					group.instances.length === other.instances.length && group.instances.every( ( instance, j ) =>
+						sameValues( instance, other.instances[ j ], false, depth + 1 ) );
+			} );
+	}
+
 	drafts.bind = function ( $form ) {
 		const context = mw.config.get( 'wgPageFormsDraftContext' );
 		if ( !$form.length || $form.data( 'pfDraftController' ) || !context || !context.enabled || !context.form ) {
@@ -361,29 +385,52 @@
 		const key = prefix + id;
 		let contextKey = JSON.stringify( [ context.form, context.target ] );
 		let baseRevision = Number( context.targetRevision );
-		let restoringKey;
+		let offer;
+		let adopted;
+		let recoveryNotice;
+		let recoveryFailed = false;
 		let timer;
 		let pending = false;
 		let recovering = false;
-		let frozen = false;
 		let enabled = false;
-		let record;
 		let generation = 0;
 		let lastPayload;
 		const accountEnabled = context.accountEnabled !== false;
 		const defaultEnabled = Number( context.user ) > 0 && accountEnabled;
 		const $panel = $( '<div>' ).addClass( 'pf-drafts' ).prop( 'hidden', true ).prependTo( $form );
-		const $status = $( '<p>' ).attr( 'role', 'status' ).appendTo( $panel );
-		const $actions = $( '<div>' ).addClass( 'pf-draft-recovery' ).appendTo( $panel );
+		const $title = $( '<strong>' ).addClass( 'pf-draft-heading' )
+			.text( mw.msg( 'pf-draft-title' ) ).prop( 'hidden', true ).appendTo( $panel );
+		const $status = $( '<div>' ).addClass( 'pf-draft-message' ).attr( 'role', 'status' ).appendTo( $panel );
+		const $actions = $( '<div>' ).addClass( 'pf-draft-recovery' ).prop( 'hidden', true ).appendTo( $panel );
 		const $toggle = $( '<input>' ).attr( 'type', 'checkbox' );
 		const $settings = $( '<label>' ).append( $toggle, document.createTextNode( mw.msg( 'pf-draft-enable' ) ) )
 			.prop( 'hidden', true ).appendTo( $panel );
 		const visibleMessages = new Set( [ 'pf-draft-found', 'pf-draft-storage-error', 'pf-draft-reload', 'pf-draft-restore-error', 'pf-draft-browser-disabled' ] );
 
 		function message( keyName ) {
-			const visible = visibleMessages.has( keyName );
-			$status.text( visible ? mw.msg( keyName ) : '' );
-			$panel.prop( 'hidden', !visible && !$actions.children().length && $settings.prop( 'hidden' ) );
+			const visibleKey = visibleMessages.has( keyName ) ? keyName :
+				( offer ? recoveryNotice || 'pf-draft-found' : ( $settings.prop( 'hidden' ) ? null : 'pf-draft-browser-disabled' ) );
+			$title.prop( 'hidden', !offer );
+			$status.text( visibleKey ? mw.msg( visibleKey ) : '' ).prop( 'hidden', !visibleKey );
+			$actions.prop( 'hidden', !offer );
+			$actions.find( '.pf-draft-export' ).prop( 'hidden', !recoveryFailed );
+			$panel.prop( 'hidden', !visibleKey && !offer && $settings.prop( 'hidden' ) );
+		}
+
+		function removeSnapshot( snapshot ) {
+			// A different tab can have updated this record since it was offered.
+			// Never deliberately delete a newer value using an old snapshot.
+			if ( snapshot && localStorage.getItem( snapshot.key ) === snapshot.text ) {
+				localStorage.removeItem( snapshot.key );
+			}
+		}
+
+		function closeOffer() {
+			offer = undefined;
+			recoveryNotice = undefined;
+			recoveryFailed = false;
+			$actions.empty();
+			message( 'pf-draft-cleared' );
 		}
 		function storageError() {
 			message( 'pf-draft-storage-error' );
@@ -416,15 +463,15 @@
 			}
 			localStorage.setItem( key, value );
 			lastPayload = payload;
-			if ( restoringKey && restoringKey !== key ) {
-				localStorage.removeItem( restoringKey );
-				restoringKey = null;
+			if ( adopted ) {
+				removeSnapshot( adopted );
+				adopted = undefined;
 			}
 			message( 'pf-draft-saved' );
 		}
 
 		function prepareNavigation() {
-			if ( !enabled || frozen || unsyncedEditors() || !mw.pageFormsEditState.isDirty( $form ) ||
+			if ( !enabled || recovering || unsyncedEditors() || !mw.pageFormsEditState.isDirty( $form ) ||
 				!window.crypto || typeof window.crypto.getRandomValues !== 'function' ) {
 				return $();
 			}
@@ -442,7 +489,7 @@
 
 		async function save() {
 			clearTimeout( timer );
-			if ( !enabled || frozen || pending || $form.data( 'pfRestoringDraft' ) || $form.data( 'pfSubmissionPending' ) ) {
+			if ( !enabled || recovering || pending || $form.data( 'pfRestoringDraft' ) || $form.data( 'pfSubmissionPending' ) ) {
 				return;
 			}
 			if ( !mw.pageFormsEditState.isDirty( $form ) ) {
@@ -454,7 +501,7 @@
 			try {
 				// Only dirty VEForAll fields need conversion; never write editor HTML.
 				await bounded( () => mw.pageFormsActivateVEFields( undefined, $form ) );
-				if ( enabled && !frozen && !$form.data( 'pfSubmissionPending' ) ) {
+				if ( enabled && !recovering && !$form.data( 'pfSubmissionPending' ) ) {
 					if ( unsyncedEditors() ) {
 						throw new Error( 'VisualEditor still has unsynchronized content' );
 					}
@@ -470,7 +517,7 @@
 				storageError();
 			} finally {
 				pending = false;
-				if ( generation !== started && enabled && !frozen ) {
+				if ( generation !== started && enabled && !recovering ) {
 					schedule();
 				}
 			}
@@ -478,7 +525,7 @@
 		function schedule() {
 			generation++;
 			clearTimeout( timer );
-			if ( enabled && !frozen ) {
+			if ( enabled && !recovering ) {
 				timer = setTimeout( save, 2500 );
 			}
 		}
@@ -505,12 +552,16 @@
 			if ( pending || recovering || $form.data( 'pfSubmissionPending' ) ) {
 				return;
 			}
-			recovering = true;
+		recovering = true;
+			$actions.find( 'button' ).prop( 'disabled', true );
+			const selected = offer && ( candidate === offer.record ||
+				JSON.stringify( candidate ) === offer.text ) ? offer : undefined;
 			try {
 				drafts.validate( $form, candidate.data );
 				const revisions = await bounded( currentRevisions );
 				if ( revisions.target !== baseRevision || revisions.form !== Number( context.formRevision ) ) {
-					message( 'pf-draft-reload' );
+					recoveryNotice = 'pf-draft-reload';
+					message( recoveryNotice );
 					return;
 				}
 				const old = revisions.target !== Number( candidate.baseRevision ) || revisions.form !== Number( candidate.formRevision );
@@ -521,7 +572,11 @@
 					return;
 				}
 				try {
-					await bounded( () => mw.pageFormsActivateVEFields() );
+					await bounded( () => mw.pageFormsActivateVEFields( undefined, $form ) );
+					if ( unsyncedEditors() ) {
+						throw new Error( 'Current VisualEditor content is not synchronized' );
+					}
+					const hadEdits = mw.pageFormsEditState.isDirty( $form );
 					// Keep a separate pre-restore recovery copy if a third-party
 					// initializer throws after schema preflight. Fail closed on quota.
 					const backupKey = key + '-before-restore-' + Date.now();
@@ -530,20 +585,25 @@
 					if ( backup.length * 2 > maxBytes ) { throw new Error( 'Recovery backup too large' ); }
 					localStorage.setItem( backupKey, backup );
 					drafts.restore( $form, candidate.data );
-					localStorage.removeItem( backupKey );
-					frozen = false;
-					$actions.empty();
-					$settings.prop( 'hidden', true );
-					message( 'pf-draft-restored' );
-					schedule();
+					// Preserve the previous unsaved entries after a successful
+					// restore. A clean baseline needs no extra recovery copy.
+					if ( !hadEdits ) {
+						localStorage.removeItem( backupKey );
+					}
+					adopted = selected;
+					closeOffer();
 				} finally {
 					mw.pageFormsSubmission.end( $form );
 				}
 			} catch ( error ) {
 				// Retain the record, including when a schema no longer matches.
-				message( 'pf-draft-restore-error' );
+				recoveryNotice = 'pf-draft-restore-error';
+				recoveryFailed = true;
+				message( recoveryNotice );
 			} finally {
 				recovering = false;
+				$actions.find( 'button' ).prop( 'disabled', false );
+				schedule();
 			}
 		}
 
@@ -555,7 +615,14 @@
 				$settings.prop( 'hidden', false );
 				message( 'pf-draft-browser-disabled' );
 			}
-			let newest;
+			// Compare with the untouched displayed server form. Do not delete
+			// equal records: a preview or a prefilled form may not be published.
+			let displayed;
+			try {
+				if ( baseRevision > 0 && !mw.pageFormsEditState.isDirty( $form ) && !unsyncedEditors() ) {
+					displayed = drafts.capture( $form );
+				}
+			} catch ( error ) { /* Keep recovery candidates. */ }
 			const acknowledged = receipts();
 			const consumed = new Set();
 			for ( let i = localStorage.length - 1; i >= 0; i-- ) {
@@ -581,40 +648,50 @@
 					continue;
 				}
 				const candidate = parseRecord( text, identity, contextKey );
-				if ( candidate && ( !newest || candidate.time > newest.time ) ) {
-					newest = candidate;
-					restoringKey = storedKey;
+				if ( !candidate ) {
+					continue;
+				}
+				const snapshot = { key: storedKey, text, record: candidate };
+				if ( displayed && Number( candidate.formRevision ) === Number( context.formRevision ) &&
+					( sameValues( candidate.data, displayed ) ||
+						( baseRevision > Number( candidate.baseRevision ) && sameValues( candidate.data, displayed, true ) ) ) ) {
+					continue;
+				}
+				if ( !offer || candidate.time > offer.record.time ) {
+					offer = snapshot;
 				}
 			}
 			consumeReceipts( consumed );
-			if ( newest ) {
-				record = newest;
-				frozen = true;
-				message( 'pf-draft-found' );
-				$( '<button>' ).attr( 'type', 'button' ).text( mw.msg( 'pf-draft-restore' ) )
-					.appendTo( $actions ).on( 'click', () => recover( record ) );
-				$( '<button>' ).attr( 'type', 'button' ).text( mw.msg( 'pf-draft-discard' ) )
-					.appendTo( $actions ).on( 'click', () => {
+			if ( offer ) {
+				$( '<button>' ).attr( 'type', 'button' ).addClass( 'pf-draft-restore' )
+					.text( mw.msg( 'pf-draft-restore' ) ).appendTo( $actions )
+					.on( 'click', () => { if ( offer ) { recover( offer.record ); } } );
+				$( '<button>' ).attr( 'type', 'button' ).addClass( 'pf-draft-discard' )
+					.text( mw.msg( 'pf-draft-discard' ) ).appendTo( $actions ).on( 'click', () => {
+						if ( recovering || !offer || $form.data( 'pfSubmissionPending' ) ) {
+							return;
+						}
 						try {
-							localStorage.removeItem( restoringKey );
-							restoringKey = null;
-							frozen = false;
-							$actions.empty();
-							message( $settings.prop( 'hidden' ) ? 'pf-draft-discarded' : 'pf-draft-browser-disabled' );
+							removeSnapshot( offer );
+							closeOffer();
 							schedule();
 						} catch ( error ) { storageError(); }
 					} );
-				// An incompatible form never destroys the recovery data. Export is
-				// plain JSON containing only the same explicitly permitted values.
-				$( '<button>' ).attr( 'type', 'button' ).text( mw.msg( 'pf-draft-export' ) )
+				// Export remains available only if recovery actually fails.
+				$( '<button>' ).attr( 'type', 'button' ).addClass( 'pf-draft-export' )
+					.prop( 'hidden', true ).text( mw.msg( 'pf-draft-export' ) )
 					.appendTo( $actions ).on( 'click', () => {
-						const url = URL.createObjectURL( new Blob( [ JSON.stringify( record.data, null, '\t' ) ], { type: 'application/json' } ) );
+						if ( !offer || !recoveryFailed ) {
+							return;
+						}
+						const url = URL.createObjectURL( new Blob( [ JSON.stringify( offer.record.data, null, '\t' ) ], { type: 'application/json' } ) );
 						const link = document.createElement( 'a' );
 						link.href = url;
 						link.download = 'pageforms-draft.json';
 						link.click();
 						setTimeout( () => URL.revokeObjectURL( url ), 1000 );
 					} );
+				message( 'pf-draft-found' );
 			}
 		} catch ( error ) { storageError(); }
 		$toggle.prop( 'checked', enabled ).on( 'change', () => {
@@ -647,9 +724,9 @@
 				// Only this tab's acknowledged draft is removed, never another tab's.
 				if ( !mw.pageFormsEditState.isDirty( $form ) ) {
 					clearOwn();
-					if ( restoringKey && !frozen ) {
-						localStorage.removeItem( restoringKey );
-						restoringKey = null;
+					if ( adopted ) {
+						removeSnapshot( adopted );
+						adopted = undefined;
 					}
 					message( 'pf-draft-cleared' );
 				} else {
@@ -667,18 +744,18 @@
 			clearTimeout( timer );
 			if ( enabled ) {
 				$settings.prop( 'hidden', true );
-				if ( !frozen ) { message( 'pf-draft-saved' ); schedule(); }
+				message( 'pf-draft-saved' ); schedule();
 			} else {
 				try { clearOwn(); } catch ( error ) { storageError(); return; }
 				if ( defaultEnabled ) {
 					$settings.prop( 'hidden', false );
-					message( frozen ? 'pf-draft-found' : 'pf-draft-browser-disabled' );
+					message( offer ? 'pf-draft-found' : 'pf-draft-browser-disabled' );
 				}
 			}
 		} );
 		$( window ).on( 'pagehide.pfDrafts', () => {
 			clearTimeout( timer );
-			if ( enabled && !frozen && !pending && !unsyncedEditors() ) {
+			if ( enabled && !recovering && !pending && !unsyncedEditors() ) {
 				try {
 					if ( mw.pageFormsEditState.isDirty( $form ) ) {
 						put( drafts.capture( $form ) );

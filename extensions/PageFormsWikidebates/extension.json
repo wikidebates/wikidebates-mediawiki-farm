@@ -188,7 +188,8 @@
 		},
 		"ext.pageforms.main": {
 			"styles": [
-				"skins/PF_instances.css"
+				"skins/PF_instances.css",
+				"skins/PF_drafts.css"
 			],
 			"scripts": [
 				"libs/PF_lazyWidgets.js",
