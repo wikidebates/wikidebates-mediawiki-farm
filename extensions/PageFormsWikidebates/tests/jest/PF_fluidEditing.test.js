@@ -266,17 +266,21 @@ describe( 'errors and block ergonomics', () => {
 		expect( $table.children().toArray().map( ( child ) => child.className ) ).toEqual( [ 'instanceRearranger', 'instanceMain' ] );
 		expect( $actions[ 0 ].nextElementSibling ).toBe( $table[ 0 ] );
 		expect( $actions.find( '.addAboveButton, .removeButton' ) ).toHaveLength( 2 );
-		expect( $actions.find( 'svg.pf-instance-icon[aria-hidden="true"]' ) ).toHaveLength( 4 );
+		expect( $actions.find( 'svg.pf-instance-icon[aria-hidden="true"]' ) ).toHaveLength( 2 );
 		expect( $actions.find( '.pf-instance-up' ).prop( 'hidden' ) ).toBe( true );
 		expect( $actions.find( '.pf-instance-up' ).attr( 'aria-label' ) ).toBe( 'pf-instance-up' );
-		expect( $actions.find( '.pf-instance-up' ).text() ).toBe( '' );
+		expect( $actions.find( '.pf-instance-up' ).text() ).toBe( '\u2191' );
+		expect( $actions.find( '.pf-instance-down' ).text() ).toBe( '\u2193' );
+		expect( $actions.find( '.pf-instance-down' ).attr( 'aria-label' ) ).toBe( 'pf-instance-down' );
 		const $second = block( 'Second', 2 ).appendTo( $list );
 		mw.pageFormsInstances.update( $list );
 		expect( $actions.find( '.pf-instance-down' ).prop( 'hidden' ) ).toBe( false );
 		expect( $actions.find( '.pf-instance-up' ).prop( 'disabled' ) ).toBe( true );
 		expect( $second.find( '.pf-instance-down' ).prop( 'disabled' ) ).toBe( true );
 		expect( $first.find( '.pf-instance-actions' ) ).toHaveLength( 1 );
-		expect( $actions.find( 'svg.pf-instance-icon' ) ).toHaveLength( 4 );
+		expect( $actions.find( 'svg.pf-instance-icon' ) ).toHaveLength( 2 );
+		expect( $actions.find( '.pf-instance-up' ).text() ).toBe( '\u2191' );
+		expect( $actions.find( '.pf-instance-down' ).text() ).toBe( '\u2193' );
 	} );
 
 	test( 'grouping outer actions never moves controls from a nested starter', () => {

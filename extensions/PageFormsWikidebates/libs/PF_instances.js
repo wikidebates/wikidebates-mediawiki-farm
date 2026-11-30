@@ -69,10 +69,12 @@
 				if ( !$actions.length ) {
 					$actions = $( '<div>' ).addClass( 'pf-instance-actions' ).insertBefore( $table );
 					$instance.addClass( 'pf-instance-has-actions' );
-					[ [ -1, 'pf-instance-up', 'M5 12l5-5 5 5' ], [ 1, 'pf-instance-down', 'M5 8l5 5 5-5' ] ].forEach( ( action ) => {
+					// Use native arrow glyphs for buttons: their paint does not depend on
+					// a skin preserving inline SVG inside native button elements.
+					[ [ -1, 'pf-instance-up', '\u2191' ], [ 1, 'pf-instance-down', '\u2193' ] ].forEach( ( action ) => {
 						const label = mw.msg( action[ 1 ] );
 						$( '<button>' ).attr( { type: 'button', title: label, 'aria-label': label } )
-							.addClass( action[ 1 ] ).append( icon( action[ 2 ] ) ).appendTo( $actions ).on( 'click', ( event ) => {
+							.addClass( action[ 1 ] ).text( action[ 2 ] ).appendTo( $actions ).on( 'click', ( event ) => {
 								event.stopPropagation();
 								instances.move( $instance, action[ 0 ] );
 								// Keep keyboard navigation on the moved block, even at a boundary.

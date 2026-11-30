@@ -72,6 +72,9 @@ def check_instance_geometry(page, mobile):
 	}""")
 	page.add_script_tag(path=str(libs / 'PF_instances.js'))
 	page.evaluate("mw.pageFormsInstances.update(jQuery('#pfForm'))")
+	# Model site/skin styles that suppress SVG or reset button text size.
+	# Movement icons must still actually paint, not merely exist in the DOM.
+	page.add_style_tag(content='#pfForm button svg { display: none !important; } #pfForm button { font-size: 0; }')
 	# Styles are loaded into an already rendered document in this harness.
 	# Wait for CSS transitions before sampling geometry, just as a user sees
 	# the settled form. All related rectangles are then read atomically.
@@ -113,7 +116,23 @@ def check_instance_geometry(page, mobile):
 		# order is not a layout invariant). The toolbar must not overlap.
 		rects = geometry['buttons']
 		for button in buttons:
-			assert button.locator('svg.pf-instance-icon').count() == 1
+			name = button.get_attribute('class') or ''
+			if 'pf-instance-up' in name or 'pf-instance-down' in name:
+				glyph = '\u2191' if 'pf-instance-up' in name else '\u2193'
+				assert button.inner_text() == glyph
+				assert button.evaluate("(el) => getComputedStyle(el).fontSize") == '20px'
+				assert button.get_attribute('aria-label') == ('pf-instance-up' if glyph == '\u2191' else 'pf-instance-down')
+				# A stable screenshot must change when only the glyph is removed.
+				# This catches invisible foregrounds, not just missing DOM nodes.
+				painted = button.screenshot(animations='disabled')
+				try:
+					button.evaluate("(el) => { el.textContent = ''; }")
+					blank = button.screenshot(animations='disabled')
+					assert painted != blank, ('invisible movement icon', instance_id, name)
+				finally:
+					button.evaluate("(el, glyph) => { el.textContent = glyph; }", glyph)
+			else:
+				assert button.locator('svg.pf-instance-icon').count() == 1
 		assert len(rects) == len(buttons)
 		rects.sort(key=lambda rect: rect['x'])
 		previous = None
@@ -234,5 +253,5 @@ with sync_playwright() as p:
 		check_instance_geometry(layout, mobile)
 		layout.close()
 	assert not errors, '\n'.join(errors)
-	print(json.dumps({'browser':browser.version, 'checks': ['visible-only initialization', 'offscreen value retained', 'scroll initialization', 'invalid submit prevented', 'error focus', 'progressive repair', 'undo restores values', 'composition and focus', 'single valid submission', 'full stylesheet desktop/mobile geometry', 'nested and collapsed instances', 'no toolbar/field overlap'], 'page_errors':errors}, indent='\t'))
+	print(json.dumps({'browser':browser.version, 'checks': ['visible-only initialization', 'offscreen value retained', 'scroll initialization', 'invalid submit prevented', 'error focus', 'progressive repair', 'undo restores values', 'composition and focus', 'single valid submission', 'full stylesheet desktop/mobile geometry', 'nested and collapsed instances', 'no toolbar/field overlap', 'movement glyphs visibly painted even with SVG suppressed'], 'page_errors':errors}, indent='\t'))
 	browser.close()
