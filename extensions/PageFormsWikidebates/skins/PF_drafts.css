@@ -63,9 +63,11 @@
 }
 
 #pfForm .pf-draft-recovery .pf-draft-restore {
-	background: var( --background-color-progressive, #36c );
-	border-color: var( --border-color-progressive, #36c );
-	color: var( --color-inverted, #fff );
+	/* Keep the foreground/background pair together. The skin's inverted
+	 * text token becomes dark in night mode, but this blue remains dark. */
+	background: #36c;
+	border-color: #36c;
+	color: #fff;
 	font-weight: 600;
 }
 

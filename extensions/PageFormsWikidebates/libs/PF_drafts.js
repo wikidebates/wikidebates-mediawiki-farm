@@ -391,6 +391,7 @@
 		let recoveryFailed = false;
 		let timer;
 		let pending = false;
+		let pendingSave;
 		let recovering = false;
 		let enabled = false;
 		let generation = 0;
@@ -411,7 +412,11 @@
 			const visibleKey = visibleMessages.has( keyName ) ? keyName :
 				( offer ? recoveryNotice || 'pf-draft-found' : ( $settings.prop( 'hidden' ) ? null : 'pf-draft-browser-disabled' ) );
 			$title.prop( 'hidden', !offer );
-			$status.text( visibleKey ? mw.msg( visibleKey ) : '' ).prop( 'hidden', !visibleKey );
+			const text = visibleKey ? mw.msg( visibleKey ) : '';
+			if ( $status.text() !== text ) {
+				$status.text( text );
+			}
+			$status.prop( 'hidden', !visibleKey );
 			$actions.prop( 'hidden', !offer );
 			$actions.find( '.pf-draft-export' ).prop( 'hidden', !recoveryFailed );
 			$panel.prop( 'hidden', !visibleKey && !offer && $settings.prop( 'hidden' ) );
@@ -491,7 +496,15 @@
 			}
 		}
 
-		async function save() {
+		function save() {
+			if ( pendingSave ) {
+				return pendingSave;
+			}
+			pendingSave = saveOnce().finally( () => { pendingSave = undefined; } );
+			return pendingSave;
+		}
+
+		async function saveOnce() {
 			clearTimeout( timer );
 			if ( !enabled || recovering || pending || $form.data( 'pfRestoringDraft' ) || $form.data( 'pfSubmissionPending' ) ) {
 				return;
@@ -553,7 +566,7 @@
 		}
 
 		async function recover( candidate ) {
-			if ( pending || recovering || $form.data( 'pfSubmissionPending' ) ) {
+			if ( recovering || $form.data( 'pfSubmissionPending' ) ) {
 				return;
 			}
 			recovering = true;
@@ -561,6 +574,9 @@
 			const selected = offer && ( candidate === offer.record ||
 				JSON.stringify( candidate ) === offer.text ) ? offer : undefined;
 			try {
+				if ( pendingSave ) {
+					await pendingSave;
+				}
 				drafts.validate( $form, candidate.data );
 				const revisions = await bounded( currentRevisions );
 				if ( revisions.target !== baseRevision || revisions.form !== Number( context.formRevision ) ) {

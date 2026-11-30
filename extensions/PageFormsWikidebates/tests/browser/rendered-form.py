@@ -445,11 +445,26 @@ def run_draft_case(browser, mobile):
 			assert button['left'] >= geometry['panel']['left'] and button['right'] <= geometry['panel']['right'], geometry
 		a, b = geometry['buttons']
 		assert b['left'] >= a['right'] - 1 or b['top'] >= a['bottom'] - 1, geometry
+		def assert_primary_contrast():
+			ratio = panel.locator('.pf-draft-restore').evaluate("""button => {
+				const style = getComputedStyle(button);
+				function luminance(color) {
+					const rgb = color.match(/[\\d.]+/g).slice(0, 3).map(Number);
+					return rgb.map(n => n / 255).map(n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)
+						.reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0);
+				}
+				const a = luminance(style.color);
+				const b = luminance(style.backgroundColor);
+				return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+			}""")
+			assert ratio >= 4.5, ('Recovery action text contrast', ratio)
+		assert_primary_contrast()
 		panel.screenshot(path=str(artifacts / (label + '-draft-light.png')), animations='disabled')
 		page.evaluate("""() => {
 			document.documentElement.classList.remove('skin-theme-clientpref-day', 'skin-theme-clientpref-os');
 			document.documentElement.classList.add('skin-theme-clientpref-night');
 		}""")
+		assert_primary_contrast()
 		panel.screenshot(path=str(artifacts / (label + '-draft-night.png')), animations='disabled')
 		# New edits must be saved independently while the earlier offer stays.
 		own_key = page.evaluate("""async () => {
