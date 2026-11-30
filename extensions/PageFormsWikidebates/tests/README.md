@@ -301,3 +301,14 @@ devices, or integrations with an active Semantic MediaWiki/Cargo installation.
 The synchronous uniqueness requests were not changed by that earlier maintenance
 pass; they are replaced in the November 2026 changes documented above. Bundled
 third-party library versions remain unchanged.
+
+## Local draft recovery
+
+Ordinary edit tracking no longer creates a footer message. Recovery styles
+travel with the main JavaScript module. The compact banner exposes two
+ordinary actions, and only shows the JSON download on failed restoration.
+An offered recovery record does not freeze writes to this tab's separate
+local copy. Divergent copies and pre-restore unsaved entries are retained.
+Exact matches with the displayed fields are silent; only confirmed ordinary
+published-page baselines can retire byte-equivalent records automatically.
+The receipt of a successful native publication remains authoritative.
