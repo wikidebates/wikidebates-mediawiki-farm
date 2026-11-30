@@ -383,6 +383,112 @@ def run_case(browser, mobile):
 		context.close()
 
 
+def run_draft_case(browser, mobile):
+	# Authenticate only to the disposable wiki; never access production accounts.
+	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
+	context.route('**/*', lambda route: route.continue_()
+		if urlparse(route.request.url).hostname in ('127.0.0.1', 'localhost', None)
+		else route.abort())
+	label = 'mobile' if mobile else 'desktop'
+	target = 'PFDraftTargetMobile' if mobile else 'PFDraftTargetDesktop'
+	api = origin + '/api.php'
+	page = context.new_page()
+	errors = []
+	page.on('pageerror', lambda error: errors.append(str(error)))
+	url = origin + '/index.php?' + urlencode({
+		'title': 'Special:FormEdit', 'form': 'PFLayout', 'target': target,
+		'useskin': skin, 'uselang': 'fr'
+	})
+	def ready():
+		page.goto(url, wait_until='load')
+		page.wait_for_function("window.mw && mw.loader.getState('ext.pageforms.main') === 'ready' && !!jQuery('#pfForm').data('pfDraftController')")
+		assert page.evaluate("mw.config.get('wgPageFormsDraftContext').user > 0")
+		assert page.locator('.pf-edit-state').count() == 0
+	try:
+		token = context.request.get(api, params={'action': 'query', 'meta': 'tokens', 'type': 'login', 'format': 'json'}).json()['query']['tokens']['logintoken']
+		login = context.request.post(api, form={'action': 'clientlogin', 'username': 'Admin',
+			'password': 'Disposable-CI-Password-2026', 'logintoken': token,
+			'loginreturnurl': origin + '/', 'format': 'json'}).json()
+		assert login.get('clientlogin', {}).get('status') == 'PASS', login
+		ready()
+		assert not page.locator('.pf-drafts').is_visible()
+		assert page.evaluate("mw.config.get('wgPageFormsDraftContext').publishedBaseline")
+		# Seed one exact duplicate and one genuine divergent recovery copy.
+		keys = page.evaluate("""() => {
+			const $form = jQuery('#pfForm');
+			const c = mw.config.get('wgPageFormsDraftContext');
+			const identity = JSON.stringify([c.wiki, c.user]);
+			const prefix = 'pageforms-draft-v1:' + encodeURIComponent(identity) + ':';
+			const record = {version: 1, identity, context: JSON.stringify([c.form, c.target]),
+				time: Date.now(), baseRevision: c.targetRevision, formRevision: c.formRevision,
+				data: mw.pageFormsDrafts.capture($form)};
+			localStorage.setItem(prefix + 'identical', JSON.stringify(record));
+			record.data.groups[0].instances[0].fields.find(field => field.name.endsWith('[Text]')).value = 'Earlier draft';
+			localStorage.setItem(prefix + 'earlier', JSON.stringify(record));
+			return {identical: prefix + 'identical', earlier: prefix + 'earlier'};
+		}""")
+		ready()
+		assert page.evaluate("(key) => localStorage.getItem(key) === null", keys['identical'])
+		panel = page.locator('#pfForm .pf-drafts')
+		assert panel.is_visible()
+		assert panel.locator('.pf-draft-heading').inner_text() == 'Reprendre votre brouillon ?'
+		assert panel.locator('button:visible').count() == 2
+		assert not panel.locator('.pf-draft-export').is_visible()
+		geometry = panel.evaluate("""el => {
+			const buttons = [...el.querySelectorAll('button:not([hidden])')].map(b => b.getBoundingClientRect().toJSON());
+			const r = el.getBoundingClientRect();
+			return {buttons, panel: r.toJSON(), display: getComputedStyle(el).display};
+		}""")
+		assert geometry['display'] == 'grid', geometry
+		for button in geometry['buttons']:
+			assert button['height'] >= (44 if mobile else 32), geometry
+			assert button['left'] >= geometry['panel']['left'] and button['right'] <= geometry['panel']['right'], geometry
+		a, b = geometry['buttons']
+		assert b['left'] >= a['right'] - 1 or b['top'] >= a['bottom'] - 1, geometry
+		panel.screenshot(path=str(artifacts / (label + '-draft-light.png')), animations='disabled')
+		page.evaluate("""() => {
+			document.documentElement.classList.remove('skin-theme-clientpref-day', 'skin-theme-clientpref-os');
+			document.documentElement.classList.add('skin-theme-clientpref-night');
+		}""")
+		panel.screenshot(path=str(artifacts / (label + '-draft-night.png')), animations='disabled')
+		# New edits must be saved independently while the earlier offer stays.
+		own_key = page.evaluate("""async () => {
+			const $form = jQuery('#pfForm');
+			const controller = $form.data('pfDraftController');
+			$form.find('.multipleTemplateInstance [name$="[Text]"]').first().val('New publication').trigger('input');
+			await controller.save();
+			return controller.key;
+		}""")
+		assert page.evaluate("(key) => localStorage.getItem(key).includes('New publication')", own_key)
+		assert page.evaluate("(key) => localStorage.getItem(key).includes('Earlier draft')", keys['earlier'])
+		assert panel.is_visible()
+		# A genuine successful ordinary POST must acknowledge the new record.
+		with page.expect_navigation(wait_until='load', timeout=30000):
+			page.locator('#pfForm [name="wpSave"]').click()
+		content = context.request.get(api, params={'action': 'query', 'prop': 'revisions',
+			'titles': target, 'rvprop': 'content', 'rvslots': 'main', 'formatversion': '2', 'format': 'json'}).json()
+		assert 'New publication' in content['query']['pages'][0]['revisions'][0]['slots']['main']['content'], content
+		receipt = page.evaluate("(key) => JSON.parse(localStorage.getItem(key) || '{}').receipt", own_key)
+		assert receipt and len(receipt) == 32, 'No native submission receipt in local draft'
+		assert 'pfDraftSaved' in page.evaluate('document.cookie'), 'Server did not acknowledge the native POST'
+		ready()
+		assert page.evaluate("(key) => localStorage.getItem(key) === null", own_key)
+		assert panel.is_visible()
+		assert page.evaluate("(key) => localStorage.getItem(key).includes('Earlier draft')", keys['earlier'])
+		panel.locator('.pf-draft-discard').click()
+		assert not panel.is_visible()
+		assert page.evaluate("(key) => localStorage.getItem(key) === null", keys['earlier'])
+		assert page.locator('.pf-edit-state').count() == 0
+		assert not errors, errors
+		print(json.dumps({'skin': skin, 'mobile': mobile, 'draft_ui': 'pass',
+			'parallel_draft': 'pass', 'native_publication_receipt': 'pass', 'duplicate_suppressed': 'pass'}))
+	except Exception:
+		page.screenshot(path=str(artifacts / (label + '-draft-failure.png')), full_page=True, animations='disabled')
+		raise
+	finally:
+		context.close()
+
+
 with sync_playwright() as playwright:
 	engine = os.environ.get('PF_BROWSER', 'chromium')
 	if engine == 'firefox':
@@ -394,5 +500,6 @@ with sync_playwright() as playwright:
 	try:
 		for mobile in (False, True):
 			run_case(browser, mobile)
+			run_draft_case(browser, mobile)
 	finally:
 		browser.close()

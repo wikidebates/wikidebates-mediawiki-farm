@@ -312,3 +312,7 @@ local copy. Divergent copies and pre-restore unsaved entries are retained.
 Exact matches with the displayed fields are silent; only confirmed ordinary
 published-page baselines can retire byte-equivalent records automatically.
 The receipt of a successful native publication remains authoritative.
+
+The authenticated disposable HTTP browser test also checks the recovery banner
+in light and dark skins, its mobile targets, separate new edits during a
+recovery offer, and the actual native form POST and publication receipt.
