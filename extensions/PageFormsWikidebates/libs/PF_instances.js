@@ -14,28 +14,50 @@
 		return $list.children( '.multipleTemplateInstance' );
 	}
 
+	// Inline, inert SVG icons avoid ResourceLoader image URL/mask handling.
+	function icon( path ) {
+		const ns = 'http://www.w3.org/2000/svg';
+		const svg = document.createElementNS( ns, 'svg' );
+		const shape = document.createElementNS( ns, 'path' );
+		svg.setAttribute( 'class', 'pf-instance-icon' );
+		svg.setAttribute( 'viewBox', '0 0 20 20' );
+		svg.setAttribute( 'aria-hidden', 'true' );
+		svg.setAttribute( 'focusable', 'false' );
+		shape.setAttribute( 'd', path );
+		svg.appendChild( shape );
+		return svg;
+	}
+
 	instances.update = function ( $root ) {
 		$root.find( '.multipleTemplateList' ).addBack( '.multipleTemplateList' ).each( function () {
 			const $list = $( this );
 			const $items = listItems( $list );
 			$items.each( function ( index ) {
 				const $instance = $( this );
-				// Only operate on this instance, not its nested instances or starter.
+				// A toolbar is a sibling of the field grid, never a grid item.
+				// Do not change any field, drag handle, or nested starter.
+				if ( $instance.closest( '.multipleTemplateStarter' ).length ) {
+					return;
+				}
 				const $table = $instance.children( '.multipleTemplateInstanceTable' );
-				let $actions = $table.children( '.pf-instance-actions' );
+				let $actions = $instance.children( '.pf-instance-actions' );
 				const $controls = $table.add( $actions );
 				// Older/custom layouts may render their action anchors directly.
 				$controls.children( 'a.removeButton' ).wrap( '<div class="instanceRemove"></div>' );
 				$controls.children( 'a.addAboveButton' ).wrap( '<div class="instanceAddAbove"></div>' );
 				const $remove = $controls.children( '.instanceRemove' ).children( 'a.removeButton' );
-				if ( !$remove.length || $instance.closest( '.multipleTemplateStarter' ).length ) {
+				if ( !$remove.length ) {
 					return;
 				}
 				$instance.attr( 'data-instance-order', index );
 				const $add = $controls.children( '.instanceAddAbove' ).children( 'a.addAboveButton' );
 				$add.add( $remove ).each( function () {
 					const $button = $( this );
-					const label = mw.msg( $button.hasClass( 'removeButton' ) ? 'pf_formedit_remove' : 'pf_formedit_addanotherabove' );
+					const removing = $button.hasClass( 'removeButton' );
+					const label = mw.msg( removing ? 'pf_formedit_remove' : 'pf_formedit_addanotherabove' );
+					if ( !$button.children( '.pf-instance-icon' ).length ) {
+						$button.append( icon( removing ? 'M5 5l10 10M15 5L5 15' : 'M10 4v12M4 10h12' ) );
+					}
 					$button.attr( { role: 'button', tabindex: '0', title: label, 'aria-label': label } )
 						.off( 'keydown.pfInstanceKeyboard' ).on( 'keydown.pfInstanceKeyboard', function ( event ) {
 							if ( event.key === 'Enter' || event.key === ' ' ) {
@@ -45,12 +67,12 @@
 						} );
 				} );
 				if ( !$actions.length ) {
-					$actions = $( '<div>' ).addClass( 'pf-instance-actions' ).prependTo( $table );
-					$table.addClass( 'pf-instance-has-actions' );
-					[ [ -1, 'pf-instance-up' ], [ 1, 'pf-instance-down' ] ].forEach( ( action ) => {
+					$actions = $( '<div>' ).addClass( 'pf-instance-actions' ).insertBefore( $table );
+					$instance.addClass( 'pf-instance-has-actions' );
+					[ [ -1, 'pf-instance-up', 'M5 12l5-5 5 5' ], [ 1, 'pf-instance-down', 'M5 8l5 5 5-5' ] ].forEach( ( action ) => {
 						const label = mw.msg( action[ 1 ] );
 						$( '<button>' ).attr( { type: 'button', title: label, 'aria-label': label } )
-							.addClass( action[ 1 ] ).appendTo( $actions ).on( 'click', ( event ) => {
+							.addClass( action[ 1 ] ).append( icon( action[ 2 ] ) ).appendTo( $actions ).on( 'click', ( event ) => {
 								event.stopPropagation();
 								instances.move( $instance, action[ 0 ] );
 								// Keep keyboard navigation on the moved block, even at a boundary.
@@ -124,7 +146,7 @@
 				$( this ).setAutocompleteForDependentField( $( this ).attr( 'origname' ) !== undefined );
 			} );
 			instances.update( $list );
-			const $actions = $instance.children( '.multipleTemplateInstanceTable' ).children( '.pf-instance-actions' );
+			const $actions = $instance.children( '.pf-instance-actions' );
 			const $focus = $actions.find( 'button:not(:disabled):not([hidden])' ).first();
 			( $focus.length ? $focus : $actions.find( '.removeButton' ) ).trigger( 'focus' );
 			changed( $form );

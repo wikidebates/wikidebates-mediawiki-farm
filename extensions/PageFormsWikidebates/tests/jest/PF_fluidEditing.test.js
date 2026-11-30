@@ -261,8 +261,12 @@ describe( 'errors and block ergonomics', () => {
 		const $first = block( 'First', 1 ).appendTo( $list );
 		$( '<div class="instanceAddAbove"><a class="addAboveButton"></a></div>' ).appendTo( $first.children( '.multipleTemplateInstanceTable' ) );
 		mw.pageFormsInstances.update( $list );
-		const $actions = $first.children( '.multipleTemplateInstanceTable' ).children( '.pf-instance-actions' );
+		const $actions = $first.children( '.pf-instance-actions' );
+		const $table = $first.children( '.multipleTemplateInstanceTable' );
+		expect( $table.children().toArray().map( ( child ) => child.className ) ).toEqual( [ 'instanceRearranger', 'instanceMain' ] );
+		expect( $actions[ 0 ].nextElementSibling ).toBe( $table[ 0 ] );
 		expect( $actions.find( '.addAboveButton, .removeButton' ) ).toHaveLength( 2 );
+		expect( $actions.find( 'svg.pf-instance-icon[aria-hidden="true"]' ) ).toHaveLength( 4 );
 		expect( $actions.find( '.pf-instance-up' ).prop( 'hidden' ) ).toBe( true );
 		expect( $actions.find( '.pf-instance-up' ).attr( 'aria-label' ) ).toBe( 'pf-instance-up' );
 		expect( $actions.find( '.pf-instance-up' ).text() ).toBe( '' );
@@ -272,6 +276,7 @@ describe( 'errors and block ergonomics', () => {
 		expect( $actions.find( '.pf-instance-up' ).prop( 'disabled' ) ).toBe( true );
 		expect( $second.find( '.pf-instance-down' ).prop( 'disabled' ) ).toBe( true );
 		expect( $first.find( '.pf-instance-actions' ) ).toHaveLength( 1 );
+		expect( $actions.find( 'svg.pf-instance-icon' ) ).toHaveLength( 4 );
 	} );
 
 	test( 'grouping outer actions never moves controls from a nested starter', () => {
@@ -283,7 +288,7 @@ describe( 'errors and block ergonomics', () => {
 			'</div></div></div></div>' ).appendTo( $outer.find( '.instanceMain' ) );
 		mw.pageFormsInstances.update( $list );
 		expect( $starter.find( '.removeButton, .addAboveButton' ) ).toHaveLength( 2 );
-		expect( $outer.children( '.multipleTemplateInstanceTable' ).children( '.pf-instance-actions' ).find( '.removeButton' ) ).toHaveLength( 1 );
+		expect( $outer.children( '.pf-instance-actions' ).find( '.removeButton' ) ).toHaveLength( 1 );
 		expect( $starter.find( '.pf-instance-actions' ) ).toHaveLength( 0 );
 	} );
 
@@ -292,6 +297,20 @@ describe( 'errors and block ergonomics', () => {
 		$item.find( '.removeButton' ).remove();
 		mw.pageFormsInstances.update( context.$form );
 		expect( $item.find( '.pf-instance-actions' ) ).toHaveLength( 0 );
+	} );
+
+	test( 'collapsing a parent does not overwrite the nested instance layout', () => {
+		const $outerList = list().addClass( 'minimizeAll' );
+		const $outer = block( 'Outer', 1 ).appendTo( $outerList );
+		const $innerList = $( '<div class="multipleTemplateWrapper"><div class="multipleTemplateList"></div></div>' )
+			.appendTo( $outer.find( '.instanceMain' ) ).find( '.multipleTemplateList' );
+		const $inner = block( 'Inner', 2 ).appendTo( $innerList );
+		mw.pageFormsInstances.update( $outerList );
+		$outerList.possiblyMinimizeAllOpenInstances();
+		expect( $outer.children( '.multipleTemplateInstanceTable' ).children( '.fieldValuesDisplay' ) ).toHaveLength( 1 );
+		expect( $inner.hasClass( 'minimized' ) ).toBe( false );
+		expect( $inner.children( '.multipleTemplateInstanceTable' ).children( '.instanceMain' ).hasClass( 'pf-hidden' ) ).toBe( false );
+		expect( $inner.find( '.fieldValuesDisplay' ) ).toHaveLength( 0 );
 	} );
 
 	test( 'collapsed summaries render user text literally', () => {

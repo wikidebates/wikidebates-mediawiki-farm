@@ -19,116 +19,154 @@
 	border: 0;
 }
 
-.multipleTemplateInstanceTable > .pf-instance-actions {
-	grid-column: 1 / -1;
+/* Keep the action row outside the two-column field grid. */
+.multipleTemplateInstance.pf-instance-has-actions > .pf-instance-actions {
+	box-sizing: border-box;
 	display: flex;
+	position: relative;
 	justify-content: flex-end;
 	align-items: center;
 	flex-wrap: wrap;
-	gap: 0.125rem;
+	gap: 2px;
+	width: 100%;
+	min-width: 0;
+	max-width: 100%;
+	margin: 0 0 4px;
+	padding: 0;
+}
+
+/* Explicit tracks prevent the drag handle and collapsed summary from
+ * entering different rows or giving the fields the narrow handle column. */
+.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable {
+	display: grid;
+	grid-template-columns: 8px minmax( 0, 1fr );
+	grid-template-rows: auto;
+	align-items: start;
+	gap: 0.75rem;
+	min-width: 0;
+	width: 100%;
+	padding: 0;
+	margin: 0;
+}
+
+.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .instanceRearranger {
+	grid-column: 1;
+	grid-row: 1;
+	min-height: 0;
+	align-self: stretch;
+}
+
+.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .instanceMain,
+.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .fieldValuesDisplay {
+	grid-column: 2;
+	grid-row: 1;
 	min-width: 0;
 }
 
-.pf-instance-actions > .instanceAddAbove,
-.pf-instance-actions > .instanceRemove {
+/* Reset the legacy absolutely positioned circular controls only here.
+ * Leave the original controls used elsewhere (e.g. CreateTemplate) alone. */
+.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove,
+.multipleTemplateInstance > .pf-instance-actions > .instanceRemove {
 	position: static;
+	inset: auto;
+	display: flex;
+	flex: 0 0 auto;
 	width: auto;
+	height: auto;
+	margin: 0;
 	padding: 0;
+	float: none;
 	opacity: 1;
+	transition: none;
 }
 
-.multipleTemplateWrapper .pf-instance-actions > .instanceAddAbove a.addAboveButton,
-.multipleTemplateWrapper .pf-instance-actions > .instanceRemove a.removeButton,
-.pf-instance-actions > button {
+.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove > a.addAboveButton,
+.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton,
+.multipleTemplateInstance > .pf-instance-actions > button {
 	box-sizing: border-box;
 	display: inline-flex;
+	position: static;
+	flex: 0 0 auto;
 	align-items: center;
 	justify-content: center;
 	width: 32px;
+	min-width: 32px;
 	height: 32px;
+	min-height: 32px;
 	padding: 0;
 	margin: 0;
 	color: var( --color-base, #202122 );
 	background: transparent;
 	border: 1px solid transparent;
 	border-radius: 4px;
+	box-shadow: none;
 	opacity: 1;
 	cursor: pointer;
 	font: inherit;
+	text-decoration: none;
+	transition: none;
 }
 
-.pf-instance-actions > button[hidden] {
+.multipleTemplateInstance > .pf-instance-actions > button[hidden] {
 	display: none;
 }
 
-.pf-instance-actions > button::before,
-.pf-instance-actions a::before {
-	content: '';
+.pf-instance-actions .pf-instance-icon {
 	display: block;
+	flex: 0 0 auto;
 	width: 18px;
 	height: 18px;
-	background-color: currentColor;
-	mask: center / contain no-repeat;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	pointer-events: none;
 }
 
-.pf-instance-actions > .pf-instance-up::before {
-	mask-image: url( 'PF_move_up.svg' );
-}
-
-.pf-instance-actions > .pf-instance-down::before {
-	mask-image: url( 'PF_move_down.svg' );
-}
-
-.pf-instance-actions a.addAboveButton::before {
-	mask-image: url( 'PF_add_instance.svg' );
-}
-
-.pf-instance-actions a.removeButton::before {
-	mask-image: url( 'PF_remove.svg' );
-	width: 13px;
-	height: 13px;
-}
-
-.multipleTemplateWrapper .pf-instance-actions > .instanceAddAbove a.addAboveButton:hover,
-.multipleTemplateWrapper .pf-instance-actions > .instanceRemove a.removeButton:hover,
-.pf-instance-actions > button:not(:disabled):hover {
+.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove > a.addAboveButton:hover,
+.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton:hover,
+.multipleTemplateInstance > .pf-instance-actions > button:not(:disabled):hover {
 	background: var( --background-color-interactive-subtle, #eaecf0 );
 }
 
-.multipleTemplateWrapper .pf-instance-actions > .instanceRemove a.removeButton:hover {
+.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton:hover {
 	color: var( --color-destructive, #b32424 );
 }
 
-.multipleTemplateWrapper .pf-instance-actions > .instanceAddAbove a.addAboveButton:focus-visible,
-.multipleTemplateWrapper .pf-instance-actions > .instanceRemove a.removeButton:focus-visible,
-.pf-instance-actions > button:focus-visible {
+.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove > a.addAboveButton:focus-visible,
+.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton:focus-visible,
+.multipleTemplateInstance > .pf-instance-actions > button:focus-visible {
 	outline: 2px solid var( --border-color-progressive, #36c );
 	outline-offset: 1px;
 }
 
-.pf-instance-actions > button:disabled {
+.multipleTemplateInstance > .pf-instance-actions > button:disabled {
 	color: var( --color-disabled, #72777d );
 	opacity: 0.55;
 	cursor: default;
 }
 
-@media (hover: none) and (pointer: coarse) {
-	.multipleTemplateWrapper .pf-instance-actions > .instanceAddAbove a.addAboveButton,
-	.multipleTemplateWrapper .pf-instance-actions > .instanceRemove a.removeButton,
-	.pf-instance-actions > button {
+@media (max-width: 720px), (pointer: coarse) {
+	.multipleTemplateInstance > .pf-instance-actions > .instanceAddAbove > a.addAboveButton,
+	.multipleTemplateInstance > .pf-instance-actions > .instanceRemove > a.removeButton,
+	.multipleTemplateInstance > .pf-instance-actions > button {
 		width: 44px;
+		min-width: 44px;
 		height: 44px;
+		min-height: 44px;
 	}
 
-	.multipleTemplateInstance .multipleTemplateInstanceTable.pf-instance-has-actions {
+	.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable {
 		grid-template-columns: minmax( 0, 1fr );
 	}
 
-	.multipleTemplateInstanceTable.pf-instance-has-actions > .instanceRearranger {
+	.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .instanceRearranger {
 		display: none;
 	}
 
-	.multipleTemplateInstanceTable.pf-instance-has-actions > .fieldValuesDisplay {
+	.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .instanceMain,
+	.multipleTemplateInstance.pf-instance-has-actions > .multipleTemplateInstanceTable > .fieldValuesDisplay {
 		grid-column: 1;
 	}
 }
