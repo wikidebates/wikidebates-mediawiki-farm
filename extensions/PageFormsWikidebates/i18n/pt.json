@@ -312,5 +312,7 @@
 	"pf-invalidexturl": "Valor de URL externo inválido.",
 	"pf-blankexturl": "Valor de URL externo em branco.",
 	"pf-externalpageempty": "A página externa não tem conteúdo.",
-	"pf-externalpagebadjson": "Não foi possível analisar o JSON da página externa."
+	"pf-externalpagebadjson": "Não foi possível analisar o JSON da página externa.",
+	"pf-draft-preference": "Guardar automaticamente rascunhos de recuperação durante sete dias neste navegador (não publicados; desativar em dispositivos partilhados).",
+	"pf-draft-browser-disabled": "Os rascunhos locais foram anteriormente desativados neste navegador. Pode reativá-los."
 }

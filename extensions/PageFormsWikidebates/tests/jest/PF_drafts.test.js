@@ -44,12 +44,45 @@ function multiple() {
 		'<button type="button" class="multipleTemplateAdder">Add</button></div>' ).appendTo( context.$form );
 }
 
-test( 'is opt-in and never writes form data before enabling', async () => {
+test( 'registered users get silent drafts by default', async () => {
 	bind();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
 	$( '#body' ).val( 'Unsaved text' );
+	await controller.save();
+	expect( draftRecords() ).toHaveLength( 1 );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+	expect( $( '.pf-drafts input' ).prop( 'checked' ) ).toBe( true );
+} );
+
+test( 'an account opt-out cannot be overridden by a browser opt-in', async () => {
+	context.values.wgPageFormsDraftContext.accountEnabled = false;
+	bind( true );
+	$( '#body' ).val( 'Private' );
+	await controller.save();
+	expect( draftRecords() ).toHaveLength( 0 );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+} );
+
+test( 'honors an existing browser opt-out and allows re-enabling', async () => {
+	localStorage.setItem( prefix + 'enabled', 'false' );
+	bind();
+	$( '#body' ).val( 'Private' );
 	await controller.save();
 	expect( draftRecords() ).toHaveLength( 0 );
 	expect( $( '.pf-drafts input' ).prop( 'checked' ) ).toBe( false );
+	$( '.pf-drafts input' ).prop( 'checked', true ).trigger( 'change' );
+	await controller.save();
+	expect( draftRecords() ).toHaveLength( 1 );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+} );
+
+test( 'anonymous users are not opted in by default', async () => {
+	context.values.wgPageFormsDraftContext.user = 0;
+	bind();
+	$( '#body' ).val( 'Anonymous text' );
+	await controller.save();
+	expect( Object.keys( localStorage ) ).toHaveLength( 0 );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
 } );
 
 test( 'stores structured text but excludes hidden fields, secrets, files and starter values', async () => {
@@ -86,7 +119,7 @@ test( 'retains the previous complete draft on a storage quota exception', async 
 test( 'unavailable browser storage does not break form editing', () => {
 	jest.spyOn( Storage.prototype, 'getItem' ).mockImplementation( () => { throw new Error( 'Denied' ); } );
 	expect( () => bind() ).not.toThrow();
-	expect( $( '.pf-drafts' ).prop( 'open' ) ).toBe( true );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
 	$( '#body' ).val( 'Still editable' );
 	expect( mw.pageFormsEditState.isDirty( context.$form ) ).toBe( true );
 } );
@@ -113,6 +146,8 @@ test( 'finding a recovery copy never automatically overwrites current values or 
 	saved.data.fields.find( ( field ) => field.name === 'Item[Body]' ).value = 'Recovered';
 	localStorage.setItem( prefix + 'olderTab', JSON.stringify( saved ) );
 	bind( true );
+	expect( context.$form.children().first().hasClass( 'pf-drafts' ) ).toBe( true );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
 	$( '#body' ).val( 'Current unsaved' );
 	await controller.save();
 	expect( $( '#body' ).val() ).toBe( 'Current unsaved' );
@@ -228,6 +263,45 @@ test( 'a rejected VisualEditor conversion keeps the last local copy', async () =
 	$( '#body' ).val( 'New contents' );
 	await controller.save();
 	expect( localStorage.getItem( controller.key ) ).toBe( previous );
+} );
+
+test( 'unchanged editor fields do not trigger draft conversions or duplicate writes', async () => {
+	bind();
+	const $body = $( '#body' ).addClass( 'visualeditor' );
+	const target = { $node: $body, contentRevision: 0, getSurface: () => ( { getHtml: () => '<p>Original</p>' } ), updateContent: jest.fn().mockResolvedValue() };
+	$body.data( 'veForAllTarget', target );
+	$( '#unique' ).val( 'New value' );
+	await controller.save();
+	expect( target.updateContent ).not.toHaveBeenCalled();
+	const first = localStorage.getItem( controller.key );
+	const spy = jest.spyOn( Storage.prototype, 'setItem' );
+	await controller.save();
+	expect( spy ).not.toHaveBeenCalled();
+	expect( localStorage.getItem( controller.key ) ).toBe( first );
+} );
+
+test( 'a tracked dirty editor is converted before draft capture', async () => {
+	bind();
+	const $body = $( '#body' ).addClass( 'visualeditor ve-for-all-waiting-for-update' );
+	const target = { $node: $body, contentRevision: 1, getSurface: () => ( { getHtml: () => '<p>Changed</p>' } ),
+		updateContent: jest.fn( () => { $body.val( 'Changed wiki text' ).removeClass( 've-for-all-waiting-for-update' ); return Promise.resolve(); } ) };
+	$body.data( 'veForAllTarget', target );
+	$( '#unique' ).val( 'New value' );
+	await controller.save();
+	expect( target.updateContent ).toHaveBeenCalledTimes( 1 );
+	expect( localStorage.getItem( controller.key ) ).toContain( 'Changed wiki text' );
+} );
+
+test( 'undoing all edits clears the tab draft silently', async () => {
+	bind();
+	const original = $( '#body' ).val();
+	$( '#body' ).val( 'Changed' );
+	await controller.save();
+	expect( localStorage.getItem( controller.key ) ).not.toBeNull();
+	$( '#body' ).val( original );
+	await controller.save();
+	expect( localStorage.getItem( controller.key ) ).toBeNull();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
 } );
 
 test( 'acknowledged saves remove only this tab draft, never another tab copy', async () => {

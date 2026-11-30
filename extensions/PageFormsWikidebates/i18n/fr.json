@@ -368,6 +368,8 @@
 	"pf-edit-unsaved": "Modifications non enregistrées",
 	"pf-edit-saved-at": "Enregistré à $1",
 	"pf-edit-unchanged": "Aucune modification non enregistrée",
+	"pf-draft-preference": "Conserver automatiquement des brouillons de récupération pendant sept jours dans ce navigateur (non publiés ; à désactiver sur un appareil partagé).",
+	"pf-draft-browser-disabled": "Les brouillons locaux ont précédemment été désactivés dans ce navigateur. Vous pouvez les réactiver.",
 	"pf-draft-title": "Brouillon local récupérable",
 	"pf-draft-privacy": "Facultatif : conserver une copie de récupération dans ce navigateur pendant sept jours. Rien n’est publié automatiquement. Ne pas activer sur un appareil partagé : toute personne ayant accès à ce profil de navigateur peut lire le brouillon. Le navigateur peut effacer ou refuser ce stockage ; un brouillon n’est pas un enregistrement dans le wiki.",
 	"pf-draft-enable": " Conserver un brouillon local dans ce navigateur",

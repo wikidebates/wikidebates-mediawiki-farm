@@ -235,6 +235,8 @@
 				"pf-retry",
 				"pf-errors-summary",
 				"pf-error-field",
+				"pf_formedit_remove",
+				"pf_formedit_addanotherabove",
 				"pf-instance-up",
 				"pf-instance-down",
 				"pf-instance-position",
@@ -260,6 +262,7 @@
 				"pf-draft-restore-error",
 				"pf-draft-restored",
 				"pf-draft-disabled",
+				"pf-draft-browser-disabled",
 				"pf-draft-cleared",
 				"pf-category-search-limit",
 				"pf-autocomplete-error"
@@ -749,7 +752,11 @@
 		"localBasePath": "",
 		"remoteExtPath": "PageFormsWikidebates"
 	},
+	"DefaultUserOptions": {
+		"pf-local-drafts": 1
+	},
 	"Hooks": {
+		"GetPreferences": "PFHooks::onGetPreferences",
 		"SkinTemplateNavigation::Universal": [
 			"PFFormEditAction::displayTab",
 			"PFHelperFormAction::displayTab"

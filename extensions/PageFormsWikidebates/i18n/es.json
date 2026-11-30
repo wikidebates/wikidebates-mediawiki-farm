@@ -280,5 +280,7 @@
 	"pf-invalidexturl": "Valor de la URL externa no válido.",
 	"pf-blankexturl": "Valor de la URL externa vacío.",
 	"pf-externalpageempty": "La página externa no tiene ningún contenido.",
-	"pf-externalpagebadjson": "No se pudo analizar el JSON en una página externa."
+	"pf-externalpagebadjson": "No se pudo analizar el JSON en una página externa.",
+	"pf-draft-preference": "Guardar automáticamente borradores de recuperación durante siete días en este navegador (no se publican; desactivar en dispositivos compartidos).",
+	"pf-draft-browser-disabled": "Los borradores locales se desactivaron anteriormente en este navegador. Puedes volver a activarlos."
 }

@@ -1070,6 +1070,8 @@ class PFAutoeditAPI extends ApiBase {
 				'enabled' => (bool)( $GLOBALS['wgPageFormsEnableLocalDrafts'] ?? true ),
 				'wiki' => WikiMap::getCurrentWikiId(),
 				'user' => $this->getUser()->getId(),
+				'accountEnabled' => !$this->getUser()->isRegistered() ||
+					(bool)MediaWikiServices::getInstance()->getUserOptionsLookup()->getOption( $this->getUser(), 'pf-local-drafts', 1 ),
 				'form' => $formTitle->getPrefixedText(),
 				'formRevision' => (int)$formTitle->getLatestRevID(),
 				'target' => $targetTitle ? $targetTitle->getPrefixedText() : '',

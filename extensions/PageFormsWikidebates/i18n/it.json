@@ -247,5 +247,7 @@
 	"pf-regexp-orchar": "Il carattere OR da usare nelle espressioni regolari, al posto di |. Il valore predefinito è \"!\"",
 	"pf-regexp-inverse": "Se impostato, l'inserimento NON deve rispettare l'espressione regolare per essere valido. Cioè, l'espressione regolare è invertita.",
 	"pf-regexp-message": "Il messaggio di errore da visualizzare se la corrispondenza non riesce. Il valore predefinito è \"Formato non valido!\" (o equivalente nella lingua selezionata)",
-	"pf-resultstoshow": "Risultati da mostrare"
+	"pf-resultstoshow": "Risultati da mostrare",
+	"pf-draft-preference": "Salvare automaticamente le bozze di recupero per sette giorni in questo browser (non pubblicate; disattivare sui dispositivi condivisi).",
+	"pf-draft-browser-disabled": "Le bozze locali erano state disattivate in questo browser. Puoi riattivarle."
 }

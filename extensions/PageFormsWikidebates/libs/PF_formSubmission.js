@@ -90,18 +90,28 @@
 	};
 
 	// Keep this public helper available without the optional save-and-continue module.
-	mw.pageFormsActivateVEFields = function ( callback ) {
+	mw.pageFormsActivateVEFields = function ( callback, draftForm ) {
 		// Only await editors whose lazy initialization has already started.
 		// Untouched offscreen textareas still contain valid native wikitext.
 		const promise = Promise.resolve().then( () => {
 			return typeof mw.veForAllWaitForPending === 'function' ?
-				mw.veForAllWaitForPending( $( '#pfForm' ) ) : undefined;
+				mw.veForAllWaitForPending( draftForm || $( '#pfForm' ) ) : undefined;
 		} ).then( () => {
 			const updates = [];
-			editorFields( $( '#pfForm' ) ).each( function () {
+			const $fields = draftForm ?
+				mw.pageFormsEditState.fields( draftForm ).filter( 'textarea.visualeditor' ) :
+				editorFields( $( '#pfForm' ) );
+			$fields.each( function () {
 				const $field = $( this );
 				const target = $field.data( 'veForAllTarget' );
 				if ( target && typeof target.updateContent === 'function' ) {
+					// VEForAll's revision/dirty tracking distinguishes synchronized
+					// fields from actual edits. Keep the existing submission path.
+					const tracked = target.$node && Number.isInteger( target.contentRevision );
+					if ( draftForm && tracked && !target.pendingUpdatePromise &&
+						!$field.hasClass( 've-for-all-waiting-for-update' ) ) {
+						return;
+					}
 					const html = () => {
 						const surface = target.getSurface && target.getSurface();
 						return surface && surface.getHtml ? surface.getHtml() : null;
@@ -110,12 +120,12 @@
 					const wasPending = !!target.pendingUpdatePromise;
 					updates.push( Promise.resolve( target.updateContent() ).then( () => {
 						// An existing blur conversion may have captured an older surface.
-						if ( wasPending ) {
+						if ( wasPending && !( draftForm && tracked ) ) {
 							$field.addClass( 've-for-all-waiting-for-update' );
 							return target.updateContent();
 						}
 					} ).then( () => {
-						if ( html() !== originalHtml ) {
+						if ( html() !== originalHtml || ( draftForm && tracked && $field.hasClass( 've-for-all-waiting-for-update' ) ) ) {
 							// VEForAll can clear its dirty flag when an older conversion ends.
 							// Keep it dirty so that retrying converts the latest surface.
 							$field.addClass( 've-for-all-waiting-for-update' );

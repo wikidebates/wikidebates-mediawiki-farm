@@ -355,6 +355,8 @@
 	"pf-edit-unsaved": "Page Forms editing/recovery message. Unsaved changes",
 	"pf-edit-saved-at": "Page Forms editing/recovery message. Parameters: $1 is a count, time or position; $2 is the total where present. Saved at $1",
 	"pf-edit-unchanged": "Page Forms editing/recovery message. No unsaved changes",
+	"pf-draft-preference": "Label for the registered user's account preference to allow automatic browser-local recovery drafts, including a shared-device privacy warning.",
+	"pf-draft-browser-disabled": "Shown only when the registered user previously explicitly disabled local drafts in the browser.",
 	"pf-draft-title": "Page Forms editing/recovery message. Local recovery draft",
 	"pf-draft-privacy": "Page Forms editing/recovery message. Optional: keep a recovery copy in this browser for seven days. Nothing is published automatically. Do not enable on a shared device: anyone with access to this browser profile may read the draft. Browser storage may be cleared or unavailable; a draft is not a wiki save.",
 	"pf-draft-enable": "Page Forms editing/recovery message.  Keep a local draft in this browser",

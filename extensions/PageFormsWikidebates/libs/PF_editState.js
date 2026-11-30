@@ -88,7 +88,10 @@
 		state.dirty = edits.isDirty( $form );
 		if ( !state.phase ) {
 			const key = state.dirty ? 'pf-edit-unsaved' : ( state.savedAt ? 'pf-edit-saved-at' : 'pf-edit-unchanged' );
-			state.$status.text( mw.msg( key, state.savedAt ? state.savedAt.toLocaleTimeString() : undefined ) );
+			const message = mw.msg( key, state.savedAt ? state.savedAt.toLocaleTimeString() : undefined );
+			if ( state.$status.text() !== message ) {
+				state.$status.text( message );
+			}
 		}
 		$form.triggerHandler( 'pfEditStateChange', [ state.dirty ] );
 	};
@@ -99,7 +102,7 @@
 			return;
 		}
 		state.version++;
-		if ( !state.phase ) {
+		if ( !state.phase && state.$status.text() !== mw.msg( 'pf-edit-unsaved' ) ) {
 			state.$status.text( mw.msg( 'pf-edit-unsaved' ) );
 		}
 		clearTimeout( state.timer );
