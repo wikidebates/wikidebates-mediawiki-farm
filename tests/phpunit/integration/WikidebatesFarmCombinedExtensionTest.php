@@ -46,6 +46,25 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		$this->assertFalse( $config->get( 'WikidebatesSemanticCacheEagerPurge' ) );
 	}
 
+	public function testRetiredSemanticCacheDoesNotLoadOldClasses(): void {
+		$namespace = 'MediaWiki\\Extension\\Wikidebates\\Reading\\';
+		foreach ( [
+			'SemanticCacheGuard', 'SemanticCacheHooks', 'SemanticPageCacheHooks',
+			'SemanticPurgeState', 'SemanticRevisionStore', 'SemanticPurgeScope'
+		] as $class ) {
+			$this->assertFalse( class_exists( $namespace . $class ), "$class must not be loaded" );
+		}
+		$this->assertTrue( class_exists( $namespace . 'SemanticTouchRecovery' ) );
+		$this->assertTrue( class_exists( $namespace . 'SemanticTouchBarrier' ) );
+		$services = \MediaWiki\MediaWikiServices::getInstance();
+		$job = $services->getJobFactory()->newJob( 'wikidebatesSemanticCachePurge', [
+			'namespace' => NS_MAIN, 'title' => 'Wikidebates_farm_legacy_job_fixture',
+			'dependencyIds' => [ 1, 2 ], 'cursor' => 100, 'semanticRevision' => 'legacy'
+		] );
+		$this->assertTrue( $job->run() );
+		$this->assertSame( [ 'status' => 'retired', 'invalidations' => 0 ], $job->getMetrics() );
+	}
+
 	public function testNoObsoleteMobileDependenciesDirectory(): void {
 		$this->assertDirectoryDoesNotExist(
 			MW_INSTALL_PATH . '/extensions/VEForAllMobileDeps'
