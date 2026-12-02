@@ -36,6 +36,10 @@ class Blocked(Exception):
 	"""An expected condition that must not produce a successful gate."""
 
 
+class Superseded(Blocked):
+	"""A later merged Core tree has replaced this candidate."""
+
+
 class Api:
 	def __init__(self, core_token, farm_token):
 		self.tokens = {CORE: core_token, FARM: farm_token}
@@ -97,7 +101,7 @@ def same_merge_tree(base, head, head_commit, merge_commit):
 
 def merged_tree_matches(head_commit, merge_commit, head):
 	return (
-		head in parent_shas(merge_commit)
+		len(parent_shas(merge_commit)) == 2 and parent_shas(merge_commit)[1] == head
 		and head_commit["tree"]["sha"] == merge_commit["tree"]["sha"]
 	)
 
@@ -186,7 +190,7 @@ class Coordinator:
 		current = self.get(repo, f"/commits/{sha}/status")["statuses"]
 		for entry in current:
 			if entry["context"] == context:
-				if (entry.get("creator", {}).get("login") == self.bot and entry["state"] == state
+				if ((entry.get("creator") or {}).get("login") == self.bot and entry["state"] == state
 						and entry.get("description") == description and entry.get("target_url") == target):
 					return
 				break
@@ -222,6 +226,8 @@ class Coordinator:
 		filter_value = urllib.parse.quote("wikidebates:" + branch, safe="")
 		existing = list(self.api.pages(FARM, "/pulls?state=all&base=main&head=" + filter_value))
 		if existing:
+			if len(existing) != 1:
+				raise Blocked("More than one PR for the candidate branch")
 			pr = self.pr(FARM, existing[0]["number"])
 			if pr["state"] != "open":
 				raise Blocked("Matching deployment PR was closed; inspect it manually")
@@ -267,7 +273,7 @@ class Coordinator:
 		now = datetime.now(timezone.utc)
 		for name, workflow in CHECKS.items():
 			checks = [check for check in all_checks.values() if check["name"] == name
-				and check.get("app", {}).get("id") == 15368 and check.get("head_sha") in allowed]
+				and (check.get("app") or {}).get("id") == 15368 and check.get("head_sha") in allowed]
 			if not checks:
 				raise Blocked("Waiting for Farm: " + name)
 			check = max(checks, key=lambda item: (item.get("started_at") or "", item["id"]))
@@ -302,7 +308,7 @@ class Coordinator:
 		if not merged_tree_matches(h, m, head) or not self.ancestor(CORE, head, core_main):
 			raise Blocked("Core merge did not preserve the exact tested tree")
 		if self.commit(CORE, core_main)["tree"]["sha"] != h["tree"]["sha"]:
-			raise Blocked("A newer Core tree supersedes this deployment")
+			raise Superseded("A newer Core tree supersedes this deployment")
 
 	def selected(self, pr):
 		return self.mode == "active" or PILOT_LABEL in {label["name"] for label in pr.get("labels", [])}
@@ -334,6 +340,11 @@ class Coordinator:
 			if not self.ancestor(CORE, pin, head):
 				raise Blocked("Candidate would discard the currently pinned Core history")
 			farm_pr = self.ensure_candidate(number, head, farm_base)
+		except Superseded as error:
+			for pr in old_prs:
+				self.close(pr)
+			print(f"Core #{number}: {error}")
+			return
 		except Blocked as error:
 			if core_pr["state"] == "open":
 				self.gate(CORE, core_pr, CORE_GATE, "pending", str(error))
@@ -398,8 +409,10 @@ class Coordinator:
 			pin = self.pin(merge)
 			if pin != self.pin(base) and not self.ancestor(CORE, pin, self.main(CORE)):
 				raise Blocked("Core gitlink is not reachable from Core main")
-			if self.main(FARM) != base:
-				raise Blocked("Farm main changed")
+			live = self.pr(FARM, pr["number"])
+			if (self.main(FARM) != base or live["state"] != "open" or live["head"]["sha"] != pr["head"]["sha"]
+					or live.get("merge_commit_sha") != merge):
+				raise Blocked("Farm PR or main changed")
 			self.gate(FARM, pr, FARM_GATE, "success", "Ordinary Farm PR: Core pin is safe", merge=merge)
 		except Blocked as error:
 			self.gate(FARM, pr, FARM_GATE, "pending", str(error))

@@ -34,9 +34,9 @@ gitlinks. No server changes, moving submodule references, or CI bypasses.
 - A manually closed matching candidate is not recreated automatically. Inspect
   the reason and reopen it if appropriate. On failed/expired checks, rerun the
   failed Farm workflows rather than editing the candidate branch.
-- The audit may still report that an equivalent tested ancestor is behind
-  Core main (the merge commit has a new SHA). That is advisory; do not replace
-  the tested gitlink automatically merely to match the branch tip.
+- The pinned dependency audit reports equivalent for a verified Core ancestor
+  with the exact current main tree, and upstream triage classifies it as current.
+  A changed tree or unproven ancestry is still reported as a difference.
 
 ## Installation (disabled by default)
 

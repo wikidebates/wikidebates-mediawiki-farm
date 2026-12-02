@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import Mock, patch
+from datetime import datetime, timezone
 
 import deploymentCoordinator as dc
 
@@ -105,6 +106,44 @@ class PolicyTests(unittest.TestCase):
 			write.assert_not_called()
 			self.assertTrue(gate.called)
 			self.assertTrue(all(call.args[3] != "success" for call in gate.call_args_list))
+
+	def test_farm_check_provenance(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A))
+		now = datetime.now(timezone.utc).isoformat()
+		checks = []
+		runs = {}
+		for i, (name, filename) in enumerate(dc.CHECKS.items(), 1):
+			checks.append({"id": i, "name": name, "app": {"id": 15368}, "head_sha": F,
+				"status": "completed", "conclusion": "success", "started_at": now, "completed_at": now,
+				"details_url": f"https://github.com/{dc.FARM}/actions/runs/{i}/job/{i}"})
+			runs["/actions/runs/" + str(i)] = {"event": "pull_request", "head_sha": F,
+				"head_branch": farm["head"]["ref"], "head_repository": {"full_name": dc.FARM},
+				"path": ".github/workflows/" + filename, "status": "completed", "conclusion": "success"}
+		c.api.pages.side_effect = lambda repo, path, key: iter(checks if F in path else [])
+		with patch.object(c, "get", side_effect=lambda repo, path, **kwargs: runs[path]):
+			c.farm_tests(farm, M)
+			runs["/actions/runs/1"]["event"] = "workflow_dispatch"
+			with self.assertRaisesRegex(dc.Blocked, "provenance"):
+				c.farm_tests(farm, M)
+			runs["/actions/runs/1"]["event"] = "pull_request"
+			checks[0]["conclusion"] = "skipped"
+			with self.assertRaisesRegex(dc.Blocked, "did not succeed"):
+				c.farm_tests(farm, M)
+			checks[0]["conclusion"] = "success"
+			checks.pop()
+			with self.assertRaisesRegex(dc.Blocked, "Waiting for Farm"):
+				c.farm_tests(farm, M)
+
+	def test_superseded_release_closes_old_candidate(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		old = pr(dc.FARM, ref=dc.candidate_branch(12, H, A))
+		with patch.object(c, "pr", return_value=pr(state="closed", merged=True)), \
+				patch.object(c, "main", return_value=A), \
+				patch.object(c, "merged_core", side_effect=dc.Superseded("new tree")), \
+				patch.object(c, "close") as close:
+			c.reconcile_core(12, [old])
+			close.assert_called_once_with(old)
 
 	def test_abandoned_core_closes_only_its_drafts(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
