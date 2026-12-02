@@ -25,6 +25,12 @@ gitlinks. No server changes, moving submodule references, or CI bypasses.
   GitHub does not provide an atomic transaction across two repositories.
 - Ordinary Farm PRs receive the branch-wide deployment-ready gate in active
   mode if any changed Core pin is already reachable from Core main.
+- Core notifies Farm when its always-on regression workflow is requested
+  (before tests finish), and again when it completes. Main pushes and manual
+  dispatch also notify Farm. GitHub's default public-repository policy blocks
+  pull_request_target; no policy exception is needed. The periodic Farm
+  reconciliation also handles closed PRs and pilot-label changes if no other
+  event occurs.
 - No candidate code, artifact or shell command is executed with either
   installation token. The coordinator loads its own code only from Farm main.
 - Keep the five-check inventory in deploymentCoordinator.py in sync if new Farm
