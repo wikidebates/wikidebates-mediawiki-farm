@@ -17,19 +17,6 @@
 				"main"
 			]
 		},
-		"pull_request_target": {
-			"branches": [
-				"main"
-			],
-			"types": [
-				"opened",
-				"synchronize",
-				"reopened",
-				"closed",
-				"ready_for_review",
-				"converted_to_draft"
-			]
-		},
 		"workflow_run": {
 			"workflows": [
 				"Farm baseline (always on)",
