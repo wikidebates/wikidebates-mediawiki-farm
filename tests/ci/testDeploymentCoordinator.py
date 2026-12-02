@@ -84,7 +84,7 @@ class PolicyTests(unittest.TestCase):
 		self.assertEqual(len(dc.COMPONENTS), 9)
 		self.assertEqual(dc.component_modes(""), {})
 		self.assertEqual(dc.additional_repositories('{"veforall":"pilot","vector":"active"}'),
-			"wikidebates-veforall,wikidebates-mediawiki-vector")
+			"wikidebates-mediawiki-vector,wikidebates-veforall")
 		for raw in ('[]', '{"core":"pilot"}', '{"MinervaNeue":"pilot"}', '{"vector":"disabled"}'):
 			with self.assertRaises(ValueError):
 				dc.component_modes(raw)
