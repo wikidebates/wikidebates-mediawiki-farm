@@ -62,6 +62,16 @@ class TriageTest(unittest.TestCase):
 		self.assertFalse(equivalent_core_pin(item, "tree", {**data, "merge_base_commit": {"sha": "b"}}))
 		self.assertEqual(module_rows({"submodules": [item]}, {})[0]["category"], "current")
 
+	def test_equivalence_only_for_registered_public_main_pins(self):
+		item = {"path": "skins/Vector", "repo": "wikidebates/wikidebates-mediawiki-vector", "pinned": "a",
+			"status": "equivalent", "tracked_head": "b", "branch": "main"}
+		data = {"status": "ahead", "behind_by": 0, "merge_base_commit": {"sha": "a"},
+			"base_commit": {"commit": {"tree": {"sha": "tree"}}}}
+		self.assertTrue(equivalent_core_pin(item, "tree", data))
+		self.assertFalse(equivalent_core_pin({**item, "repo": "unrelated/Vector"}, "tree", data))
+		self.assertFalse(equivalent_core_pin({**item, "branch": "other"}, "tree", data))
+		self.assertEqual(module_rows({"submodules": [item]}, {})[0]["category"], "current")
+
 	def test_stale_fork_anchor(self):
 		m = {"path": "x", "repo": "owner/fork", "branch": "main", "pinned": "new", "status": "match"}
 		f = {"x": {"repo": "owner/upstream", "branch": "REL1_43", "upstream_base": "up", "fork_pin": "old"}}

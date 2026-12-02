@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trusted-main coordinator for the exact Core/Farm gitlink release.
+"""Trusted-main coordinator for exact public component/Farm gitlink releases.
 
 No candidate checkout, subprocess, artifact download, or secret in candidate CI.
 All writes are through installation tokens; never bypass branch protections.
@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
 
 CORE = "wikidebates/wikidebates-core"
 FARM = "wikidebates/wikidebates-mediawiki-farm"
@@ -21,7 +22,7 @@ PILOT_LABEL = "deployment-pilot"
 CORE_GATE = "farm-preflight"
 FARM_GATE = "deployment-ready"
 SHA = r"[0-9a-f]{40}"
-BRANCH = re.compile(r"^" + PREFIX + r"([1-9][0-9]*)-(" + SHA + r")-(" + SHA + r")$")
+RESERVED_PREFIX = "deploy-coordinated/"
 CHECKS = {
 	"farm-baseline": "main-required-baseline.yml",
 	"integrated": "farm-cross-extension-checks.yml",
@@ -30,6 +31,58 @@ CHECKS = {
 	"seo-release": "seo-release-benchmark.yml",
 }
 CORE_REQUIRED = {"php (8.4)", "mediawiki-143 (8.4)", "javascript", "browser"}
+
+
+@dataclass(frozen=True)
+class Component:
+	slug: str
+	repo: str
+	pin: str
+	ruleset: int
+	required: set
+	checks: dict
+
+
+CORE_COMPONENT = Component("core", CORE, PIN, 27838884, CORE_REQUIRED, CHECKS)
+PUBLIC_CHECKS = {
+	"farm-baseline": "main-required-baseline.yml",
+	"gitlinks": "pinned-dependencies-audit.yml",
+	"component-smoke": "public-component-smoke.yml",
+}
+# Explicit public, direct gitlinks only. Never accept a repository or pin from an event.
+COMPONENTS = {
+	"core": CORE_COMPONENT,
+	"veforall": Component("veforall", "wikidebates/wikidebates-veforall", "extensions/VEForAll", 27838910,
+		{"jest"}, {**PUBLIC_CHECKS, **{"integrated": "farm-cross-extension-checks.yml", "php": "pageforms-integration-checks.yml"}}),
+	"wikiseo": Component("wikiseo", "wikidebates/WikiSEO", "extensions/WikiSEO", 28079197,
+		{"php84", "integration"}, {**PUBLIC_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml", "seo-release": "seo-release-benchmark.yml"}}),
+	"interlanguage": Component("interlanguage", "wikidebates/Interlanguage", "extensions/Interlanguage", 28079191,
+		{"regression"}, {**PUBLIC_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml"}}),
+	"vector": Component("vector", "wikidebates/wikidebates-mediawiki-vector", "skins/Vector", 27866806,
+		{"component-baseline"}, {**PUBLIC_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml", "php": "pageforms-integration-checks.yml"}}),
+	"replacetext": Component("replacetext", "wikidebates/wikidebates-replacetext-custom", "extensions/ReplaceText", 27866809,
+		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+	"thanks": Component("thanks", "wikidebates/wikidebates-thanks", "extensions/Thanks", 27866808,
+		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+	"contactpage": Component("contactpage", "wikidebates/wikidebates-contactpage", "extensions/ContactPage", 27866810,
+		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+	"hitcounters": Component("hitcounters", "wikidebates/wikidebates-hitcounters", "extensions/HitCounters", 27866812,
+		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+}
+
+
+def component_modes(raw):
+	modes = json.loads(raw or "{}")
+	if not isinstance(modes, dict) or any(
+		slug not in COMPONENTS or slug == "core" or mode not in ("pilot", "active")
+		for slug, mode in modes.items()
+	):
+		raise ValueError("Invalid DEPLOYMENT_COMPONENTS: use known non-Core slugs and pilot/active")
+	return modes
+
+
+def additional_repositories(raw):
+	return ",".join(COMPONENTS[slug].repo.split("/", 1)[1] for slug in sorted(component_modes(raw)))
 
 
 class Blocked(Exception):
@@ -41,8 +94,8 @@ class Superseded(Blocked):
 
 
 class Api:
-	def __init__(self, core_token, farm_token):
-		self.tokens = {CORE: core_token, FARM: farm_token}
+	def __init__(self, core_token, farm_token, additional=None):
+		self.tokens = {CORE: core_token, FARM: farm_token, **(additional or {})}
 
 	def request(self, repo, path, method="GET", data=None, missing=False):
 		url = "https://api.github.com" + ("/graphql" if path == "/graphql" else "/repos/" + repo + path)
@@ -77,14 +130,15 @@ def repo_name(value):
 	return value if isinstance(value, str) else (value or {}).get("full_name")
 
 
-def candidate_branch(number, head, base):
-	if not re.fullmatch(SHA, head) or not re.fullmatch(SHA, base) or number < 1:
+def candidate_branch(number, head, base, slug="core"):
+	if slug not in COMPONENTS or not re.fullmatch(SHA, head) or not re.fullmatch(SHA, base) or number < 1:
 		raise ValueError("Invalid candidate identity")
-	return f"{PREFIX}{number}-{head}-{base}"
+	return f"{RESERVED_PREFIX}{slug}-{number}-{head}-{base}"
 
 
-def candidate_identity(pr):
-	match = BRANCH.fullmatch(pr["head"]["ref"])
+def candidate_identity(pr, slug="core"):
+	pattern = re.escape(RESERVED_PREFIX + slug + "-") + r"([1-9][0-9]*)-(" + SHA + r")-(" + SHA + r")"
+	match = re.fullmatch(pattern, pr["head"]["ref"])
 	return (int(match[1]), match[2], match[3]) if match else None
 
 
@@ -127,7 +181,10 @@ def valid_rules(ruleset, gate, app_id, original, core=False):
 
 
 class Coordinator:
-	def __init__(self, api, bot, mode, app_id):
+	def __init__(self, api, bot, mode, app_id, component=CORE_COMPONENT):
+		self.component = component
+		self.repo = component.repo
+		self.pin_path = component.pin
 		self.api = api
 		self.bot = bot
 		self.mode = mode
@@ -154,15 +211,18 @@ class Coordinator:
 
 	def pin(self, farm_sha):
 		tree = self.commit(FARM, farm_sha)["tree"]["sha"]
-		entries = self.get(FARM, "/git/trees/" + tree)["tree"]
-		extensions = next((entry for entry in entries if entry["path"] == "extensions" and entry["type"] == "tree"), None)
-		if not extensions:
-			raise Blocked("Farm extensions directory missing")
-		entries = self.get(FARM, "/git/trees/" + extensions["sha"])["tree"]
-		entry = next((entry for entry in entries if entry["path"] == "Wikidebates"), None)
-		if not entry or entry["mode"] != "160000" or entry["type"] != "commit":
-			raise Blocked("Invalid Wikidebates gitlink")
-		return entry["sha"]
+		parts = self.pin_path.split("/")
+		for index, part in enumerate(parts):
+			entries = self.get(FARM, "/git/trees/" + tree)["tree"]
+			entry = next((item for item in entries if item["path"] == part), None)
+			if index == len(parts) - 1:
+				if not entry or entry["mode"] != "160000" or entry["type"] != "commit":
+					raise Blocked("Invalid gitlink: " + self.pin_path)
+				return entry["sha"]
+			if not entry or entry["type"] != "tree":
+				raise Blocked("Missing gitlink directory: " + self.pin_path)
+			tree = entry["sha"]
+		raise Blocked("Empty gitlink path")
 
 	def pr(self, repo, number):
 		return self.get(repo, "/pulls/" + str(number))
@@ -211,7 +271,7 @@ class Coordinator:
 			self.status(repo, pr["merge_commit_sha"], context, state, reason, target)
 
 	def validate_candidate(self, pr, number, head, base):
-		if (candidate_identity(pr) != (number, head, base)
+		if (candidate_identity(pr, self.component.slug) != (number, head, base)
 				or repo_name(pr["head"].get("repo")) != FARM
 				or pr["user"]["login"] != self.bot or pr["base"]["ref"] != "main"):
 			raise Blocked("Unexpected deployment PR identity")
@@ -220,11 +280,11 @@ class Coordinator:
 		if parent_shas(commit) != [base] or self.pin(farm_head) != head:
 			raise Blocked("Deployment commit is not the expected pinned child")
 		diff = self.get(FARM, f"/compare/{base}...{farm_head}")
-		if [entry["filename"] for entry in diff["files"]] != [PIN]:
-			raise Blocked("Deployment PR changes more than the Core gitlink")
+		if [entry["filename"] for entry in diff["files"]] != [self.pin_path]:
+			raise Blocked("Deployment PR changes more than the registered gitlink")
 
 	def ensure_candidate(self, number, head, base):
-		branch = candidate_branch(number, head, base)
+		branch = candidate_branch(number, head, base, self.component.slug)
 		filter_value = urllib.parse.quote("wikidebates:" + branch, safe="")
 		existing = list(self.api.pages(FARM, "/pulls?state=all&base=main&head=" + filter_value))
 		if existing:
@@ -240,10 +300,10 @@ class Coordinator:
 		if not ref:
 			base_tree = self.commit(FARM, base)["tree"]["sha"]
 			tree = self.write(FARM, "/git/trees", {"base_tree": base_tree, "tree": [
-				{"path": PIN, "mode": "160000", "type": "commit", "sha": head},
+				{"path": self.pin_path, "mode": "160000", "type": "commit", "sha": head},
 			]})
 			commit = self.write(FARM, "/git/commits", {
-				"message": f"Prepare exact Core #{number} ({head})",
+				"message": f"Prepare exact {self.component.slug} #{number} ({head})",
 				"tree": tree["sha"], "parents": [base],
 			})
 			self.write(FARM, "/git/refs", {"ref": "refs/heads/" + branch, "sha": commit["sha"]})
@@ -251,15 +311,15 @@ class Coordinator:
 		farm_head = ref["object"]["sha"]
 		diff = self.get(FARM, f"/compare/{base}...{farm_head}")
 		if (parent_shas(self.commit(FARM, farm_head)) != [base] or self.pin(farm_head) != head
-				or [entry["filename"] for entry in diff["files"]] != [PIN]):
+				or [entry["filename"] for entry in diff["files"]] != [self.pin_path]):
 			raise Blocked("Existing deployment branch does not match the candidate")
 		if self.main(FARM) != base:
 			raise Blocked("Farm main changed while preparing the PR")
 		pr = self.write(FARM, "/pulls", {
-			"title": f"Preflight deployment of Core #{number}",
+			"title": f"Preflight deployment of {self.component.slug} #{number}",
 			"head": branch, "base": "main", "draft": True,
-			"body": f"Coordinated deployment of {CORE}#{number}.\n\n"
-				f"Core candidate: {head}\nFarm base: {base}\n\n"
+			"body": f"Coordinated deployment of {self.repo}#{number}.\n\n"
+				f"Source candidate: {head}\nFarm base: {base}\n\n"
 				"Do not mark ready or merge manually. The coordinator verifies the exact tested tree.",
 		})
 		self.validate_candidate(pr, number, head, base)
@@ -273,7 +333,7 @@ class Coordinator:
 			for check in self.api.pages(FARM, f"/commits/{sha}/check-runs?filter=latest", "check_runs"):
 				all_checks[check["id"]] = check
 		now = datetime.now(timezone.utc)
-		for name, workflow in CHECKS.items():
+		for name, workflow in self.component.checks.items():
 			checks = [check for check in all_checks.values() if check["name"] == name
 				and (check.get("app") or {}).get("id") == 15368 and check.get("head_sha") in allowed]
 			if not checks:
@@ -299,38 +359,38 @@ class Coordinator:
 				raise Blocked("Farm check expired; rerun: " + name)
 
 	def close(self, pr):
-		if pr["state"] == "open" and pr["user"]["login"] == self.bot and candidate_identity(pr):
+		if pr["state"] == "open" and pr["user"]["login"] == self.bot and candidate_identity(pr, self.component.slug):
 			self.write(FARM, "/pulls/" + str(pr["number"]), {"state": "closed"}, "PATCH")
 
 	def merged_core(self, core_pr, head, core_main):
 		merge = core_pr.get("merge_commit_sha")
-		if not core_pr.get("merged") or not merge or not self.ancestor(CORE, merge, core_main):
+		if not core_pr.get("merged") or not merge or not self.ancestor(self.repo, merge, core_main):
 			raise Blocked("Core merge not on main")
-		h = self.commit(CORE, head)
-		m = self.commit(CORE, merge)
-		if not merged_tree_matches(h, m, head) or not self.ancestor(CORE, head, core_main):
+		h = self.commit(self.repo, head)
+		m = self.commit(self.repo, merge)
+		if not merged_tree_matches(h, m, head) or not self.ancestor(self.repo, head, core_main):
 			raise Blocked("Core merge did not preserve the exact tested tree")
-		if self.commit(CORE, core_main)["tree"]["sha"] != h["tree"]["sha"]:
+		if self.commit(self.repo, core_main)["tree"]["sha"] != h["tree"]["sha"]:
 			raise Superseded("A newer Core tree supersedes this deployment")
 
 	def selected(self, pr):
 		return self.mode == "active" or PILOT_LABEL in {label["name"] for label in pr.get("labels", [])}
 
 	def reconcile_core(self, number, old_prs):
-		core_pr = self.pr(CORE, number)
+		core_pr = self.pr(self.repo, number)
 		head = core_pr["head"]["sha"]
-		if (core_pr["base"]["ref"] != "main" or repo_name(core_pr["head"].get("repo")) != CORE
+		if (core_pr["base"]["ref"] != "main" or repo_name(core_pr["head"].get("repo")) != self.repo
 				or not self.selected(core_pr) or core_pr.get("draft") or
 				(core_pr["state"] != "open" and not core_pr.get("merged"))):
 			for pr in old_prs:
 				self.close(pr)
 			return
-		core_main = self.main(CORE)
+		core_main = self.main(self.repo)
 		farm_base = self.main(FARM)
 		core_merge = None
 		try:
 			if core_pr["state"] == "open":
-				core_merge = self.exact_pr_merge(CORE, core_pr, core_main)
+				core_merge = self.exact_pr_merge(self.repo, core_pr, core_main)
 			else:
 				self.merged_core(core_pr, head, core_main)
 			pin = self.pin(farm_base)
@@ -338,21 +398,21 @@ class Coordinator:
 				for pr in old_prs:
 					self.close(pr)
 				if core_pr["state"] == "open":
-					self.gate(CORE, core_pr, CORE_GATE, "success", "Exact Core pin already deployed", merge=core_merge)
+					self.gate(self.repo, core_pr, CORE_GATE, "success", "Exact Core pin already deployed", merge=core_merge)
 				return
-			if not self.ancestor(CORE, pin, head):
+			if not self.ancestor(self.repo, pin, head):
 				raise Blocked("Candidate would discard the currently pinned Core history")
 			farm_pr = self.ensure_candidate(number, head, farm_base)
 		except Superseded as error:
 			for pr in old_prs:
 				self.close(pr)
-			print(f"Core #{number}: {error}")
+			print(f"{self.component.slug} #{number}: {error}")
 			return
 		except Blocked as error:
 			if core_pr["state"] == "open":
-				self.gate(CORE, core_pr, CORE_GATE, "pending", str(error))
+				self.gate(self.repo, core_pr, CORE_GATE, "pending", str(error))
 			else:
-				print(f"Core #{number}: {error}")
+				print(f"{self.component.slug} #{number}: {error}")
 			return
 		for pr in old_prs:
 			if pr["number"] != farm_pr["number"]:
@@ -364,9 +424,9 @@ class Coordinator:
 			farm_merge = self.exact_pr_merge(FARM, farm_pr, farm_base)
 			self.farm_tests(farm_pr, farm_merge)
 			# Re-read both PRs and both bases before issuing either success.
-			live_core = self.pr(CORE, number)
+			live_core = self.pr(self.repo, number)
 			live_farm = self.pr(FARM, farm_pr["number"])
-			if (self.main(FARM) != farm_base or self.main(CORE) != core_main
+			if (self.main(FARM) != farm_base or self.main(self.repo) != core_main
 					or live_core["head"]["sha"] != head or live_core["state"] != core_pr["state"]
 					or live_farm["head"]["sha"] != farm_pr["head"]["sha"]
 					or live_farm["state"] != "open" or live_farm.get("merge_commit_sha") != farm_merge
@@ -376,8 +436,9 @@ class Coordinator:
 				if live_core.get("merge_commit_sha") != core_merge:
 					raise Blocked("Core merge reference changed")
 				self.gate(FARM, farm_pr, FARM_GATE, "pending", "Waiting for Core merge", core_pr["html_url"], farm_merge)
-				self.gate(CORE, core_pr, CORE_GATE, "success", "Exact Farm candidate passed all five checks", target, core_merge)
-				print(f"Core #{number}: preflight passed in Farm #{farm_pr['number']}")
+				self.gate(self.repo, core_pr, CORE_GATE, "success", ("Exact Farm candidate passed all five checks" if self.repo == CORE else
+					"Exact Farm candidate passed all required checks"), target, core_merge)
+				print(f"{self.component.slug} #{number}: preflight passed in Farm #{farm_pr['number']}")
 				return
 			self.merged_core(live_core, head, core_main)
 			self.gate(FARM, farm_pr, FARM_GATE, "success", "Exact tested Core tree merged and reachable", core_pr["html_url"], farm_merge)
@@ -389,7 +450,7 @@ class Coordinator:
 					"variables": {"id": farm_pr["node_id"]}})
 				if result.get("errors") or result["data"]["markPullRequestReadyForReview"]["pullRequest"]["isDraft"]:
 					raise RuntimeError("Unable to mark the validated deployment ready")
-			if self.main(FARM) != farm_base or self.main(CORE) != core_main:
+			if self.main(FARM) != farm_base or self.main(self.repo) != core_main:
 				raise Blocked("main changed before deployment merge")
 			result = self.write(FARM, f"/pulls/{farm_pr['number']}/merge", {
 				"sha": farm_pr["head"]["sha"], "merge_method": "merge",
@@ -400,57 +461,92 @@ class Coordinator:
 		except Blocked as error:
 			self.gate(FARM, farm_pr, FARM_GATE, "pending", str(error), core_pr["html_url"])
 			if core_pr["state"] == "open":
-				self.gate(CORE, core_pr, CORE_GATE, "pending", str(error), target)
-			print(f"Core #{number}: {error}")
+				self.gate(self.repo, core_pr, CORE_GATE, "pending", str(error), target)
+			print(f"{self.component.slug} #{number}: {error}")
 
-	def ordinary_farm(self, pr):
+	def ordinary_farm(self, pr, peers=()):
 		# The gate is branch-wide. Ordinary Farm PRs are not coordinated, but
 		# must never introduce an unmerged Core pin, even if created manually.
 		try:
 			base = self.main(FARM)
 			merge = self.exact_pr_merge(FARM, pr, base)
-			pin = self.pin(merge)
-			if pin != self.pin(base) and not self.ancestor(CORE, pin, self.main(CORE)):
-				raise Blocked("Core gitlink is not reachable from Core main")
+			# Reserved branches can never be treated as ordinary releases.
+			if pr["head"]["ref"].startswith(RESERVED_PREFIX):
+				raise Blocked("Reserved deployment branch is not an ordinary Farm PR")
+			for coordinator in (self, *peers):
+				pin = coordinator.pin(merge)
+				if pin != coordinator.pin(base) and not coordinator.ancestor(
+						coordinator.repo, pin, coordinator.main(coordinator.repo)):
+					raise Blocked("Gitlink not reachable from main: " + coordinator.pin_path)
 			live = self.pr(FARM, pr["number"])
 			if (self.main(FARM) != base or live["state"] != "open" or live["head"]["sha"] != pr["head"]["sha"]
 					or live.get("merge_commit_sha") != merge):
 				raise Blocked("Farm PR or main changed")
-			self.gate(FARM, pr, FARM_GATE, "success", "Ordinary Farm PR: Core pin is safe", merge=merge)
+			self.gate(FARM, pr, FARM_GATE, "success", "Ordinary Farm PR: coordinated pins are safe", merge=merge)
 		except Blocked as error:
 			self.gate(FARM, pr, FARM_GATE, "pending", str(error))
 
-	def run(self):
-		if self.mode == "active":
-			for repo, rid, gate, original in (
-				(CORE, 27838884, CORE_GATE, CORE_REQUIRED),
-				(FARM, 27838844, FARM_GATE, {"farm-baseline"}),
-			):
-				rules = self.get(repo, "/rulesets/" + str(rid))
-				if not valid_rules(rules, gate, self.app_id, original, repo == CORE):
-					raise RuntimeError("Active mode requires strict, App-bound protections: " + repo)
-		managed = {}
-		ordinary = []
-		for pr in self.open_prs(FARM):
-			identity = candidate_identity(pr)
-			if identity and pr["user"]["login"] == self.bot:
-				managed.setdefault(identity[0], []).append(pr)
-			else:
-				ordinary.append(pr)
+	def verify_rules(self):
+		rules = self.get(self.repo, "/rulesets/" + str(self.component.ruleset))
+		if not valid_rules(rules, CORE_GATE, self.app_id, self.component.required, True):
+			raise RuntimeError("Active mode requires strict, App-bound protections: " + self.repo)
+
+	def reconcile_component(self, managed):
 		numbers = set(managed)
-		for pr in self.open_prs(CORE):
-			if self.selected(pr) and not pr.get("draft") and repo_name(pr["head"].get("repo")) == CORE:
+		for pr in self.open_prs(self.repo):
+			if self.selected(pr) and not pr.get("draft") and repo_name(pr["head"].get("repo")) == self.repo:
 				numbers.add(pr["number"])
 		errors = []
 		for number in sorted(numbers):
 			try:
 				self.reconcile_core(number, managed.get(number, []))
 			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
-				errors.append(f"Core #{number}: {error}")
+				errors.append(f"{self.repo} #{number}: {error}")
+				# Best-effort invalidation: never turn an API error into a green gate.
+				try:
+					live = self.pr(self.repo, number)
+					if live["state"] == "open" and repo_name(live["head"].get("repo")) == self.repo:
+						self.gate(self.repo, live, CORE_GATE, "pending", "Coordinator verification failed")
+					for candidate in managed.get(number, []):
+						candidate = self.pr(FARM, candidate["number"])
+						if candidate["state"] == "open":
+							self.gate(FARM, candidate, FARM_GATE, "pending", "Coordinator verification failed")
+				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
+					errors.append(f"Could not invalidate {self.repo} #{number}: {invalidation_error}")
+		return errors
+
+	def run(self, peers=()):
+		if self.mode == "active":
+			self.verify_rules()
+			rules = self.get(FARM, "/rulesets/27838844")
+			if not valid_rules(rules, FARM_GATE, self.app_id, {"farm-baseline"}):
+				raise RuntimeError("Active mode requires strict, App-bound protections: " + FARM)
+		coordinators = (self, *peers)
+		managed = {c.component.slug: {} for c in coordinators}
+		ordinary = []
+		for pr in self.open_prs(FARM):
+			owner = None
+			if pr["user"]["login"] == self.bot:
+				for c in coordinators:
+					identity = candidate_identity(pr, c.component.slug)
+					if identity:
+						managed[c.component.slug].setdefault(identity[0], []).append(pr)
+						owner = c
+						break
+			if owner is None:
+				ordinary.append(pr)
+		errors = []
+		for c in coordinators:
+			try:
+				if c is not self and c.mode == "active":
+					c.verify_rules()
+				errors.extend(c.reconcile_component(managed[c.component.slug]))
+			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
+				errors.append(f"{c.repo}: {error}")
 		if self.mode == "active":
 			for pr in ordinary:
 				try:
-					self.ordinary_farm(self.pr(FARM, pr["number"]))
+					self.ordinary_farm(self.pr(FARM, pr["number"]), peers)
 				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
 					errors.append(f"Farm #{pr['number']}: {error}")
 		for error in errors:
@@ -463,10 +559,22 @@ def main():
 	if mode not in ("pilot", "active"):
 		print("Coordinator disabled")
 		return 0
-	api = Api(os.environ["CORE_TOKEN"], os.environ["FARM_TOKEN"])
-	return Coordinator(api, os.environ["APP_SLUG"] + "[bot]", mode,
-		int(os.environ.get("DEPLOYMENT_APP_ID") or "0")).run()
+	modes = component_modes(os.environ.get("DEPLOYMENT_COMPONENTS"))
+	if modes and mode != "active":
+		raise RuntimeError("Additional components require the existing active Core coordinator")
+	token = os.environ.get("COMPONENT_TOKEN")
+	if modes and not token:
+		raise RuntimeError("Additional component installation token missing")
+	api = Api(os.environ["CORE_TOKEN"], os.environ["FARM_TOKEN"],
+		{COMPONENTS[slug].repo: token for slug in modes})
+	bot = os.environ["APP_SLUG"] + "[bot]"
+	app_id = int(os.environ.get("DEPLOYMENT_APP_ID") or "0")
+	peers = tuple(Coordinator(api, bot, modes[slug], app_id, COMPONENTS[slug]) for slug in sorted(modes))
+	return Coordinator(api, bot, mode, app_id).run(peers)
 
 
 if __name__ == "__main__":
-	sys.exit(main())
+	if sys.argv[1:] == ["--additional-repositories"]:
+		print(additional_repositories(os.environ.get("DEPLOYMENT_COMPONENTS")))
+	else:
+		sys.exit(main())

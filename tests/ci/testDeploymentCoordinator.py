@@ -80,6 +80,60 @@ class PolicyTests(unittest.TestCase):
 			write.assert_called_once_with(dc.CORE, f"/statuses/{H}",
 				{"context": dc.CORE_GATE, "state": "success", "description": "verified"})
 
+	def test_component_registry_and_modes_are_allowlisted(self):
+		self.assertEqual(len(dc.COMPONENTS), 9)
+		self.assertEqual(dc.component_modes(""), {})
+		self.assertEqual(dc.additional_repositories('{"veforall":"pilot","vector":"active"}'),
+			"wikidebates-veforall,wikidebates-mediawiki-vector")
+		for raw in ('[]', '{"core":"pilot"}', '{"MinervaNeue":"pilot"}', '{"vector":"disabled"}'):
+			with self.assertRaises(ValueError):
+				dc.component_modes(raw)
+
+	def test_component_candidate_namespaces_do_not_collide(self):
+		branch = dc.candidate_branch(12, H, F, "veforall")
+		self.assertEqual(dc.candidate_identity(pr(ref=branch), "veforall"), (12, H, F))
+		self.assertIsNone(dc.candidate_identity(pr(ref=branch)))
+		self.assertIsNone(dc.candidate_identity(pr(ref=branch), "vector"))
+		self.assertEqual(dc.candidate_branch(12, H, F), f"deploy-coordinated/core-12-{H}-{F}")
+
+	def test_skin_pin_is_resolved_without_extensions_directory(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42, dc.COMPONENTS["vector"])
+		with patch.object(c, "commit", return_value=commit([A])), patch.object(c, "get", side_effect=[
+			{"tree": [{"path": "skins", "type": "tree", "sha": F}]},
+			{"tree": [{"path": "Vector", "type": "commit", "mode": "160000", "sha": H}]},
+		]) as get:
+			self.assertEqual(c.pin(A), H)
+			get.assert_any_call(dc.FARM, "/git/trees/" + F)
+
+	def test_component_farm_checks_include_specific_workflows(self):
+		self.assertEqual(dc.COMPONENTS["core"].checks, dc.CHECKS)
+		self.assertIn("seo-release", dc.COMPONENTS["wikiseo"].checks)
+		self.assertIn("interlanguage", dc.COMPONENTS["vector"].checks)
+		self.assertIn("php", dc.COMPONENTS["veforall"].checks)
+		for slug, component in dc.COMPONENTS.items():
+			if slug != "core":
+				self.assertTrue(set(dc.PUBLIC_CHECKS) <= set(component.checks))
+
+	def test_ordinary_farm_rejects_reserved_branch(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM, ref=dc.candidate_branch(12, H, A, "vector"))
+		with patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
+				patch.object(c, "gate") as gate, patch.object(c, "pin") as pin:
+			c.ordinary_farm(farm)
+			pin.assert_not_called()
+			self.assertEqual(gate.call_args.args[3], "pending")
+
+	def test_ordinary_farm_rejects_unmerged_enabled_component(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		v = dc.Coordinator(c.api, c.bot, "pilot", 42, dc.COMPONENTS["veforall"])
+		farm = pr(dc.FARM)
+		with patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
+				patch.object(c, "gate") as gate, patch.object(c, "pin", return_value=A), \
+				patch.object(v, "pin", side_effect=[H, F]), patch.object(v, "main", return_value=A), \
+				patch.object(v, "ancestor", return_value=False):
+			c.ordinary_farm(farm, (v,))
+			self.assertEqual(gate.call_args.args[3], "pending")
+
 	def test_stale_base_rejected(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
 		with self.assertRaises(dc.Blocked):
