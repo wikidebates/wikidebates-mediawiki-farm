@@ -1,0 +1,47 @@
+{
+	"name": "Deployment coordinator unit checks",
+	"on": {
+		"pull_request": {
+			"paths": [
+				"tests/ci/deploymentCoordinator.py",
+				"tests/ci/testDeploymentCoordinator.py",
+				".github/workflows/deployment-coordinator.yml",
+				".github/workflows/deployment-coordinator-tests.yml",
+				"docs/coordinated-deployment.md"
+			]
+		},
+		"push": {
+			"branches": [
+				"main"
+			],
+			"paths": [
+				"tests/ci/deploymentCoordinator.py",
+				"tests/ci/testDeploymentCoordinator.py",
+				".github/workflows/deployment-coordinator.yml",
+				".github/workflows/deployment-coordinator-tests.yml",
+				"docs/coordinated-deployment.md"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"coordinator-tests": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 5,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"run": "python3 -m py_compile tests/ci/deploymentCoordinator.py tests/ci/testDeploymentCoordinator.py\npython3 -m unittest discover -s tests/ci -p 'testDeploymentCoordinator.py' -v"
+				}
+			]
+		}
+	}
+}

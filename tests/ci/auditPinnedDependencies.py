@@ -64,6 +64,18 @@ def parse_modules():
     return sorted(modules, key=lambda item: item["path"])
 
 
+def equivalent_core_pin(item, head_tree, comparison):
+    return bool(
+        item["path"] == "extensions/Wikidebates"
+        and item["repo"] == "wikidebates/wikidebates-core"
+        and comparison.get("status") == "ahead"
+        and comparison.get("behind_by") == 0
+        and comparison.get("merge_base_commit", {}).get("sha") == item["pinned"]
+        and head_tree
+        and comparison.get("base_commit", {}).get("commit", {}).get("tree", {}).get("sha") == head_tree
+    )
+
+
 def remote_head(item):
     if not item["pinned"] or not item["repo"]:
         return {**item, "status": "unavailable", "reason": "missing pin or unsupported repository"}
@@ -85,6 +97,19 @@ def remote_head(item):
             payload = json.load(response)
         head = payload["commit"]["sha"]
         status = "match" if head == item["pinned"] else "differs"
+        if status == "differs" and item["path"] == "extensions/Wikidebates" and item["repo"] == "wikidebates/wikidebates-core":
+            # Compare the exact tested ancestor and branch-tip tree, not only SHA.
+            # Failure to prove equivalence preserves the existing differs result.
+            try:
+                base = urllib.parse.quote(item["pinned"], safe="")
+                target = urllib.parse.quote(head, safe="")
+                compare_url = f"{API}/repos/{repo}/compare/{base}...{target}?per_page=1"
+                with urllib.request.urlopen(urllib.request.Request(compare_url, headers=headers), timeout=15) as response:
+                    comparison = json.load(response)
+                if equivalent_core_pin(item, payload["commit"]["commit"]["tree"]["sha"], comparison):
+                    status = "equivalent"
+            except (urllib.error.URLError, KeyError, ValueError, TimeoutError):
+                pass
         return {**item, "status": status, "tracked_head": head}
     except (urllib.error.URLError, KeyError, ValueError, TimeoutError) as exc:
         reason = f"HTTP {exc.code}" if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
@@ -102,7 +127,7 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
             result = list(pool.map(remote_head, inventory))
     stats = {key: sum(i["status"] == key for i in result)
-             for key in ("match", "differs", "unavailable", "unchecked")}
+             for key in ("match", "equivalent", "differs", "unavailable", "unchecked")}
     print(f"{len(result)} submodules: " + ", ".join(f"{k}={v}" for k, v in stats.items()))
     print("Read-only audit: no Git remote or checkout was changed.")
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()

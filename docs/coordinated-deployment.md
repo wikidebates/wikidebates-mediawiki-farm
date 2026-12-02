@@ -1,0 +1,96 @@
+# Coordinated Core deployment
+
+The production checkout still pulls the protected Farm main branch and its exact
+gitlinks. No server changes, moving submodule references, or CI bypasses.
+
+## Protocol
+
+- Pilot mode only considers same-repository Core PRs with the deployment-pilot
+  label. Active mode considers all non-draft same-repository PRs targeting main.
+- Farm creates a **draft** PR with a single gitlink change. Its reserved branch
+  encodes the Core PR number, full candidate SHA, and full Farm base SHA.
+- Core must be up to date; both synthetic merge trees must equal their tested
+  heads. Farm checks the exact candidate using its five existing workflows:
+  farm-baseline, integrated, pinned-core, gitlinks, and seo-release.
+- The coordinator verifies check provenance, exact SHA, workflow path, event,
+  branch, successful job and workflow, and a maximum age of seven days.
+- farm-preflight succeeds on Core once Farm is green. deployment-ready remains
+  pending until Core is actually merged. Core must use a regular merge commit
+  preserving the candidate and its exact tree. Farm keeps the tested gitlink.
+- Active mode marks Farm ready and merges with an expected-head SHA using GitHub's
+  ordinary protected merge API. Pilot mode never marks ready or merges.
+- Changes to either base invalidate the candidate. A new draft with a new
+  immutable identity is created where possible; superseded drafts are closed.
+  A concurrent Core merge can still cause revalidation after the first merge:
+  GitHub does not provide an atomic transaction across two repositories.
+- Ordinary Farm PRs receive the branch-wide deployment-ready gate in active
+  mode if any changed Core pin is already reachable from Core main.
+- No candidate code, artifact or shell command is executed with either
+  installation token. The coordinator loads its own code only from Farm main.
+- Keep the five-check inventory in deploymentCoordinator.py in sync if new Farm
+  workflows begin matching changes to extensions/Wikidebates.
+- Fork PRs are not eligible for automatic coordination: bring reviewed changes
+  onto a same-repository branch. Do not select multiple PRs sharing a head.
+- A manually closed matching candidate is not recreated automatically. Inspect
+  the reason and reopen it if appropriate. On failed/expired checks, rerun the
+  failed Farm workflows rather than editing the candidate branch.
+- The pinned dependency audit reports equivalent for a verified Core ancestor
+  with the exact current main tree, and upstream triage classifies it as current.
+  A changed tree or unproven ancestry is still reported as a difference.
+
+## Installation (disabled by default)
+
+1. Merge both bootstrap PRs before adding any required status contexts.
+2. As organization owner, create a private GitHub App (webhook disabled),
+   install it on **only** wikidebates-core and wikidebates-mediawiki-farm,
+   and give it repository permissions: Contents read/write, Pull requests
+   read/write, Commit statuses read/write, Checks read, Actions read, Metadata
+   read. No administration, workflow write, secrets, or bypass privileges.
+3. In both repositories create the environment deployment-coordinator. Restrict
+   deployment branches to main only; do not allow tags or PR branches. Add the
+   environment secret DEPLOYMENT_APP_PRIVATE_KEY (the downloaded PEM) and
+   variable DEPLOYMENT_APP_CLIENT_ID (the App client ID). Do not use a
+   repository-wide secret or paste the private key in chat.
+4. In both repositories create the **repository** variable DEPLOYMENT_MODE=pilot.
+   In Farm also create repository variable DEPLOYMENT_APP_ID (numeric App ID,
+   not client ID). The workflows are disabled if DEPLOYMENT_MODE is absent.
+5. Create the label deployment-pilot in Core; apply it to one intended Core PR.
+   If necessary update that branch from main before applying it. Confirm the
+   matching Farm draft is opened; wait for its five checks; inspect both gate
+   statuses and compare the tree. Before merging Core, verify Farm is still a
+   draft and deployment-ready pending. Merge Core with Create a merge commit.
+   Confirm the Farm draft remains a draft but deployment-ready turns green.
+   Do not mark the draft ready or merge it manually in pilot mode. Existing
+   manual release PRs remain usable during this phase.
+6. Only after a successful pilot, configure the existing protect-main rulesets
+   (no bypass actors). Keep the existing required checks and rules:
+   - Core: require farm-preflight from this specific GitHub App; require branches
+     to be up to date; allow only merge commits.
+   - Farm: require deployment-ready from the same GitHub App; require branches
+     to be up to date.
+   The new contexts may need a recent pilot result before GitHub offers them.
+   Configure both rules, then switch DEPLOYMENT_MODE to active in both repos.
+   Run the Farm coordinator manually on main to reconcile current PRs. Active
+   mode checks the existing ruleset IDs and fails closed if missing or relaxed.
+7. For future releases, use the normal Core PR merge button. Farm is merged
+   automatically when ready; confirm Farm main contains the release before
+   running git pull on the server.
+
+## Recovery
+
+Disable automatic deployment by first removing the two newly added required
+contexts (keep all original checks), then setting DEPLOYMENT_MODE to disabled
+in both repositories. Close any outstanding coordinator-created draft PRs.
+The previous manual Core -> Farm -> git pull procedure remains available.
+Do not rotate or delete the App until its mandatory checks have been removed.
+The periodic reconciliation is a fallback; scheduled Actions can be delayed.
+If a candidate is superseded by a later Core merge, only the current tested
+tree is eligible for automatic deployment. If no eligible candidate remains,
+prepare a normal manual Farm release rather than bypassing checks.
+
+## Test command
+
+    python3 -m unittest discover -s tests/ci -p 'testDeploymentCoordinator.py' -v
+
+Unit tests do not contact GitHub. A real App pilot is required to validate
+workflow permissions, draft creation, check-status selection and merge behavior.

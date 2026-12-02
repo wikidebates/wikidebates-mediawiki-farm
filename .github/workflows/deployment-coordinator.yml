@@ -1,0 +1,116 @@
+{
+	"name": "Coordinated Core deployment",
+	"on": {
+		"repository_dispatch": {
+			"types": [
+				"wikidebates-core-changed"
+			]
+		},
+		"workflow_dispatch": {},
+		"schedule": [
+			{
+				"cron": "7,17,27,37,47,57 * * * *"
+			}
+		],
+		"push": {
+			"branches": [
+				"main"
+			]
+		},
+		"pull_request_target": {
+			"branches": [
+				"main"
+			],
+			"types": [
+				"opened",
+				"synchronize",
+				"reopened",
+				"closed",
+				"ready_for_review",
+				"converted_to_draft"
+			]
+		},
+		"workflow_run": {
+			"workflows": [
+				"Farm baseline (always on)",
+				"Combined farm extensions (pinned commits)",
+				"Pinned Wikidebates cache primitives",
+				"Pinned dependencies audit",
+				"SEO release compatibility and paired performance"
+			],
+			"types": [
+				"completed"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"concurrency": {
+		"group": "wikidebates-deployment-coordinator",
+		"cancel-in-progress": false
+	},
+	"jobs": {
+		"reconcile": {
+			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (vars.DEPLOYMENT_MODE == 'pilot' || vars.DEPLOYMENT_MODE == 'active')",
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 10,
+			"environment": "deployment-coordinator",
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"ref": "main",
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"name": "Check coordinator before requesting write tokens",
+					"run": "python3 -m unittest discover -s tests/ci -p 'testDeploymentCoordinator.py'"
+				},
+				{
+					"name": "Core status token",
+					"id": "core",
+					"uses": "actions/create-github-app-token@v3.4.0",
+					"with": {
+						"client-id": "${{ vars.DEPLOYMENT_APP_CLIENT_ID }}",
+						"private-key": "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}",
+						"owner": "wikidebates",
+						"repositories": "wikidebates-core",
+						"permission-contents": "read",
+						"permission-pull-requests": "read",
+						"permission-statuses": "write"
+					}
+				},
+				{
+					"name": "Farm release token",
+					"id": "farm",
+					"uses": "actions/create-github-app-token@v3.4.0",
+					"with": {
+						"client-id": "${{ vars.DEPLOYMENT_APP_CLIENT_ID }}",
+						"private-key": "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}",
+						"owner": "wikidebates",
+						"repositories": "wikidebates-mediawiki-farm",
+						"permission-contents": "write",
+						"permission-pull-requests": "write",
+						"permission-statuses": "write",
+						"permission-checks": "read",
+						"permission-actions": "read"
+					}
+				},
+				{
+					"name": "Reconcile using only trusted API state",
+					"env": {
+						"CORE_TOKEN": "${{ steps.core.outputs.token }}",
+						"FARM_TOKEN": "${{ steps.farm.outputs.token }}",
+						"APP_SLUG": "${{ steps.farm.outputs.app-slug }}",
+						"DEPLOYMENT_MODE": "${{ vars.DEPLOYMENT_MODE }}",
+						"DEPLOYMENT_APP_ID": "${{ vars.DEPLOYMENT_APP_ID }}"
+					},
+					"run": "python3 tests/ci/deploymentCoordinator.py"
+				}
+			]
+		}
+	}
+}
