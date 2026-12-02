@@ -3,7 +3,8 @@
 	"on": {
 		"repository_dispatch": {
 			"types": [
-				"wikidebates-core-changed"
+				"wikidebates-core-changed",
+				"wikidebates-component-changed"
 			]
 		},
 		"workflow_dispatch": {},
@@ -23,7 +24,10 @@
 				"Combined farm extensions (pinned commits)",
 				"Pinned Wikidebates cache primitives",
 				"Pinned dependencies audit",
-				"SEO release compatibility and paired performance"
+				"SEO release compatibility and paired performance",
+				"Public component pinned smoke checks",
+				"PageForms editing integration",
+				"Interlanguage PHP checks"
 			],
 			"types": [
 				"completed"
@@ -41,7 +45,7 @@
 		"reconcile": {
 			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (vars.DEPLOYMENT_MODE == 'pilot' || vars.DEPLOYMENT_MODE == 'active')",
 			"runs-on": "ubuntu-24.04",
-			"timeout-minutes": 10,
+			"timeout-minutes": 20,
 			"environment": "deployment-coordinator",
 			"steps": [
 				{
@@ -57,6 +61,14 @@
 					"run": "python3 -m unittest discover -s tests/ci -p 'testDeploymentCoordinator.py'"
 				},
 				{
+					"name": "Resolve additional public component allowlist",
+					"id": "components",
+					"env": {
+						"DEPLOYMENT_COMPONENTS": "${{ vars.DEPLOYMENT_COMPONENTS }}"
+					},
+					"run": "repositories=$(python3 tests/ci/deploymentCoordinator.py --additional-repositories)\nprintf 'repositories=%s\\n' \"$repositories\" >> \"$GITHUB_OUTPUT\""
+				},
+				{
 					"name": "Core status token",
 					"id": "core",
 					"uses": "actions/create-github-app-token@v3.4.0",
@@ -65,6 +77,21 @@
 						"private-key": "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}",
 						"owner": "wikidebates",
 						"repositories": "wikidebates-core",
+						"permission-contents": "read",
+						"permission-pull-requests": "read",
+						"permission-statuses": "write"
+					}
+				},
+				{
+					"name": "Additional component status token",
+					"id": "additional",
+					"if": "steps.components.outputs.repositories != ''",
+					"uses": "actions/create-github-app-token@v3.4.0",
+					"with": {
+						"client-id": "${{ vars.DEPLOYMENT_APP_CLIENT_ID }}",
+						"private-key": "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}",
+						"owner": "wikidebates",
+						"repositories": "${{ steps.components.outputs.repositories }}",
 						"permission-contents": "read",
 						"permission-pull-requests": "read",
 						"permission-statuses": "write"
@@ -93,7 +120,9 @@
 						"FARM_TOKEN": "${{ steps.farm.outputs.token }}",
 						"APP_SLUG": "${{ steps.farm.outputs.app-slug }}",
 						"DEPLOYMENT_MODE": "${{ vars.DEPLOYMENT_MODE }}",
-						"DEPLOYMENT_APP_ID": "${{ vars.DEPLOYMENT_APP_ID }}"
+						"DEPLOYMENT_APP_ID": "${{ vars.DEPLOYMENT_APP_ID }}",
+						"DEPLOYMENT_COMPONENTS": "${{ vars.DEPLOYMENT_COMPONENTS }}",
+						"COMPONENT_TOKEN": "${{ steps.additional.outputs.token }}"
 					},
 					"run": "python3 tests/ci/deploymentCoordinator.py"
 				}

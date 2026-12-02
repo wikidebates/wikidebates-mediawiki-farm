@@ -100,3 +100,33 @@ prepare a normal manual Farm release rather than bypassing checks.
 
 Unit tests do not contact GitHub. A real App pilot is required to validate
 workflow permissions, draft creation, check-status selection and merge behavior.
+
+## Additional public components (opt-in)
+
+The central registry explicitly identifies eight additional public gitlinks and their
+applicable Farm workflows. Core remains active without any new variable. Set the
+Farm repository variable `DEPLOYMENT_COMPONENTS` to a JSON object such as
+`{"veforall":"pilot"}` only after installing the App on that repository and
+merging its trusted notification workflow. The same main-only protected environment
+and App are used in each source. A source notifier dispatches on the request and
+completion of its always-on regression workflow; no candidate checkout or secret
+is used in untrusted CI. The Farm creates a distinct immutable branch per component
+and validates only that registered gitlink. The five original Core checks remain
+unchanged. New public components also run PHP 8.4 syntax/manifest checks against the
+exact pinned code, plus the existing relevant Farm workflows (including the entire
+PageForms workflow when applicable).
+
+Enable one pilot at a time: label a same-repo, up-to-date source PR
+`deployment-pilot`, observe green farm-preflight, merge with a regular merge commit,
+observe green deployment-ready while Farm remains draft. Only then add the App-bound
+farm-preflight check, strict up-to-date requirement, PR-only merge rule (regular merge
+commits only), and preserve all previous mandatory checks. Repositories lacking
+prior source CI must require component-baseline. Change that slug to active only
+after verification. The global Farm rule remains unchanged. Ordinary Farm PRs must
+not introduce an unmerged pin of any enabled component. Never treat a reserved
+candidate branch as an ordinary Farm PR. Cross-repository races can require retests.
+
+Supported slugs: veforall, wikiseo, interlanguage, vector, replacetext, thanks,
+contactpage, hitcounters. Private repositories MinervaNeue, CrawlerBurstProtection
+and wikidebates-exercises are intentionally excluded: public Farm CI must never be
+provided private source or credentials. Other upstream/external pins are not managed.

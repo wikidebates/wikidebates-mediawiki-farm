@@ -64,10 +64,17 @@ def parse_modules():
     return sorted(modules, key=lambda item: item["path"])
 
 
+def coordinated_pin(item):
+    from deploymentCoordinator import COMPONENTS
+    return item.get("branch") == "main" and any(
+        item["path"] == component.pin and item["repo"] == component.repo
+        for component in COMPONENTS.values()
+    )
+
+
 def equivalent_core_pin(item, head_tree, comparison):
     return bool(
-        item["path"] == "extensions/Wikidebates"
-        and item["repo"] == "wikidebates/wikidebates-core"
+        coordinated_pin(item)
         and comparison.get("status") == "ahead"
         and comparison.get("behind_by") == 0
         and comparison.get("merge_base_commit", {}).get("sha") == item["pinned"]
@@ -97,7 +104,7 @@ def remote_head(item):
             payload = json.load(response)
         head = payload["commit"]["sha"]
         status = "match" if head == item["pinned"] else "differs"
-        if status == "differs" and item["path"] == "extensions/Wikidebates" and item["repo"] == "wikidebates/wikidebates-core":
+        if status == "differs" and coordinated_pin(item):
             # Compare the exact tested ancestor and branch-tip tree, not only SHA.
             # Failure to prove equivalence preserves the existing differs result.
             try:
