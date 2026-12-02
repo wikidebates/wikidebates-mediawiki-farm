@@ -131,6 +131,10 @@ class PolicyTests(unittest.TestCase):
 			with self.assertRaisesRegex(dc.Blocked, "did not succeed"):
 				c.farm_tests(farm, M)
 			checks[0]["conclusion"] = "success"
+			checks.append({**checks[0], "id": 99, "status": "queued", "conclusion": None, "started_at": None})
+			with self.assertRaisesRegex(dc.Blocked, "Waiting for Farm"):
+				c.farm_tests(farm, M)
+			checks.pop()
 			checks.pop()
 			with self.assertRaisesRegex(dc.Blocked, "Waiting for Farm"):
 				c.farm_tests(farm, M)

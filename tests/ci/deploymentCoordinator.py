@@ -276,7 +276,8 @@ class Coordinator:
 				and (check.get("app") or {}).get("id") == 15368 and check.get("head_sha") in allowed]
 			if not checks:
 				raise Blocked("Waiting for Farm: " + name)
-			check = max(checks, key=lambda item: (item.get("started_at") or "", item["id"]))
+			# A newly queued rerun may have no started_at yet. Prefer the latest ID.
+			check = max(checks, key=lambda item: item["id"])
 			pattern = r"https://github\.com/" + re.escape(FARM) + r"/actions/runs/([0-9]+)/job/[0-9]+"
 			match = re.fullmatch(pattern, check.get("details_url") or "")
 			if not match:
