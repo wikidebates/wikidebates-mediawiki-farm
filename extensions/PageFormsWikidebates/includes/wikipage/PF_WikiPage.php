@@ -16,7 +16,9 @@ class PFWikiPage {
 
 	function addTemplate( $templateInForm ) {
 		$templateName = $templateInForm->getTemplateName();
-		$this->mComponents[] = new PFWikiPageTemplate( $templateName, !$templateInForm->allowsMultiple() );
+		$this->mComponents[] = new PFWikiPageTemplate(
+			$templateName, !$templateInForm->allowsMultiple(), $templateInForm->getQueryFunction()
+		);
 		if ( $templateInForm->getInstanceNum() == 0 ) {
 			$embedInTemplate = $templateInForm->getEmbedInTemplate();
 			$embedInParam = $templateInForm->getEmbedInField();
@@ -93,11 +95,11 @@ class PFWikiPage {
 		}
 	}
 
-	function createTemplateCall( $template ) {
+	function createTemplateCall( $template, $isQuery = false ) {
 		$lastNumericParam = 0;
 		$template->addUnhandledParams();
 
-		$templateCall = '{{' . $template->getName();
+		$templateCall = '{{' . $template->getCallName( $isQuery );
 		foreach ( $template->getParams() as $templateParam ) {
 			$paramName = $templateParam->getName();
 			$embeddedTemplateName = $this->getEmbeddedTemplateForParam( $template->getName(), $paramName );
@@ -125,7 +127,7 @@ class PFWikiPage {
 			}
 			if ( $embeddedTemplateName != '' ) {
 				foreach ( $this->mEmbeddedTemplateCalls[$embeddedTemplateName] as $embeddedTemplate ) {
-					$templateCall .= $this->createTemplateCall( $embeddedTemplate );
+					$templateCall .= $this->createTemplateCall( $embeddedTemplate, $isQuery );
 				}
 			} else {
 				$templateCall .= $paramValue;
@@ -158,7 +160,7 @@ class PFWikiPage {
 		return $text;
 	}
 
-	function createPageText() {
+	function createPageText( $isQuery = false ) {
 		// First, go through and store the templates that are embedded,
 		// so that they can have special printing.
 		$this->findEmbeddedTemplates();
@@ -168,7 +170,7 @@ class PFWikiPage {
 		foreach ( $this->mComponents as $component ) {
 			if ( $component instanceof PFWikiPageTemplate ) {
 				if ( !array_key_exists( $component->getName(), $this->mEmbeddedTemplateCalls ) ) {
-					$pageText .= $this->createTemplateCall( $component ) . "\n";
+					$pageText .= $this->createTemplateCall( $component, $isQuery ) . "\n";
 				}
 			} elseif ( $component instanceof PFWikiPageSection ) {
 				if ( $component->getText() !== "" || $component->isHideIfEmpty() === false ) {

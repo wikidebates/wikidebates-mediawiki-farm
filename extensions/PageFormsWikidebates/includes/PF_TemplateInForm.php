@@ -7,6 +7,7 @@
  */
 class PFTemplateInForm {
 	private $mTemplateName;
+	private $mQueryFunction = null;
 	private $mLabel;
 	private $mIntro;
 	private $mAddButtonText;
@@ -95,6 +96,13 @@ class PFTemplateInForm {
 			if ( count( $sub_components ) == 2 ) {
 				if ( $sub_components[0] == 'label' ) {
 					$tif->mLabel = PFFormPrinter::getParsedValue( $parser, $sub_components[1] );
+				} elseif ( $sub_components[0] == 'query function' ) {
+					// A literal function name and fixed first argument, never a
+					// fragment of arbitrary wikitext or an expanded field value.
+					if ( !preg_match( '/\A#[a-zA-Z][a-zA-Z0-9_-]*:[a-zA-Z0-9_-]*\z/', $sub_components[1] ) ) {
+						throw new MWException( 'Invalid query function in for template tag.' );
+					}
+					$tif->mQueryFunction = $sub_components[1];
 				} elseif ( $sub_components[0] == 'intro' ) {
 					$tif->mIntro = $sub_components[1];
 				} elseif ( $sub_components[0] == 'minimum instances' ) {
@@ -137,6 +145,10 @@ class PFTemplateInForm {
 
 	function getTemplateName() {
 		return $this->mTemplateName;
+	}
+
+	function getQueryFunction() {
+		return $this->mQueryFunction;
 	}
 
 	function getHeight() {

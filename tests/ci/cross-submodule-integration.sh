@@ -99,7 +99,7 @@ test -s extensions/Flow/sql/sqlite/tables-generated.sql
 php maintenance/run.php update --quick
 vendor/bin/phpunit tests/phpunit/integration/WikidebatesFarmCombinedExtensionTest.php
 vendor/bin/phpunit \
-    --filter 'PF(FluidEditing|ValuesUtilsRegression|MappingUtilsRegression|AutoeditAPICompatibility|ResourceLoaderDependency)Test' \
+    --filter 'PF(FluidEditing|ValuesUtilsRegression|MappingUtilsRegression|AutoeditAPICompatibility|ResourceLoaderDependency|QueryFunction)Test' \
     extensions/PageFormsWikidebates/tests/phpunit
 
 # Run targeted upstream AbuseFilter tests against the pinned 1.43 code.
