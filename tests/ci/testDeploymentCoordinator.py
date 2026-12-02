@@ -52,6 +52,34 @@ class PolicyTests(unittest.TestCase):
 		rules["rules"][-1]["parameters"]["strict_required_status_checks_policy"] = False
 		self.assertFalse(dc.valid_rules(rules, dc.CORE_GATE, 42, {"javascript"}, True))
 
+	def test_unchanged_own_status_does_not_consume_status_quota(self):
+		api = Mock()
+		api.pages.return_value = iter([
+			{"context": "other", "state": "success"},
+			{"context": dc.CORE_GATE, "state": "success", "description": "verified",
+				"target_url": "https://github.com/" + dc.FARM + "/pull/12",
+				"creator": {"login": "wd-deploy[bot]"}},
+		])
+		c = dc.Coordinator(api, "wd-deploy[bot]", "active", 42)
+		with patch.object(c, "write") as write:
+			c.status(dc.CORE, H, dc.CORE_GATE, "success", "verified", "https://github.com/" + dc.FARM + "/pull/12")
+			write.assert_not_called()
+		api.pages.assert_called_once_with(dc.CORE, f"/commits/{H}/statuses")
+
+	def test_status_from_other_author_must_be_replaced(self):
+		api = Mock()
+		api.pages.return_value = iter([
+			{"context": dc.CORE_GATE, "state": "success", "description": "verified",
+				"creator": {"login": "unrelated-user"}},
+			{"context": dc.CORE_GATE, "state": "success", "description": "verified",
+				"creator": {"login": "wd-deploy[bot]"}},
+		])
+		c = dc.Coordinator(api, "wd-deploy[bot]", "active", 42)
+		with patch.object(c, "write") as write:
+			c.status(dc.CORE, H, dc.CORE_GATE, "success", "verified")
+			write.assert_called_once_with(dc.CORE, f"/statuses/{H}",
+				{"context": dc.CORE_GATE, "state": "success", "description": "verified"})
+
 	def test_stale_base_rejected(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
 		with self.assertRaises(dc.Blocked):

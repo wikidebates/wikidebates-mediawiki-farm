@@ -187,7 +187,9 @@ class Coordinator:
 		if not sha:
 			return
 		description = description[:140]
-		current = self.get(repo, f"/commits/{sha}/status")["statuses"]
+		# The combined status response omits creator. List status history in
+		# newest-first order so unchanged bot-owned statuses need no write.
+		current = self.api.pages(repo, f"/commits/{sha}/statuses")
 		for entry in current:
 			if entry["context"] == context:
 				if ((entry.get("creator") or {}).get("login") == self.bot and entry["state"] == state
