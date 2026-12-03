@@ -47,11 +47,15 @@ class PFQueryFunctionTest extends MediaWikiIntegrationTestCase {
 		// The production FR search forms explicitly define all four fields.
 		// Keep their names, list input types and default radio value. Do not
 		// require a stored template or its metadata to generate a native call.
+		// In the standalone PageForms test wiki SMW may not be installed.
+		// Keep the real property-driven inputs when it is available.
+		$keywordsSource = defined( 'SMW_VERSION' ) ? 'property=Mot-clé' : "values=liberté d'expression,C++,R & D";
+		$authorsSource = defined( 'SMW_VERSION' ) ? 'property=Auteur' : 'values=Ada Lovelace';
 		$form = "{{{for template|$name|query function=#wksearch:$mode}}}\n" .
 			"{{{field|type|mandatory|input type=radiobutton|values=Arguments, Débats|default=Débats}}}\n" .
 			"{{{field|rubriques|input type=checkboxes|values=Économie, Politique|hide select all}}}\n" .
-			"{{{field|mots-clés|input type=tokens}}}\n" .
-			"{{{field|auteurs|input type=tokens}}}\n" .
+			"{{{field|mots-clés|input type=tokens|$keywordsSource}}}\n" .
+			"{{{field|auteurs|input type=tokens|$authorsSource}}}\n" .
 			"{{{end template}}}\n{{{standard input|run query|label=Rechercher}}}";
 		$group = str_replace( ' ', '_', $name );
 		$request = new FauxRequest( [
@@ -59,8 +63,8 @@ class PFQueryFunctionTest extends MediaWikiIntegrationTestCase {
 			$group => [
 				'type' => 'Débats',
 				'rubriques' => [ 'is_list' => 1, 'Économie', 'Politique' ],
-				'mots-clés' => "liberté d'expression,C++,R & D",
-				'auteurs' => 'Ada Lovelace',
+				'mots-clés' => [ 'is_list' => 1, "liberté d'expression", 'C++', 'R & D' ],
+				'auteurs' => [ 'is_list' => 1, 'Ada Lovelace' ],
 			],
 		], false );
 		$context = \RequestContext::getMain();
@@ -94,15 +98,23 @@ class PFQueryFunctionTest extends MediaWikiIntegrationTestCase {
 					'/name="' . str_replace( ' ', '[ _]', preg_quote( $name, '/' ) ) . '\[type\]"/u',
 					$formHtml
 				);
-				// Parse the exact emitted query using a test hook, independent
-				// of SMW installation. No template page is ever created.
+				// The separate PageForms job has no Wikidebates magic word.
+				// In that job exercise the same serialization with the core
+				// #tag magic word; in the combined job exercise #wksearch itself
+				// with a deterministic callback (SMW/SRF have their own tests).
 				$parser = MediaWikiServices::getInstance()->getParserFactory()->create();
-				$parser->setFunctionHook( 'wksearch', static function ( $parser, $mode, ...$args ) {
+				$function = in_array( 'wksearch', $parser->getFunctionHooks(), true ) ? 'wksearch' : 'tag';
+				$received = [];
+				$parser->setFunctionHook( $function, static function ( $parser, $mode, ...$args ) use ( &$received ) {
+					$received = $args;
 					return 'native-' . trim( $mode ) . '-result';
 				} );
+				$parseText = $function === 'wksearch' ? $queryText :
+					'{{#tag:' . substr( $queryText, strlen( '{{#wksearch:' ) );
 				$options = ParserOptions::newFromUser( $user );
-				$html = $parser->parse( $queryText, $title, $options )->getText();
+				$html = $parser->parse( $parseText, $title, $options )->getText();
 				$this->assertStringContainsString( "native-$mode-result", $html );
+				$this->assertStringContainsString( 'C++', implode( '|', $received ) );
 			}
 			[ , $editText ] = $render( $form, PFFormPrinter::CONTEXT_REGULAR );
 			$this->assertStringStartsWith( '{{' . $name, $editText );
@@ -114,6 +126,10 @@ class PFQueryFunctionTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testInvalidQueryFunctionIsRejected(): void {
+		// The helper expands the template name using the shared PF parser,
+		// which needs an initialized parse context even in a unit fixture.
+		PFUtils::getParser()->parse( '', Title::newFromText( 'PF invalid query function' ),
+			ParserOptions::newFromAnon() );
 		$this->expectException( MWException::class );
 		$this->expectExceptionMessage( 'Invalid query function' );
 		PFTemplateInForm::newFromFormTag( [ 'for template', 'Query test', 'query function=Not a function' ] );
