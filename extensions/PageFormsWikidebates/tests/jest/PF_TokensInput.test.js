@@ -182,6 +182,45 @@ test( 'Backspace restores a token for editing, then accepts accented replacement
 	expect( element.val() ).toEqual( [ 'ö' ] );
 } );
 
+function initializeExistingOnlyTokens( remote = false ) {
+	element.data( 'pfTokensInstance' ).destroy( element );
+	element.attr( 'existingvaluesonly', 'true' );
+	if ( remote ) {
+		element.attr( 'autocompletedatatype', 'category' );
+	}
+	new pageforms.select2.tokens().apply( element );
+	widget = element.data( 'select2' );
+	search = widget.selection.$search;
+}
+
+test( 'empty local tokens are silent, while an unsuccessful search is localized', () => {
+	initializeExistingOnlyTokens();
+	element.select2( 'open' );
+	const messages = () => widget.$results.find( '.select2-results__message' );
+	expect( messages() ).toHaveLength( 0 );
+	input( 'absent' );
+	expect( messages().text() ).toBe( 'pf-autocomplete-no-matches' );
+	input( '' );
+	expect( messages() ).toHaveLength( 0 );
+	input( '   ' );
+	expect( messages() ).toHaveLength( 0 );
+} );
+
+test( 'local tokens still show available choices before typing', () => {
+	initializeExistingOnlyTokens();
+	element.append( new Option( 'Available', 'Available' ) );
+	element.select2( 'open' );
+	expect( widget.$results.text() ).toContain( 'Available' );
+	expect( widget.$results.find( '.select2-results__message' ) ).toHaveLength( 0 );
+} );
+
+test( 'ResourceLoader exports the existing multilingual no-results message to tokens', () => {
+	const manifest = require( '../../extension.json' );
+	expect( manifest.ResourceModules[ 'ext.pageforms.select2' ].messages ).toContain( 'pf-autocomplete-no-matches' );
+	expect( require( '../../i18n/en.json' )[ 'pf-autocomplete-no-matches' ] ).toBe( 'No results found' );
+	expect( require( '../../i18n/fr.json' )[ 'pf-autocomplete-no-matches' ] ).toBe( 'Aucun résultat' );
+} );
+
 describe( 'token request lifecycle', () => {
 	let requests;
 	let token;
@@ -200,6 +239,43 @@ describe( 'token request lifecycle', () => {
 	function request( term, success = jest.fn(), failure = jest.fn() ) {
 		return token.getAjaxOpts().transport( { data: { action: 'pfautocomplete', category: 'A', substr: term } }, success, failure );
 	}
+	test( 'clearing a remote search cancels delayed and pending requests and removes messages', () => {
+		jest.useFakeTimers();
+		try {
+			initializeExistingOnlyTokens( true );
+			element.select2( 'open' );
+			const messages = () => widget.$results.find( '.select2-results__message' );
+			expect( messages() ).toHaveLength( 0 );
+			input( 'a' );
+			expect( messages().text() ).toBe( 'pf-autocomplete-input-too-short' );
+			input( 'alpha' );
+			input( '' );
+			jest.advanceTimersByTime( 300 );
+			expect( $.ajax ).not.toHaveBeenCalled();
+			expect( messages() ).toHaveLength( 0 );
+
+			input( 'beta' );
+			jest.advanceTimersByTime( 300 );
+			expect( requests ).toHaveLength( 1 );
+			requests[ 0 ].xhr.abort.mockImplementation( () => {} );
+			input( '   ' );
+			expect( requests[ 0 ].xhr.abort ).toHaveBeenCalledTimes( 1 );
+			requests[ 0 ].deferred.resolve( { pfautocomplete: [ { title: 'Obsolete' } ] } );
+			jest.advanceTimersByTime( 300 );
+			expect( requests ).toHaveLength( 1 );
+			expect( widget.$results.children() ).toHaveLength( 0 );
+
+			input( 'absent' );
+			jest.advanceTimersByTime( 300 );
+			requests[ 1 ].deferred.resolve( { pfautocomplete: [] } );
+			expect( messages().text() ).toBe( 'pf-autocomplete-no-matches' );
+			input( '' );
+			expect( messages() ).toHaveLength( 0 );
+		} finally {
+			jest.useRealTimers();
+		}
+	} );
+
 	test( 'a cache hit cancels an older HTTP request and ignores late responses', () => {
 		request( 'cached' );
 		requests[ 0 ].deferred.resolve( { pfautocomplete: [] } );

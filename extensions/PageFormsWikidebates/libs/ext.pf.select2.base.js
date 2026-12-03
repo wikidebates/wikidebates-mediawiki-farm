@@ -123,6 +123,42 @@
 		 *
 		 */
 
+		/**
+		 * Keep local choices available on opening, but do not announce a failed
+		 * search until the contributor has actually entered a search term.
+		 */
+		configureAutocompleteMessages: function ( widget ) {
+			const adapter = widget.dataAdapter;
+			const query = adapter.query;
+			const results = widget.results;
+			const displayMessage = results.displayMessage;
+			let hasSearchTerm = false;
+
+			adapter.query = ( params, callback ) => {
+				hasSearchTerm = ( params.term || '' ).trim() !== '';
+				if ( !hasSearchTerm && params.term ) {
+					params.term = '';
+				}
+				if ( adapter.ajaxOptions && ( params.term || '' ).length < widget.options.get( 'minimumInputLength' ) ) {
+					// Select2's minimum-length decorator skips its AJAX adapter.
+					// Cancel old work ourselves, including a not-yet-started query.
+					window.clearTimeout( adapter._queryTimeout );
+					this.abortPendingRequest();
+					adapter._request = null;
+				}
+				query.call( adapter, params, callback );
+			};
+
+			results.displayMessage = function ( params ) {
+				if ( !hasSearchTerm && ( params.message === 'noResults' || params.message === 'inputTooShort' ) ) {
+					// Do not insert an empty alert or leave old results visible.
+					this.clear();
+					return;
+				}
+				displayMessage.call( this, params );
+			};
+		},
+
 		getCurrentElement: function() {
 			if ( this.$element && this.$element.length ) {
 				return this.$element;
