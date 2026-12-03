@@ -12,10 +12,12 @@ class PFWikiPageTemplate {
 	private $mName;
 	private $mParams = [];
 	private $mAddUnhandledParams;
+	private $mQueryFunction;
 
-	function __construct( $name, $addUnhandledParams ) {
+	function __construct( $name, $addUnhandledParams, $queryFunction = null ) {
 		$this->mName = $name;
 		$this->mAddUnhandledParams = $addUnhandledParams;
+		$this->mQueryFunction = $queryFunction;
 	}
 
 	function addParam( $paramName, $value ) {
@@ -60,6 +62,11 @@ class PFWikiPageTemplate {
 
 	function getName() {
 		return $this->mName;
+	}
+
+	/** Keep the template name as the input group key, even for native queries. */
+	function getCallName( $isQuery ) {
+		return $isQuery && $this->mQueryFunction !== null ? $this->mQueryFunction : $this->mName;
 	}
 
 	function getParams() {

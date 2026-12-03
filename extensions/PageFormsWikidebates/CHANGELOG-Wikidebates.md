@@ -91,3 +91,7 @@
 - Lazy widget initialization
 - Conditional ResourceLoader loading
 - Multi-instance rendering fixes
+
+## Native query functions
+
+- Opt-in `query function=#function:mode` in `for template` tags routes only query serialization to a parser function while preserving form input group names and old URLs. See [query-functions.md](docs/query-functions.md).
