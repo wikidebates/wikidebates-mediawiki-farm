@@ -1,4 +1,6 @@
+import io
 import unittest
+import urllib.error
 from unittest.mock import Mock, patch
 from datetime import datetime, timezone
 
@@ -23,6 +25,67 @@ def pr(repo=dc.CORE, number=12, head=H, base=A, ref="feature", state="open", mer
 
 
 class PolicyTests(unittest.TestCase):
+	def test_api_caches_only_immutable_successful_git_objects(self):
+		api = dc.Api("core-secret", "farm-secret")
+		response = Mock()
+		response.__enter__ = Mock(return_value=response)
+		response.__exit__ = Mock(return_value=False)
+		response.read.side_effect = [b'{"sha":"one"}', b'{"sha":"two"}', b'{"sha":"three"}', b'{"sha":"four"}']
+		with patch("urllib.request.urlopen", return_value=response) as urlopen:
+			path = "/git/commits/" + A
+			self.assertEqual(api.request(dc.FARM, path), {"sha": "one"})
+			self.assertEqual(api.request(dc.FARM, path), {"sha": "one"})
+			self.assertEqual(api.request(dc.CORE, path), {"sha": "two"})
+			self.assertEqual(api.request(dc.FARM, "/branches/main"), {"sha": "three"})
+			self.assertEqual(api.request(dc.FARM, "/branches/main"), {"sha": "four"})
+			self.assertEqual(urlopen.call_count, 4)
+		self.assertEqual((api.requests, api.cache_hits), (4, 1))
+
+	def test_api_missing_object_is_not_cached(self):
+		api = dc.Api("core-secret", "farm-secret")
+		error = urllib.error.HTTPError("https://api.github.com", 404, "missing", {}, io.BytesIO(b""))
+		with patch("urllib.request.urlopen", side_effect=error) as urlopen:
+			for _ in range(2):
+				self.assertIsNone(api.request(dc.FARM, "/git/commits/" + A, missing=True))
+			self.assertEqual(urlopen.call_count, 2)
+
+	def test_rate_limit_aborts_and_does_not_log_api_body(self):
+		api = dc.Api("core-secret", "farm-secret")
+		for code, headers, body, expected in (
+			(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1300"}, b"private body", 301),
+			(429, {"retry-after": "120"}, b"private body", 120),
+			(403, {}, b"secondary rate limit private body", 60),
+			(403, {}, b"permission denied private body", 0),
+		):
+			error = urllib.error.HTTPError("https://api.github.com", code, "error", headers, io.BytesIO(body))
+			with patch("urllib.request.urlopen", side_effect=error) as urlopen, patch("time.time", return_value=1000):
+				with self.assertRaises(dc.ApiHalt) as halted:
+					api.request(dc.FARM, "/pulls/12")
+				self.assertEqual(halted.exception.delay, expected)
+				self.assertNotIn("private body", str(halted.exception))
+				urlopen.assert_called_once()
+
+	def test_ordinary_stale_and_draft_prs_do_not_consume_api_quota(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		fresh = pr(dc.FARM, number=1, base=A)
+		stale = pr(dc.FARM, number=2, base=F)
+		draft = {**pr(dc.FARM, number=3, base=A), "draft": True}
+		with patch.object(c, "main", return_value=A), patch.object(c, "pr", return_value=fresh) as fetch, \
+				patch.object(c, "ordinary_farm") as ordinary:
+			self.assertEqual(c.reconcile_ordinary([fresh, stale, draft], ()), [])
+			fetch.assert_called_once_with(dc.FARM, 1)
+			ordinary.assert_called_once_with(fresh, ())
+
+	def test_api_halt_is_not_swallowed_per_pr(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		fresh = pr(dc.FARM, number=1, base=A)
+		error = urllib.error.HTTPError("https://api.github.com", 403, "rate", {"retry-after": "60"}, io.BytesIO(b""))
+		halt = dc.ApiHalt(dc.FARM, "/pulls/1", error)
+		with patch.object(c, "main", return_value=A), patch.object(c, "pr", side_effect=halt) as fetch:
+			with self.assertRaises(dc.ApiHalt):
+				c.reconcile_ordinary([fresh, {**fresh, "number": 2}], ())
+			fetch.assert_called_once_with(dc.FARM, 1)
+
 	def test_identity_binds_full_shas(self):
 		branch = dc.candidate_branch(12, H, F)
 		self.assertEqual(dc.candidate_identity(pr(ref=branch)), (12, H, F))

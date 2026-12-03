@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -93,11 +94,54 @@ class Superseded(Blocked):
 	"""A later merged Core tree has replaced this candidate."""
 
 
+class ApiHalt(Exception):
+	"""Stop the whole reconciliation on API throttling or access denial."""
+
+	def __init__(self, repo, path, error):
+		headers = error.headers or {}
+		def integer(name):
+			value = headers.get(name, "")
+			return int(value) if re.fullmatch(r"[0-9]{1,12}", str(value)) else None
+
+		remaining = integer("x-ratelimit-remaining")
+		reset = integer("x-ratelimit-reset")
+		retry = integer("retry-after")
+		# Inspect a bounded body only to classify; never log arbitrary API content.
+		try:
+			body = error.read(4096).decode("utf-8", "replace").lower()
+		except (AttributeError, OSError):
+			body = ""
+		limited = error.code == 429 or remaining == 0 or retry is not None or "rate limit" in body or "abuse" in body
+		self.delay = 0
+		if limited:
+			self.delay = max(retry or 0, (max(0, reset - int(time.time())) + 1)
+				if remaining == 0 and reset is not None else 0)
+			if not self.delay:
+				self.delay = 60
+		super().__init__(f"{repo}: {path}: HTTP {error.code}; "
+			f"{'rate limited' if limited else 'access forbidden'}; "
+			f"remaining={remaining}, reset={reset}, retry_after={retry}; stop reconciliation")
+
+
 class Api:
 	def __init__(self, core_token, farm_token, additional=None):
 		self.tokens = {CORE: core_token, FARM: farm_token, **(additional or {})}
+		self.immutable = {}
+		self.requests = 0
+		self.cache_hits = 0
+
+	def summary(self):
+		return f"API requests={self.requests}, immutable cache hits={self.cache_hits}"
 
 	def request(self, repo, path, method="GET", data=None, missing=False):
+		# Git objects and comparisons of two full object IDs cannot change.
+		# Never cache PRs, branch heads, statuses, checks, rules or missing objects.
+		cacheable = method == "GET" and data is None and bool(re.fullmatch(
+			r"/(?:git/(?:commits|trees)/" + SHA + r"|compare/" + SHA + r"\.\.\." + SHA + r"(?:\?per_page=1)?)", path))
+		cache_key = (repo, path)
+		if cacheable and cache_key in self.immutable:
+			self.cache_hits += 1
+			return self.immutable[cache_key]
 		url = "https://api.github.com" + ("/graphql" if path == "/graphql" else "/repos/" + repo + path)
 		req = urllib.request.Request(
 			url, data=None if data is None else json.dumps(data).encode(), method=method,
@@ -105,13 +149,20 @@ class Api:
 				"Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28",
 				"User-Agent": "wikidebates-deployment-coordinator"},
 		)
+		self.requests += 1
 		try:
 			with urllib.request.urlopen(req, timeout=30) as response:
 				raw = response.read()
-				return json.loads(raw) if raw else None
+				value = json.loads(raw) if raw else None
+				if cacheable and value is not None:
+					self.immutable[cache_key] = value
+				return value
 		except urllib.error.HTTPError as error:
 			if missing and error.code == 404:
 				return None
+			if error.code in (403, 429):
+				# Not a per-PR RuntimeError: stop rather than flood the API.
+				raise ApiHalt(repo, path, error) from None
 			# Never print credentials or arbitrary response bodies.
 			raise RuntimeError(f"{repo}: {method} {path}: HTTP {error.code}") from None
 
@@ -205,7 +256,7 @@ class Coordinator:
 	def ancestor(self, repo, ancestor, descendant):
 		if ancestor == descendant:
 			return True
-		result = self.get(repo, f"/compare/{ancestor}...{descendant}", missing=True)
+		result = self.get(repo, f"/compare/{ancestor}...{descendant}?per_page=1", missing=True)
 		return bool(result and result["status"] in ("ahead", "identical")
 			and result["merge_base_commit"]["sha"] == ancestor)
 
@@ -515,6 +566,25 @@ class Coordinator:
 					errors.append(f"Could not invalidate {self.repo} #{number}: {invalidation_error}")
 		return errors
 
+	def reconcile_ordinary(self, ordinary, peers):
+		# The active Farm rules require up-to-date branches. The list response
+		# already supplies the base SHA. Do not spend API quota repeatedly
+		# evaluating drafts or stale branches that cannot currently merge.
+		# A fresh list on the next event/scheduled pass admits updated branches.
+		base = self.main(FARM)
+		skipped = 0
+		errors = []
+		for pr in ordinary:
+			if pr.get("draft") or pr["base"]["sha"] != base:
+				skipped += 1
+				continue
+			try:
+				self.ordinary_farm(self.pr(FARM, pr["number"]), peers)
+			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
+				errors.append(f"Farm #{pr['number']}: {error}")
+		print(f"Ordinary Farm PRs: considered={len(ordinary) - skipped}, draft/stale={skipped}")
+		return errors
+
 	def run(self, peers=()):
 		if self.mode == "active":
 			self.verify_rules()
@@ -544,11 +614,7 @@ class Coordinator:
 			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
 				errors.append(f"{c.repo}: {error}")
 		if self.mode == "active":
-			for pr in ordinary:
-				try:
-					self.ordinary_farm(self.pr(FARM, pr["number"]), peers)
-				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
-					errors.append(f"Farm #{pr['number']}: {error}")
+			errors.extend(self.reconcile_ordinary(ordinary, peers))
 		for error in errors:
 			print(error, file=sys.stderr)
 		return 1 if errors else 0
@@ -570,7 +636,20 @@ def main():
 	bot = os.environ["APP_SLUG"] + "[bot]"
 	app_id = int(os.environ.get("DEPLOYMENT_APP_ID") or "0")
 	peers = tuple(Coordinator(api, bot, modes[slug], app_id, COMPONENTS[slug]) for slug in sorted(modes))
-	return Coordinator(api, bot, mode, app_id).run(peers)
+	try:
+		return Coordinator(api, bot, mode, app_id).run(peers)
+	except ApiHalt as error:
+		print(str(error), file=sys.stderr, flush=True)
+		if error.delay:
+			# Keep the serialized workflow slot during a short cooldown so
+			# queued events do not immediately retry. Never retry in this run.
+			delay = min(error.delay, 600)
+			print(f"API cooldown: {delay}s; retry no earlier than {error.delay}s",
+				file=sys.stderr, flush=True)
+			time.sleep(delay)
+		return 1
+	finally:
+		print(api.summary(), flush=True)
 
 
 if __name__ == "__main__":
