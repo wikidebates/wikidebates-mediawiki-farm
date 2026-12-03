@@ -307,7 +307,7 @@
 	"action-viewedittab": "voir l’onglet « {{int:edit}} » pour les pages modifiables par formulaire",
 	"action-multipageedit": "modifier plusieurs pages à l’aide d’une feuille de calcul dans un tableur",
 	"tooltip-ca-formedit": "Modifier cette page avec un formulaire",
-	"pf-autocomplete-no-matches": "Aucune correspondance",
+	"pf-autocomplete-no-matches": "Aucun résultat",
 	"pf-autocomplete-searching": "Recherche en cours...",
 	"pf-autocomplete-input-too-short": "Veuillez saisir au moins $1 caractère{{PLURAL:$1||s}}.",
 	"pf-autocomplete-selection-too-big": "Ce champ ne doit pas comprendre plus {{PLURAL:$1|d’une valeur|de $1 valeurs}}.",

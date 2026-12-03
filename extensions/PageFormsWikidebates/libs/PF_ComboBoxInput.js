@@ -47,6 +47,7 @@
 
 		element.addClass( 'pf-combobox-initialized' );
 		element.select2( this.getSelect2Options() );
+		this.configureAutocompleteMessages( element.data( 'select2' ) );
 
 		if ( existingValue !== '' && element.find( 'option[value="' + this.escapeSelectorValue( existingValue ) + '"]' ).length === 0 ) {
 			element.append( new Option( existingLabel, existingValue, false, false ) );

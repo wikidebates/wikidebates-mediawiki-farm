@@ -520,6 +520,7 @@
 			],
 			"messages": [
 				"pf-autocomplete-searching",
+				"pf-autocomplete-no-matches",
 				"pf-autocomplete-input-too-short",
 				"pf-autocomplete-selection-too-big",
 				"pf-autocomplete-error"

@@ -167,6 +167,35 @@ describe( 'with the bundled Select2 widget', () => {
 		document.body.innerHTML = '';
 	} );
 
+	test( 'an empty combobox does not report missing results until a search is entered', () => {
+		const element = $( '<select id="empty" name="Form[Choice]" existingvaluesonly="true"><option value=""></option></select>' ).appendTo( document.body );
+		createInput().apply( element );
+		const widget = element.data( 'select2' );
+		const messages = () => widget.$results.find( '.select2-results__message' );
+		element.select2( 'open' );
+		expect( messages() ).toHaveLength( 0 );
+		widget.trigger( 'query', { term: 'absent' } );
+		expect( messages().text() ).toBe( 'pf-autocomplete-no-matches' );
+		widget.trigger( 'query', { term: '' } );
+		expect( messages() ).toHaveLength( 0 );
+		widget.trigger( 'query', { term: '   ' } );
+		expect( messages() ).toHaveLength( 0 );
+	} );
+
+	test( 'an empty remote combobox stays silent without losing the minimum-length hint', () => {
+		const element = $( '<select id="remote" name="Form[Choice]" existingvaluesonly="true" autocompletedatatype="category" autocompletesettings="Debates"><option value=""></option></select>' ).appendTo( document.body );
+		createInput().apply( element );
+		const widget = element.data( 'select2' );
+		const messages = () => widget.$results.find( '.select2-results__message' );
+		element.select2( 'open' );
+		expect( messages() ).toHaveLength( 0 );
+		widget.trigger( 'query', { term: 'a' } );
+		expect( messages().text() ).toBe( 'pf-autocomplete-input-too-short' );
+		widget.trigger( 'query', { term: '  ' } );
+		expect( messages() ).toHaveLength( 0 );
+		expect( $.ajax ).not.toHaveBeenCalled();
+	} );
+
 	test( 'local HTML options keep their labels and selection through refresh', () => {
 		const element = $( '<select id="local" name="Form[Choice]"><option value=""></option><option value="A" selected>Label A</option><option value="B">Label B</option></select>' ).appendTo( document.body );
 		const input = createInput();
