@@ -137,7 +137,7 @@ class Api:
 		# Git objects and comparisons of two full object IDs cannot change.
 		# Never cache PRs, branch heads, statuses, checks, rules or missing objects.
 		cacheable = method == "GET" and data is None and bool(re.fullmatch(
-			r"/(?:git/(?:commits|trees)/" + SHA + r"|compare/" + SHA + r"\.\.\." + SHA + r")", path))
+			r"/(?:git/(?:commits|trees)/" + SHA + r"|compare/" + SHA + r"\.\.\." + SHA + r"(?:\?per_page=1)?)", path))
 		cache_key = (repo, path)
 		if cacheable and cache_key in self.immutable:
 			self.cache_hits += 1
@@ -256,7 +256,7 @@ class Coordinator:
 	def ancestor(self, repo, ancestor, descendant):
 		if ancestor == descendant:
 			return True
-		result = self.get(repo, f"/compare/{ancestor}...{descendant}", missing=True)
+		result = self.get(repo, f"/compare/{ancestor}...{descendant}?per_page=1", missing=True)
 		return bool(result and result["status"] in ("ahead", "identical")
 			and result["merge_base_commit"]["sha"] == ancestor)
 

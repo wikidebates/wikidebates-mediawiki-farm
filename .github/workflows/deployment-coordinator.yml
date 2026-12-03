@@ -37,10 +37,6 @@
 	"permissions": {
 		"contents": "read"
 	},
-	"concurrency": {
-		"group": "wikidebates-deployment-coordinator",
-		"cancel-in-progress": false
-	},
 	"jobs": {
 		"reconcile": {
 			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (vars.DEPLOYMENT_MODE == 'pilot' || vars.DEPLOYMENT_MODE == 'active') && (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' && (startsWith(github.event.workflow_run.head_branch, 'deploy-coordinated/') || github.event.workflow_run.name == 'Farm baseline (always on)')))",
@@ -126,7 +122,11 @@
 					},
 					"run": "python3 tests/ci/deploymentCoordinator.py"
 				}
-			]
+			],
+			"concurrency": {
+				"group": "wikidebates-deployment-coordinator",
+				"cancel-in-progress": false
+			}
 		}
 	}
 }
