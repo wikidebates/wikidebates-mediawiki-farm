@@ -130,3 +130,18 @@ Supported slugs: veforall, wikiseo, interlanguage, vector, replacetext, thanks,
 contactpage, hitcounters. Private repositories MinervaNeue, CrawlerBurstProtection
 and wikidebates-exercises are intentionally excluded: public Farm CI must never be
 provided private source or credentials. Other upstream/external pins are not managed.
+
+## API pressure and reconciliation
+
+The coordinator logs request counts and immutable Git-object cache hits. It never
+caches live refs, PRs, checks, statuses or rules. Strict up-to-date protection
+allows skipping ordinary draft PRs and ordinary PRs whose listed base is stale;
+updated PRs are reconsidered on the next baseline completion or scheduled pass.
+Managed deployment candidates are always reconciled. Farm push runs already
+trigger reconciliation directly, so their completed test workflows do not trigger
+another API-intensive pass. Only the baseline completion triggers reconciliation
+for ordinary PRs; all relevant test completions still trigger managed candidates.
+A REST 403/429 aborts the whole run, with safe rate-limit headers in the log;
+no per-PR retry storm or new success gate follows the error. A classified rate
+limit holds the serialized slot for a bounded cooldown (up to 10 minutes), then
+exits without retrying; longer reset windows may require a later manual run.
