@@ -1,0 +1,306 @@
+import io
+import unittest
+import urllib.error
+from unittest.mock import Mock, patch
+from datetime import datetime, timezone
+
+import deploymentCoordinator as dc
+
+A = "a" * 40
+H = "b" * 40
+F = "c" * 40
+M = "d" * 40
+T = "e" * 40
+
+
+def commit(parents, tree=T):
+	return {"parents": [{"sha": sha} for sha in parents], "tree": {"sha": tree}}
+
+
+def pr(repo=dc.CORE, number=12, head=H, base=A, ref="feature", state="open", merged=False):
+	return {"number": number, "state": state, "merged": merged, "draft": False,
+		"user": {"login": "wd-deploy[bot]"}, "head": {"sha": head, "ref": ref, "repo": {"full_name": repo}},
+		"base": {"sha": base, "ref": "main"}, "merge_commit_sha": M,
+		"labels": [{"name": dc.PILOT_LABEL}], "html_url": "https://github.com/" + repo + "/pull/12"}
+
+
+class PolicyTests(unittest.TestCase):
+	def test_api_caches_only_immutable_successful_git_objects(self):
+		api = dc.Api("core-secret", "farm-secret")
+		response = Mock()
+		response.__enter__ = Mock(return_value=response)
+		response.__exit__ = Mock(return_value=False)
+		response.read.side_effect = [b'{"sha":"one"}', b'{"sha":"two"}', b'{"sha":"three"}', b'{"sha":"four"}']
+		with patch("urllib.request.urlopen", return_value=response) as urlopen:
+			path = "/git/commits/" + A
+			self.assertEqual(api.request(dc.FARM, path), {"sha": "one"})
+			self.assertEqual(api.request(dc.FARM, path), {"sha": "one"})
+			self.assertEqual(api.request(dc.CORE, path), {"sha": "two"})
+			self.assertEqual(api.request(dc.FARM, "/branches/main"), {"sha": "three"})
+			self.assertEqual(api.request(dc.FARM, "/branches/main"), {"sha": "four"})
+			self.assertEqual(urlopen.call_count, 4)
+		self.assertEqual((api.requests, api.cache_hits), (4, 1))
+
+	def test_api_missing_object_is_not_cached(self):
+		api = dc.Api("core-secret", "farm-secret")
+		error = urllib.error.HTTPError("https://api.github.com", 404, "missing", {}, io.BytesIO(b""))
+		with patch("urllib.request.urlopen", side_effect=error) as urlopen:
+			for _ in range(2):
+				self.assertIsNone(api.request(dc.FARM, "/git/commits/" + A, missing=True))
+			self.assertEqual(urlopen.call_count, 2)
+
+	def test_rate_limit_aborts_and_does_not_log_api_body(self):
+		api = dc.Api("core-secret", "farm-secret")
+		for code, headers, body, expected in (
+			(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1300"}, b"private body", 301),
+			(429, {"retry-after": "120"}, b"private body", 120),
+			(403, {}, b"secondary rate limit private body", 60),
+			(403, {}, b"permission denied private body", 0),
+		):
+			error = urllib.error.HTTPError("https://api.github.com", code, "error", headers, io.BytesIO(body))
+			with patch("urllib.request.urlopen", side_effect=error) as urlopen, patch("time.time", return_value=1000):
+				with self.assertRaises(dc.ApiHalt) as halted:
+					api.request(dc.FARM, "/pulls/12")
+				self.assertEqual(halted.exception.delay, expected)
+				self.assertNotIn("private body", str(halted.exception))
+				urlopen.assert_called_once()
+
+	def test_ordinary_stale_and_draft_prs_do_not_consume_api_quota(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		fresh = pr(dc.FARM, number=1, base=A)
+		stale = pr(dc.FARM, number=2, base=F)
+		draft = {**pr(dc.FARM, number=3, base=A), "draft": True}
+		with patch.object(c, "main", return_value=A), patch.object(c, "pr", return_value=fresh) as fetch, \
+				patch.object(c, "ordinary_farm") as ordinary:
+			self.assertEqual(c.reconcile_ordinary([fresh, stale, draft], ()), [])
+			fetch.assert_called_once_with(dc.FARM, 1)
+			ordinary.assert_called_once_with(fresh, ())
+
+	def test_api_halt_is_not_swallowed_per_pr(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		fresh = pr(dc.FARM, number=1, base=A)
+		error = urllib.error.HTTPError("https://api.github.com", 403, "rate", {"retry-after": "60"}, io.BytesIO(b""))
+		halt = dc.ApiHalt(dc.FARM, "/pulls/1", error)
+		with patch.object(c, "main", return_value=A), patch.object(c, "pr", side_effect=halt) as fetch:
+			with self.assertRaises(dc.ApiHalt):
+				c.reconcile_ordinary([fresh, {**fresh, "number": 2}], ())
+			fetch.assert_called_once_with(dc.FARM, 1)
+
+	def test_identity_binds_full_shas(self):
+		branch = dc.candidate_branch(12, H, F)
+		self.assertEqual(dc.candidate_identity(pr(ref=branch)), (12, H, F))
+		self.assertIsNone(dc.candidate_identity(pr(ref=branch[:-1])))
+		with self.assertRaises(ValueError):
+			dc.candidate_branch(12, "invalid", F)
+
+	def test_identical_merge_tree_and_parents_required(self):
+		self.assertTrue(dc.same_merge_tree(A, H, commit([A]), commit([A, H])))
+		self.assertFalse(dc.same_merge_tree(A, H, commit([A]), commit([A, H], F)))
+		self.assertFalse(dc.same_merge_tree(A, H, commit([A]), commit([F, H])))
+		self.assertFalse(dc.merged_tree_matches(commit([A]), commit([A], T), H))
+		self.assertTrue(dc.merged_tree_matches(commit([A]), commit([A, H]), H))
+
+	def test_active_rules_fail_closed(self):
+		rules = {"enforcement": "active", "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+			"bypass_actors": [], "rules": [
+				{"type": "pull_request", "parameters": {"allowed_merge_methods": ["merge"]}},
+				{"type": "deletion"}, {"type": "non_fast_forward"},
+				{"type": "required_status_checks", "parameters": {
+					"strict_required_status_checks_policy": True, "required_status_checks": [
+						{"context": dc.CORE_GATE, "integration_id": 42},
+						{"context": "javascript", "integration_id": 15368}]}}]}
+		self.assertTrue(dc.valid_rules(rules, dc.CORE_GATE, 42, {"javascript"}, True))
+		self.assertFalse(dc.valid_rules(rules, dc.CORE_GATE, 43, {"javascript"}, True))
+		self.assertFalse(dc.valid_rules(rules, dc.CORE_GATE, 42, {"browser"}, True))
+		rules["rules"][-1]["parameters"]["strict_required_status_checks_policy"] = False
+		self.assertFalse(dc.valid_rules(rules, dc.CORE_GATE, 42, {"javascript"}, True))
+
+	def test_unchanged_own_status_does_not_consume_status_quota(self):
+		api = Mock()
+		api.pages.return_value = iter([
+			{"context": "other", "state": "success"},
+			{"context": dc.CORE_GATE, "state": "success", "description": "verified",
+				"target_url": "https://github.com/" + dc.FARM + "/pull/12",
+				"creator": {"login": "wd-deploy[bot]"}},
+		])
+		c = dc.Coordinator(api, "wd-deploy[bot]", "active", 42)
+		with patch.object(c, "write") as write:
+			c.status(dc.CORE, H, dc.CORE_GATE, "success", "verified", "https://github.com/" + dc.FARM + "/pull/12")
+			write.assert_not_called()
+		api.pages.assert_called_once_with(dc.CORE, f"/commits/{H}/statuses")
+
+	def test_status_from_other_author_must_be_replaced(self):
+		api = Mock()
+		api.pages.return_value = iter([
+			{"context": dc.CORE_GATE, "state": "success", "description": "verified",
+				"creator": {"login": "unrelated-user"}},
+			{"context": dc.CORE_GATE, "state": "success", "description": "verified",
+				"creator": {"login": "wd-deploy[bot]"}},
+		])
+		c = dc.Coordinator(api, "wd-deploy[bot]", "active", 42)
+		with patch.object(c, "write") as write:
+			c.status(dc.CORE, H, dc.CORE_GATE, "success", "verified")
+			write.assert_called_once_with(dc.CORE, f"/statuses/{H}",
+				{"context": dc.CORE_GATE, "state": "success", "description": "verified"})
+
+	def test_component_registry_and_modes_are_allowlisted(self):
+		self.assertEqual(len(dc.COMPONENTS), 9)
+		self.assertEqual(dc.component_modes(""), {})
+		self.assertEqual(dc.additional_repositories('{"veforall":"pilot","vector":"active"}'),
+			"wikidebates-mediawiki-vector,wikidebates-veforall")
+		for raw in ('[]', '{"core":"pilot"}', '{"MinervaNeue":"pilot"}', '{"vector":"disabled"}'):
+			with self.assertRaises(ValueError):
+				dc.component_modes(raw)
+
+	def test_component_candidate_namespaces_do_not_collide(self):
+		branch = dc.candidate_branch(12, H, F, "veforall")
+		self.assertEqual(dc.candidate_identity(pr(ref=branch), "veforall"), (12, H, F))
+		self.assertIsNone(dc.candidate_identity(pr(ref=branch)))
+		self.assertIsNone(dc.candidate_identity(pr(ref=branch), "vector"))
+		self.assertEqual(dc.candidate_branch(12, H, F), f"deploy-coordinated/core-12-{H}-{F}")
+
+	def test_skin_pin_is_resolved_without_extensions_directory(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42, dc.COMPONENTS["vector"])
+		with patch.object(c, "commit", return_value=commit([A])), patch.object(c, "get", side_effect=[
+			{"tree": [{"path": "skins", "type": "tree", "sha": F}]},
+			{"tree": [{"path": "Vector", "type": "commit", "mode": "160000", "sha": H}]},
+		]) as get:
+			self.assertEqual(c.pin(A), H)
+			get.assert_any_call(dc.FARM, "/git/trees/" + F)
+
+	def test_component_farm_checks_include_specific_workflows(self):
+		self.assertEqual(dc.COMPONENTS["core"].checks, dc.CHECKS)
+		self.assertIn("seo-release", dc.COMPONENTS["wikiseo"].checks)
+		self.assertIn("interlanguage", dc.COMPONENTS["vector"].checks)
+		self.assertIn("php", dc.COMPONENTS["veforall"].checks)
+		for slug, component in dc.COMPONENTS.items():
+			if slug != "core":
+				self.assertTrue(set(dc.PUBLIC_CHECKS) <= set(component.checks))
+
+	def test_ordinary_farm_rejects_reserved_branch(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM, ref=dc.candidate_branch(12, H, A, "vector"))
+		with patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
+				patch.object(c, "gate") as gate, patch.object(c, "pin") as pin:
+			c.ordinary_farm(farm)
+			pin.assert_not_called()
+			self.assertEqual(gate.call_args.args[3], "pending")
+
+	def test_ordinary_farm_rejects_unmerged_enabled_component(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		v = dc.Coordinator(c.api, c.bot, "pilot", 42, dc.COMPONENTS["veforall"])
+		farm = pr(dc.FARM)
+		with patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
+				patch.object(c, "gate") as gate, patch.object(c, "pin", return_value=A), \
+				patch.object(v, "pin", side_effect=[H, F]), patch.object(v, "main", return_value=A), \
+				patch.object(v, "ancestor", return_value=False):
+			c.ordinary_farm(farm, (v,))
+			self.assertEqual(gate.call_args.args[3], "pending")
+
+	def test_stale_base_rejected(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
+		with self.assertRaises(dc.Blocked):
+			c.exact_pr_merge(dc.CORE, pr(), F)
+
+	def test_different_merge_tree_blocks(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
+		with patch.object(c, "ancestor", return_value=True), patch.object(c, "commit", side_effect=[commit([A]), commit([A, H], F)]):
+			with self.assertRaises(dc.Blocked):
+				c.exact_pr_merge(dc.CORE, pr(), A)
+
+	def test_pilot_never_merges_even_after_validation(self):
+		self.exercise_release("pilot", True, False)
+
+	def test_active_never_merges_before_core(self):
+		self.exercise_release("active", False, False)
+
+	def test_active_merges_exact_farm_head(self):
+		self.exercise_release("active", True, True)
+
+	def exercise_release(self, mode, merged, expect_merge):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", mode, 42)
+		core = pr(state="closed" if merged else "open", merged=merged)
+		farm = pr(dc.FARM, head=F, base=A, ref=dc.candidate_branch(12, H, A))
+		farm["draft"] = False
+		with patch.object(c, "pr", side_effect=lambda repo, number: core if repo == dc.CORE else farm), \
+				patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
+				patch.object(c, "merged_core"), patch.object(c, "pin", return_value=A), \
+				patch.object(c, "ancestor", return_value=True), patch.object(c, "ensure_candidate", return_value=farm), \
+				patch.object(c, "validate_candidate"), patch.object(c, "farm_tests"), \
+				patch.object(c, "gate") as gate, patch.object(c, "write", return_value={"merged": True, "sha": T}) as write:
+			c.reconcile_core(12, [])
+			if expect_merge:
+				write.assert_called_once_with(dc.FARM, "/pulls/12/merge", {"sha": F, "merge_method": "merge"}, "PUT")
+			else:
+				write.assert_not_called()
+			if not merged:
+				self.assertTrue(any(call.args[0] == dc.CORE and call.args[3] == "success" for call in gate.call_args_list))
+				self.assertFalse(any(call.args[0] == dc.FARM and call.args[3] == "success" for call in gate.call_args_list))
+
+	def test_failed_farm_check_never_releases(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		core = pr()
+		farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A))
+		with patch.object(c, "pr", side_effect=lambda repo, number: core if repo == dc.CORE else farm), \
+				patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
+				patch.object(c, "pin", return_value=A), patch.object(c, "ancestor", return_value=True), \
+				patch.object(c, "ensure_candidate", return_value=farm), patch.object(c, "validate_candidate"), \
+				patch.object(c, "farm_tests", side_effect=dc.Blocked("test failed")), \
+				patch.object(c, "gate") as gate, patch.object(c, "write") as write:
+			c.reconcile_core(12, [])
+			write.assert_not_called()
+			self.assertTrue(gate.called)
+			self.assertTrue(all(call.args[3] != "success" for call in gate.call_args_list))
+
+	def test_farm_check_provenance(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A))
+		now = datetime.now(timezone.utc).isoformat()
+		checks = []
+		runs = {}
+		for i, (name, filename) in enumerate(dc.CHECKS.items(), 1):
+			checks.append({"id": i, "name": name, "app": {"id": 15368}, "head_sha": F,
+				"status": "completed", "conclusion": "success", "started_at": now, "completed_at": now,
+				"details_url": f"https://github.com/{dc.FARM}/actions/runs/{i}/job/{i}"})
+			runs["/actions/runs/" + str(i)] = {"event": "pull_request", "head_sha": F,
+				"head_branch": farm["head"]["ref"], "head_repository": {"full_name": dc.FARM},
+				"path": ".github/workflows/" + filename, "status": "completed", "conclusion": "success"}
+		c.api.pages.side_effect = lambda repo, path, key: iter(checks if F in path else [])
+		with patch.object(c, "get", side_effect=lambda repo, path, **kwargs: runs[path]):
+			c.farm_tests(farm, M)
+			runs["/actions/runs/1"]["event"] = "workflow_dispatch"
+			with self.assertRaisesRegex(dc.Blocked, "provenance"):
+				c.farm_tests(farm, M)
+			runs["/actions/runs/1"]["event"] = "pull_request"
+			checks[0]["conclusion"] = "skipped"
+			with self.assertRaisesRegex(dc.Blocked, "did not succeed"):
+				c.farm_tests(farm, M)
+			checks[0]["conclusion"] = "success"
+			checks.append({**checks[0], "id": 99, "status": "queued", "conclusion": None, "started_at": None})
+			with self.assertRaisesRegex(dc.Blocked, "Waiting for Farm"):
+				c.farm_tests(farm, M)
+			checks.pop()
+			checks.pop()
+			with self.assertRaisesRegex(dc.Blocked, "Waiting for Farm"):
+				c.farm_tests(farm, M)
+
+	def test_superseded_release_closes_old_candidate(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		old = pr(dc.FARM, ref=dc.candidate_branch(12, H, A))
+		with patch.object(c, "pr", return_value=pr(state="closed", merged=True)), \
+				patch.object(c, "main", return_value=A), \
+				patch.object(c, "merged_core", side_effect=dc.Superseded("new tree")), \
+				patch.object(c, "close") as close:
+			c.reconcile_core(12, [old])
+			close.assert_called_once_with(old)
+
+	def test_abandoned_core_closes_only_its_drafts(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
+		with patch.object(c, "pr", return_value=pr(state="closed")), patch.object(c, "close") as close:
+			old = pr(dc.FARM, ref=dc.candidate_branch(12, H, A))
+			c.reconcile_core(12, [old])
+			close.assert_called_once_with(old)
+
+
+if __name__ == "__main__":
+	unittest.main()

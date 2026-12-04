@@ -39,11 +39,33 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		) );
 	}
 
-	public function testDeferredSemanticCacheAndPreparationDisabledByDefault(): void {
+	public function testRetiredSemanticSettingsAbsentAndPreparationDisabledByDefault(): void {
 		$config = \MediaWiki\MediaWikiServices::getInstance()->getMainConfig();
 		$this->assertFalse( $config->get( 'WikidebatesCachePreparationDirectory' ) );
-		$this->assertFalse( $config->get( 'WikidebatesSemanticCacheTracking' ) );
-		$this->assertFalse( $config->get( 'WikidebatesSemanticCacheEagerPurge' ) );
+		foreach ( [
+			'WikidebatesSemanticCacheTracking', 'WikidebatesSemanticCacheEagerPurge',
+			'WikidebatesSemanticCachePurgeBatchSize', 'WikidebatesSemanticCachePurgeLog'
+		] as $setting ) {
+			$this->assertFalse( $config->has( $setting ), "$setting must not be registered" );
+		}
+	}
+
+	public function testRetiredSemanticCacheDoesNotLoadOldClasses(): void {
+		$namespace = 'MediaWiki\\Extension\\Wikidebates\\Reading\\';
+		foreach ( [
+			'SemanticCacheGuard', 'SemanticCacheHooks', 'SemanticPageCacheHooks',
+			'SemanticPurgeState', 'SemanticRevisionStore', 'SemanticPurgeScope',
+			'SemanticTouchRecovery', 'SemanticTouchBarrier'
+		] as $class ) {
+			$this->assertFalse( class_exists( $namespace . $class ), "$class must not be loaded" );
+		}
+		$services = \MediaWiki\MediaWikiServices::getInstance();
+		$job = $services->getJobFactory()->newJob( 'wikidebatesSemanticCachePurge', [
+			'namespace' => NS_MAIN, 'title' => 'Wikidebates_farm_legacy_job_fixture',
+			'dependencyIds' => [ 1, 2 ], 'cursor' => 100, 'semanticRevision' => 'legacy'
+		] );
+		$this->assertTrue( $job->run() );
+		$this->assertSame( [ 'status' => 'retired', 'invalidations' => 0 ], $job->getMetrics() );
 	}
 
 	public function testNoObsoleteMobileDependenciesDirectory(): void {

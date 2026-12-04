@@ -222,7 +222,13 @@ describe( 'errors and block ergonomics', () => {
 		mw.pageFormsInstances.remove( $item );
 		expect( context.$form.serialize() ).not.toContain( 'Unsaved' );
 		expect( $list.children( '.multipleTemplateInstance' ) ).toHaveLength( 0 );
-		$list.find( '.pf-instance-undo button' ).trigger( 'click' );
+		const $notice = $list.children( '.pf-instance-undo' );
+		expect( $notice.find( '[role="status"]' ).text() ).toBe( 'pf-instance-removed' );
+		expect( $notice.find( '[role="status"] button' ) ).toHaveLength( 0 );
+		expect( $notice.find( 'button' ).attr( 'type' ) ).toBe( 'button' );
+		expect( document.activeElement ).toBe( $notice.find( 'button' )[ 0 ] );
+		$notice.find( 'button' ).trigger( 'click' );
+		expect( $list.children( '.pf-instance-undo' ) ).toHaveLength( 0 );
 		expect( $list.children( '.multipleTemplateInstance' )[ 0 ] ).toBe( node );
 		expect( $item.find( 'textarea' ).val() ).toBe( 'Unsaved citation' );
 	} );
@@ -256,11 +262,82 @@ describe( 'errors and block ergonomics', () => {
 		expect( mw.pageFormsEditState.isDirty( context.$form ) ).toBe( false );
 	} );
 
+	test( 'icon controls share one toolbar, keep translated accessible names and hide impossible single-block moves', () => {
+		const $list = list();
+		const $first = block( 'First', 1 ).appendTo( $list );
+		$( '<div class="instanceAddAbove"><a class="addAboveButton"></a></div>' ).appendTo( $first.children( '.multipleTemplateInstanceTable' ) );
+		const $add = $first.find( '.addAboveButton' );
+		const $remove = $first.find( '.removeButton' );
+		const existingHandler = jest.fn();
+		$add.on( 'click', existingHandler );
+		mw.pageFormsInstances.update( $list );
+		const $actions = $first.children( '.pf-instance-actions' );
+		expect( $actions.children( '.pf-instance-control' ) ).toHaveLength( 4 );
+		expect( $actions.children( '.instanceAddAbove, .instanceRemove' ) ).toHaveLength( 0 );
+		expect( $actions.children( '.addAboveButton' )[ 0 ] ).toBe( $add[ 0 ] );
+		expect( $actions.children( '.removeButton' )[ 0 ] ).toBe( $remove[ 0 ] );
+		$add.trigger( 'click' );
+		expect( existingHandler ).toHaveBeenCalledTimes( 1 );
+		const $table = $first.children( '.multipleTemplateInstanceTable' );
+		expect( $table.children().toArray().map( ( child ) => child.className ) ).toEqual( [ 'instanceRearranger', 'instanceMain' ] );
+		expect( $actions[ 0 ].nextElementSibling ).toBe( $table[ 0 ] );
+		expect( $actions.find( '.addAboveButton, .removeButton' ) ).toHaveLength( 2 );
+		expect( $actions.find( 'svg' ) ).toHaveLength( 0 );
+		expect( $add.text() ).toBe( '+' );
+		expect( $remove.text() ).toBe( '\u00d7' );
+		expect( $add.attr( 'aria-label' ) ).toBe( 'pf_formedit_addanotherabove' );
+		expect( $remove.attr( 'aria-label' ) ).toBe( 'pf_formedit_remove' );
+		expect( $actions.find( '.pf-instance-up' ).prop( 'hidden' ) ).toBe( true );
+		expect( $actions.find( '.pf-instance-up' ).attr( 'aria-label' ) ).toBe( 'pf-instance-up' );
+		expect( $actions.find( '.pf-instance-up' ).text() ).toBe( '\u2191' );
+		expect( $actions.find( '.pf-instance-down' ).text() ).toBe( '\u2193' );
+		expect( $actions.find( '.pf-instance-down' ).attr( 'aria-label' ) ).toBe( 'pf-instance-down' );
+		const $second = block( 'Second', 2 ).appendTo( $list );
+		mw.pageFormsInstances.update( $list );
+		expect( $actions.find( '.pf-instance-down' ).prop( 'hidden' ) ).toBe( false );
+		expect( $actions.find( '.pf-instance-up' ).prop( 'disabled' ) ).toBe( true );
+		expect( $second.find( '.pf-instance-down' ).prop( 'disabled' ) ).toBe( true );
+		expect( $first.find( '.pf-instance-actions' ) ).toHaveLength( 1 );
+		expect( $actions.children( '.pf-instance-control' ) ).toHaveLength( 4 );
+		expect( $actions.find( 'svg' ) ).toHaveLength( 0 );
+		expect( $add.text() ).toBe( '+' );
+		expect( $remove.text() ).toBe( '\u00d7' );
+		expect( $actions.find( '.pf-instance-up' ).text() ).toBe( '\u2191' );
+		expect( $actions.find( '.pf-instance-down' ).text() ).toBe( '\u2193' );
+	} );
+
+	test( 'grouping outer actions never moves controls from a nested starter', () => {
+		const $list = list();
+		const $outer = block( 'Outer', 1 ).appendTo( $list );
+		const $starter = $( '<div class="multipleTemplateWrapper"><div class="multipleTemplateList">' +
+			'<div class="multipleTemplateStarter"><div class="multipleTemplateInstanceTable">' +
+			'<div class="instanceAddAbove"><a class="addAboveButton"></a></div><div class="instanceRemove"><a class="removeButton"></a></div>' +
+			'</div></div></div></div>' ).appendTo( $outer.find( '.instanceMain' ) );
+		mw.pageFormsInstances.update( $list );
+		expect( $starter.find( '.removeButton, .addAboveButton' ) ).toHaveLength( 2 );
+		expect( $outer.children( '.pf-instance-actions' ).find( '.removeButton' ) ).toHaveLength( 1 );
+		expect( $starter.find( '.pf-instance-actions' ) ).toHaveLength( 0 );
+	} );
+
 	test( 'read-only blocks do not acquire new editing controls', () => {
 		const $item = block( 'Read only' ).appendTo( list() );
 		$item.find( '.removeButton' ).remove();
 		mw.pageFormsInstances.update( context.$form );
 		expect( $item.find( '.pf-instance-actions' ) ).toHaveLength( 0 );
+	} );
+
+	test( 'collapsing a parent does not overwrite the nested instance layout', () => {
+		const $outerList = list().addClass( 'minimizeAll' );
+		const $outer = block( 'Outer', 1 ).appendTo( $outerList );
+		const $innerList = $( '<div class="multipleTemplateWrapper"><div class="multipleTemplateList"></div></div>' )
+			.appendTo( $outer.find( '.instanceMain' ) ).find( '.multipleTemplateList' );
+		const $inner = block( 'Inner', 2 ).appendTo( $innerList );
+		mw.pageFormsInstances.update( $outerList );
+		$outerList.possiblyMinimizeAllOpenInstances();
+		expect( $outer.children( '.multipleTemplateInstanceTable' ).children( '.fieldValuesDisplay' ) ).toHaveLength( 1 );
+		expect( $inner.hasClass( 'minimized' ) ).toBe( false );
+		expect( $inner.children( '.multipleTemplateInstanceTable' ).children( '.instanceMain' ).hasClass( 'pf-hidden' ) ).toBe( false );
+		expect( $inner.find( '.fieldValuesDisplay' ) ).toHaveLength( 0 );
 	} );
 
 	test( 'collapsed summaries render user text literally', () => {

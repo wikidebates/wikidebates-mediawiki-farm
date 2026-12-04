@@ -20,30 +20,72 @@
 			const $items = listItems( $list );
 			$items.each( function ( index ) {
 				const $instance = $( this );
-				// The server omits editing controls for read-only/disabled forms.
-				if ( !$instance.find( '.removeButton' ).filter( function () {
-					return $( this ).closest( '.multipleTemplateInstance' )[ 0 ] === $instance[ 0 ];
-				} ).length || $instance.closest( '.multipleTemplateStarter' ).length ) {
+				// A toolbar is a sibling of the field grid, never a grid item.
+				// Do not change any field, drag handle, or nested starter.
+				if ( $instance.closest( '.multipleTemplateStarter' ).length ) {
+					return;
+				}
+				const $table = $instance.children( '.multipleTemplateInstanceTable' );
+				let $actions = $instance.children( '.pf-instance-actions' );
+				const $controls = $table.add( $actions );
+				// Legacy wrappers position add/remove independently. Keep the existing
+				// anchors and handlers, but put all four controls on the same level.
+				const $remove = $controls.children( 'a.removeButton' )
+					.add( $table.children( '.instanceRemove' ).children( 'a.removeButton' ) );
+				if ( !$remove.length ) {
 					return;
 				}
 				$instance.attr( 'data-instance-order', index );
-				$instance.find( 'a.removeButton, a.addAboveButton' ).attr( { role: 'button', tabindex: '0' } )
-					.off( 'keydown.pfInstanceKeyboard' ).on( 'keydown.pfInstanceKeyboard', function ( event ) {
-						if ( event.key === 'Enter' || event.key === ' ' ) { event.preventDefault(); $( this ).trigger( 'click' ); }
-					} );
-				let $actions = $instance.children( '.pf-instance-actions' );
+				const $add = $controls.children( 'a.addAboveButton' )
+					.add( $table.children( '.instanceAddAbove' ).children( 'a.addAboveButton' ) );
+				$add.add( $remove ).each( function () {
+					const $button = $( this );
+					const removing = $button.hasClass( 'removeButton' );
+					const label = mw.msg( removing ? 'pf_formedit_remove' : 'pf_formedit_addanotherabove' );
+					// Text glyphs are intrinsically small even if styles are missing.
+					// Never insert an SVG with an unconstrained intrinsic viewport.
+					const glyph = removing ? '\u00d7' : '+';
+					if ( $button.text() !== glyph || $button.children().length ) {
+						$button.text( glyph );
+					}
+					$button.addClass( 'pf-instance-control' )
+						.attr( { role: 'button', tabindex: '0', title: label, 'aria-label': label } )
+						.off( 'keydown.pfInstanceKeyboard' ).on( 'keydown.pfInstanceKeyboard', function ( event ) {
+							if ( event.key === 'Enter' || event.key === ' ' ) {
+								event.preventDefault();
+								$( this ).trigger( 'click' );
+							}
+						} );
+				} );
 				if ( !$actions.length ) {
-					$actions = $( '<span>' ).addClass( 'pf-instance-actions' ).prependTo( $instance );
-					[ [ -1, 'pf-instance-up' ], [ 1, 'pf-instance-down' ] ].forEach( ( action ) => {
-						$( '<button>' ).attr( 'type', 'button' ).addClass( action[ 1 ] )
-							.text( mw.msg( action[ 1 ] ) ).appendTo( $actions ).on( 'click', ( event ) => {
+					$actions = $( '<div>' ).addClass( 'pf-instance-actions' ).insertBefore( $table );
+					$instance.addClass( 'pf-instance-has-actions' );
+					// All four actions use text glyphs, independent of SVG sizing or loading.
+					[ [ -1, 'pf-instance-up', '\u2191' ], [ 1, 'pf-instance-down', '\u2193' ] ].forEach( ( action ) => {
+						const label = mw.msg( action[ 1 ] );
+						$( '<button>' ).attr( { type: 'button', title: label, 'aria-label': label } )
+							.addClass( 'pf-instance-control ' + action[ 1 ] ).text( action[ 2 ] ).appendTo( $actions ).on( 'click', ( event ) => {
 								event.stopPropagation();
 								instances.move( $instance, action[ 0 ] );
+								// Keep keyboard navigation on the moved block, even at a boundary.
+								const $buttons = $actions.find( 'button:not(:disabled)' );
+								if ( event.currentTarget.disabled ) {
+									( $buttons.length ? $buttons.first() : $remove ).trigger( 'focus' );
+								} else {
+									$( event.currentTarget ).trigger( 'focus' );
+								}
 							} );
 					} );
+					const $legacyWrappers = $add.add( $remove ).parent()
+						.filter( '.instanceAddAbove, .instanceRemove' );
+					$actions.append( $add, $remove );
+					$legacyWrappers.filter( function () {
+						return !$( this ).children().length;
+					} ).remove();
 				}
 				$actions.find( '.pf-instance-up' ).prop( 'disabled', index === 0 );
 				$actions.find( '.pf-instance-down' ).prop( 'disabled', index === $items.length - 1 );
+				$actions.find( '.pf-instance-up, .pf-instance-down' ).prop( 'hidden', $items.length < 2 );
 			} );
 		} );
 	};
@@ -75,8 +117,12 @@
 		const $form = $instance.closest( 'form' );
 		const $list = $instance.parent();
 		const id = ++sequence;
-		const $notice = $( '<div>' ).addClass( 'pf-instance-undo' ).attr( 'role', 'status' )
-			.text( mw.msg( 'pf-instance-removed' ) ).insertBefore( $instance );
+		const $notice = $( '<div>' ).addClass( 'pf-instance-undo' ).insertBefore( $instance );
+		const $status = $( '<span>' ).addClass( 'pf-instance-undo-message' )
+			.attr( 'role', 'status' ).appendTo( $notice );
+		$status.text( mw.msg( 'pf-instance-removed' ) );
+		// Keep the interactive control outside the live status region.
+		$notice.append( document.createTextNode( ' ' ) );
 		$instance.find( 'select' ).each( function () {
 			if ( $( this ).data( 'select2' ) ) {
 				$( this ).select2( 'close' );
@@ -86,7 +132,8 @@
 		mw.pageFormsDependencies.cancel( $instance );
 		$instance.addClass( 'pf-removed-instance' ).detach();
 		removed.set( id, { $instance, $notice, $form } );
-		const $undo = $( '<button>' ).attr( 'type', 'button' ).text( mw.msg( 'pf-instance-undo' ) ).appendTo( $notice );
+		const $undo = $( '<button>' ).attr( 'type', 'button' )
+			.addClass( 'pf-instance-undo-action' ).text( mw.msg( 'pf-instance-undo' ) ).appendTo( $notice );
 		$undo.on( 'click', () => {
 			const maximum = Number( $list.attr( 'maximumInstances' ) );
 			if ( maximum && listItems( $list ).length >= maximum ) {
@@ -101,7 +148,9 @@
 				$( this ).setAutocompleteForDependentField( $( this ).attr( 'origname' ) !== undefined );
 			} );
 			instances.update( $list );
-			$instance.children( '.pf-instance-actions' ).find( 'button:not(:disabled)' ).first().trigger( 'focus' );
+			const $actions = $instance.children( '.pf-instance-actions' );
+			const $focus = $actions.find( 'button:not(:disabled):not([hidden])' ).first();
+			( $focus.length ? $focus : $actions.find( '.removeButton' ) ).trigger( 'focus' );
 			changed( $form );
 		} );
 		instances.update( $list );

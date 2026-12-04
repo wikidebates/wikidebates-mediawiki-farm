@@ -1,5 +1,52 @@
 # Regression checks
 
+## Required visual verification of multiple-instance forms
+
+The `rendered_form` CI jobs install a disposable MediaWiki 1.43 / PHP 8.4 wiki,
+check out the **pinned public Vector, VisualEditor and VEForAll forks**, create
+an actual template, form and target page, and load Special:FormEdit over HTTP.
+They verify the ResourceLoader-compiled CSS and browser geometry (not a
+hand-translated approximation of LESS), icon painting, right alignment,
+field width and add/move/remove/undo in Chromium and Firefox, both at desktop
+and narrow touch viewports. Screenshots, measured geometry and served CSS are
+saved as CI artifacts. The older synthetic smoke test remains complementary.
+
+The toolbar CSS lives in `ext.pageforms.main` alongside the JS which creates
+it. All four icons are text glyphs, not inline SVG. A real browser regression
+removes the toolbar rules after initialization and checks that even the unstyled
+actions cannot expand to two full-width SVG viewports. It also checks dark mode.
+The static stylesheet retains only a bounded SVG rule for old cached JS.
+
+The compact action group straddles the instance's top border with an in-flow
+negative margin, not absolute positioning. It reserves enough inter-instance
+space, retains 44px touch targets, uses 28px desktop targets, and can wrap
+without hiding fields. Browser assertions measure the protrusion, the first
+field's offset, separation between adjacent instances, and actual hit testing.
+The first field row starts 8px below the instance border on desktop and 12px
+on mobile, including the toolbar. This is measured against the previous
+20px/28px inset on the same PHP-generated form. The toolbar sits higher in
+the inter-instance gap rather than hiding or narrowing fields. This is a
+visual inset improvement, not a 12px/16px reduction in total list height.
+The bottom inset matches the top; expanded converted layouts ending in a textarea
+or checkbox group receive a 0.375rem compensation for the controls' internal
+whitespace. The drag handle remains symmetric and the checkbox hit areas stay
+unchanged. The rendered fixture includes a real last-row checkbox group.
+Screenshots cover the list and whole form so the floating row is not cropped.
+
+The same test accepts `PF_TEST_SKIN=minerva` inside the private MinervaNeue
+repository's isolated runner, with the exact gitlink mounted locally. The
+private source must never be copied into public CI artifacts or this repository.
+
+A passing Vector run does not certify the private MinervaNeue fork, real wiki
+CSS (MediaWiki:Common.css, skin CSS, user CSS), actual VisualEditor conversion,
+or the production reverse proxy. Do not describe the narrow Vector viewport
+as a Minerva test. Before recommending a deployment of a visual change, review
+the screenshots and verify the actual wiki/skin cascade on a staging form; if
+that is inaccessible, explicitly report the missing verification rather than
+claim production readiness. No disposable-wiki script should run in a
+production checkout.
+
+
 ## MediaWiki 1.43 ResourceLoader edit-state dependency
 
 The form bootstrapping code (`PageForms.js`) and unsaved-changes warning
@@ -254,3 +301,24 @@ devices, or integrations with an active Semantic MediaWiki/Cargo installation.
 The synchronous uniqueness requests were not changed by that earlier maintenance
 pass; they are replaced in the November 2026 changes documented above. Bundled
 third-party library versions remain unchanged.
+
+## Local draft recovery
+
+Ordinary edit tracking no longer creates a footer message. Recovery styles
+travel with the main JavaScript module. The compact banner exposes two
+ordinary actions, and only shows the JSON download on failed restoration.
+An offered recovery record does not freeze writes to this tab's separate
+local copy. Divergent copies and pre-restore unsaved entries are retained.
+Exact matches with the displayed fields are silent; only confirmed ordinary
+published-page baselines can retire byte-equivalent records automatically.
+The receipt of a successful native publication remains authoritative.
+
+The authenticated disposable HTTP browser test also checks the recovery banner
+in light and dark skins, its mobile targets, separate new edits during a
+recovery offer, and the actual native form POST and publication receipt.
+
+The reversible removal placeholder is styled in the instance script's module.
+It stays at the removed block's location until undone or acknowledged by a
+save. The live status is separate from the undo button. Real rendered browser
+tests cover light/dark contrast, compact height, touch targets, separation
+from neighboring floating toolbars, focus, and restoration of field values.

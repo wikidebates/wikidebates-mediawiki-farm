@@ -1308,7 +1308,7 @@ $.fn.possiblyMinimizeAllOpenInstances = function() {
 		allDisplayedFields = displayedFieldsWhenMinimized.split(',').map((item) => item.trim().toLowerCase());
 	}
 
-	this.find('.multipleTemplateInstance').not('.minimized').each( function() {
+	this.children( '.multipleTemplateInstance' ).not( '.minimized' ).each( function() {
 		const $instance = $(this);
 		$instance.addClass('minimized');
 		let valuesStr = '';
@@ -1355,9 +1355,10 @@ $.fn.possiblyMinimizeAllOpenInstances = function() {
 		} else {
 			$display.text( valuesStr );
 		}
-		$instance.find( '.instanceMain' ).addClass( 'pf-hidden' );
-		$instance.find( '.fieldValuesDisplay' ).remove();
-		$instance.find( '.instanceRearranger' ).after( $display );
+		const $table = $instance.children( '.multipleTemplateInstanceTable' );
+		$table.children( '.instanceMain' ).addClass( 'pf-hidden' );
+		$table.children( '.fieldValuesDisplay' ).remove();
+		$table.children( '.instanceRearranger' ).after( $display );
 	});
 };
 
@@ -2010,9 +2011,8 @@ $( () => {
 // the current open instance.
 $('form#pfForm').click( (e) => {
 	const $target = $(e.target);
-	// Ignore the "add instance" buttons - those get handling of their own.
-	const clickedOnAddAnother = $target.parents('.multipleTemplateAdder').length > 0;
-	if ( clickedOnAddAnother || $target.hasClass('addAboveButton') ) {
+	// Action controls (including their SVG children) manage their own clicks.
+	if ( $target.closest( '.multipleTemplateAdder, .addAboveButton, .pf-instance-actions' ).length ) {
 		return;
 	}
 
@@ -2037,8 +2037,9 @@ $('form#pfForm').click( (e) => {
 	if ( $instance.hasClass('minimized') ) {
 		$instancesList.possiblyMinimizeAllOpenInstances();
 		$instance.removeClass( 'minimized' );
-		$instance.find( '.fieldValuesDisplay' ).remove();
-		$instance.find( '.instanceMain' ).removeClass( 'pf-hidden' );
+		const $table = $instance.children( '.multipleTemplateInstanceTable' );
+		$table.children( '.fieldValuesDisplay' ).remove();
+		$table.children( '.instanceMain' ).removeClass( 'pf-hidden' );
 		// Remove unhelpful styling added by VisualEditor.
 		$instance.find('div.oo-ui-toolbar-bar').css('left', null);
 		$instance.find('div.oo-ui-toolbar-bar').css('right', null);
@@ -2051,8 +2052,9 @@ $('#pf-expand-all a').click(( event ) => {
 	// Page Forms minimized template instances.
 	$('.minimized').each( function() {
 		$( this ).removeClass( 'minimized' );
-		$( this ).find( '.fieldValuesDisplay' ).remove();
-		$( this ).find( '.instanceMain' ).removeClass( 'pf-hidden' );
+		const $table = $( this ).children( '.multipleTemplateInstanceTable' );
+		$table.children( '.fieldValuesDisplay' ).remove();
+		$table.children( '.instanceMain' ).removeClass( 'pf-hidden' );
 		// Remove unhelpful styling added by VisualEditor.
 		$(this).find('div.oo-ui-toolbar-bar').css('left', null);
 		$(this).find('div.oo-ui-toolbar-bar').css('right', null);

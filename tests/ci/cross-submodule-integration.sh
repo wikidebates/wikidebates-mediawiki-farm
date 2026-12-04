@@ -47,7 +47,23 @@ node --check extensions/Wikidebates/modules/common/parse.js
 config=$(mktemp -d)
 trap 'rm -rf "$config"' EXIT
 mkdir -p "$config/cache"
+# Refuse a stale Composer lock or an accidentally retained execution dependency.
+composer validate --no-check-all --no-check-publish
 composer install --no-interaction --prefer-dist --no-progress
+for path in extensions/Scribunto extensions/VariablesLua; do
+	test -z "$(git ls-files --stage -- "$path")"
+	test ! -e "$path/extension.json"
+done
+php -r 'require "vendor/autoload.php"; if (\Composer\InstalledVersions::isInstalled("mediawiki/semantic-scribunto") || is_file("extensions/SemanticScribunto/extension.json")) { fwrite(STDERR, "Unexpected Lua execution dependency\n"); exit(1); }'
+# Verify the isolated frozen native rendering contract before real SMW integration.
+python3 extensions/Wikidebates/debatephp/tests/checkNativeCorpus.py
+# Exercise the three native hover modes against the exact Composer lock, without Lua.
+php tests/ci/nativeArgumentMap.php
+php tests/ci/nativeArgumentMap.php --archive
+# Verify registry defaults without historical ArgumentMap settings on all six sites.
+for lang in fr en de es it pt; do
+	MW_INSTALL_PATH="$PWD" php extensions/Wikidebates/tests/mediawikiRegistrationDefaults.php "$lang"
+done
 php maintenance/run.php install \
     --confpath "$config" \
     --dbtype sqlite \
@@ -83,7 +99,7 @@ test -s extensions/Flow/sql/sqlite/tables-generated.sql
 php maintenance/run.php update --quick
 vendor/bin/phpunit tests/phpunit/integration/WikidebatesFarmCombinedExtensionTest.php
 vendor/bin/phpunit \
-    --filter 'PF(FluidEditing|ValuesUtilsRegression|MappingUtilsRegression|AutoeditAPICompatibility|ResourceLoaderDependency)Test' \
+    --filter 'PF(FluidEditing|ValuesUtilsRegression|MappingUtilsRegression|AutoeditAPICompatibility|ResourceLoaderDependency|QueryFunction)Test' \
     extensions/PageFormsWikidebates/tests/phpunit
 
 # Run targeted upstream AbuseFilter tests against the pinned 1.43 code.

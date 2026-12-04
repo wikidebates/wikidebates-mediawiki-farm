@@ -86,10 +86,6 @@
 		}
 		clearTimeout( state.timer );
 		state.dirty = edits.isDirty( $form );
-		if ( !state.phase ) {
-			const key = state.dirty ? 'pf-edit-unsaved' : ( state.savedAt ? 'pf-edit-saved-at' : 'pf-edit-unchanged' );
-			state.$status.text( mw.msg( key, state.savedAt ? state.savedAt.toLocaleTimeString() : undefined ) );
-		}
 		$form.triggerHandler( 'pfEditStateChange', [ state.dirty ] );
 	};
 
@@ -99,9 +95,6 @@
 			return;
 		}
 		state.version++;
-		if ( !state.phase ) {
-			state.$status.text( mw.msg( 'pf-edit-unsaved' ) );
-		}
 		clearTimeout( state.timer );
 		// Large VE documents are serialized after a short pause, not per key.
 		state.timer = setTimeout( () => edits.refresh( $form ), 150 );
@@ -114,9 +107,9 @@
 			return;
 		}
 		state.phase = phase;
-		if ( phase ) {
-			state.$status.text( mw.msg( phase === 'saving' ? 'pf-form-saving' : 'pf-form-validating' ) );
-		} else {
+		// The submission controller already announces validation and saving.
+		// Ordinary edit tracking is entirely non-visual.
+		if ( !phase ) {
 			edits.refresh( $form );
 		}
 	};
@@ -143,14 +136,7 @@
 		if ( !$form.length || $form.data( 'pfEditState' ) ) {
 			return;
 		}
-		const $status = $( '<p>' ).addClass( 'pf-edit-state' ).attr( { role: 'status', 'aria-live': 'polite' } );
-		const $buttons = $form.find( '.editButtons' ).first();
-		if ( $buttons.length ) {
-			$status.insertBefore( $buttons );
-		} else {
-			$status.appendTo( $form );
-		}
-		$form.data( 'pfEditState', { baseline: edits.capture( $form ), $status, version: 0 } );
+		$form.data( 'pfEditState', { baseline: edits.capture( $form ), version: 0 } );
 		$form.on( 'input.pfEditState change.pfEditState', 'input, select, textarea', function () {
 			if ( edits.isField( this ) ) {
 				edits.touch( $form );

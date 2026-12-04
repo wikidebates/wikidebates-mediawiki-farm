@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import auditUpstreamChanges as audit
+from auditPinnedDependencies import equivalent_core_pin
 
 from auditUpstreamChanges import classify, fingerprint, module_rows, unseen_candidates, version, release_candidates, major_rows, security_patch
 
@@ -49,6 +50,27 @@ class TriageTest(unittest.TestCase):
 			**classify(comparison(["a.php"], ["Fix"]))}
 		b = {**a, "head": "c", "ahead": 2}
 		self.assertEqual(fingerprint(a), fingerprint(b))
+
+	def test_equivalent_core_pin_requires_ancestry_and_equal_tree(self):
+		item = {"path": "extensions/Wikidebates", "repo": "wikidebates/wikidebates-core", "pinned": "a",
+			"status": "equivalent", "tracked_head": "b", "branch": "main"}
+		data = {"status": "ahead", "behind_by": 0, "merge_base_commit": {"sha": "a"},
+			"base_commit": {"commit": {"tree": {"sha": "tree"}}}}
+		self.assertTrue(equivalent_core_pin(item, "tree", data))
+		self.assertFalse(equivalent_core_pin(item, "other", data))
+		self.assertFalse(equivalent_core_pin(item, "tree", {**data, "behind_by": 1}))
+		self.assertFalse(equivalent_core_pin(item, "tree", {**data, "merge_base_commit": {"sha": "b"}}))
+		self.assertEqual(module_rows({"submodules": [item]}, {})[0]["category"], "current")
+
+	def test_equivalence_only_for_registered_public_main_pins(self):
+		item = {"path": "skins/Vector", "repo": "wikidebates/wikidebates-mediawiki-vector", "pinned": "a",
+			"status": "equivalent", "tracked_head": "b", "branch": "main"}
+		data = {"status": "ahead", "behind_by": 0, "merge_base_commit": {"sha": "a"},
+			"base_commit": {"commit": {"tree": {"sha": "tree"}}}}
+		self.assertTrue(equivalent_core_pin(item, "tree", data))
+		self.assertFalse(equivalent_core_pin({**item, "repo": "unrelated/Vector"}, "tree", data))
+		self.assertFalse(equivalent_core_pin({**item, "branch": "other"}, "tree", data))
+		self.assertEqual(module_rows({"submodules": [item]}, {})[0]["category"], "current")
 
 	def test_stale_fork_anchor(self):
 		m = {"path": "x", "repo": "owner/fork", "branch": "main", "pinned": "new", "status": "match"}

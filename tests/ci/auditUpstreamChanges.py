@@ -25,7 +25,6 @@ PACKAGES = {
 	"mediawiki/semantic-media-wiki",
 	"mediawiki/semantic-result-formats",
 	"mediawiki/semantic-extra-special-properties",
-	"mediawiki/semantic-scribunto",
 }
 
 
@@ -132,6 +131,8 @@ def module_rows(inventory, forks):
 			"branch": m["branch"], "base": m["pinned"], "head": m.get("tracked_head")}
 		if m["status"] == "unavailable":
 			rows.append({**row, "category": "unavailable", "reason": m.get("reason", "unavailable")})
+		elif m["status"] == "equivalent":
+			rows.append({**row, "category": "current", "reason": "exact tree of tested coordinated ancestor equals main"})
 		else:
 			rows.append(row)
 		if m["path"] in forks:

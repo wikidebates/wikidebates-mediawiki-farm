@@ -2036,7 +2036,7 @@ END;
 		// The page text needs to be created whether or not the form
 		// was submitted, in case this is called from #formredlink.
 		$wiki_page->setFreeText( $free_text );
-		$page_text = $wiki_page->createPageText();
+		$page_text = $wiki_page->createPageText( $is_query );
 
 		// Also substitute the free text into the form.
 		$escaped_free_text = Sanitizer::safeEncodeAttribute( $free_text );

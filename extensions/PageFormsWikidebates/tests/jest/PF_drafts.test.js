@@ -3,12 +3,13 @@
 const { $, setup, settle } = require( './helpers/form' );
 let context;
 let controller;
-const base = { enabled: true, wiki: 'frwikidebates', user: 42, form: 'Form:Argument', formRevision: 5, target: 'Argument', targetRevision: 10 };
+const base = { enabled: true, wiki: 'frwikidebates', user: 42, form: 'Form:Argument', formRevision: 5, target: 'Argument', targetRevision: 10, publishedBaseline: true };
 const identity = JSON.stringify( [ base.wiki, base.user ] );
 const prefix = 'pageforms-draft-v1:' + encodeURIComponent( identity ) + ':';
 
 beforeEach( async () => {
 	localStorage.clear();
+	document.cookie = 'pfDraftSaved=; Path=/; Max-Age=0';
 	context = await setup( { wgPageFormsDraftContext: Object.assign( {}, base ) } );
 	mw.Api = jest.fn( () => ( { get: jest.fn().mockResolvedValue( { query: { pages: [
 		{ title: base.form, lastrevid: 5 }, { title: base.target, lastrevid: 10 }
@@ -44,12 +45,147 @@ function multiple() {
 		'<button type="button" class="multipleTemplateAdder">Add</button></div>' ).appendTo( context.$form );
 }
 
-test( 'is opt-in and never writes form data before enabling', async () => {
+test( 'registered users get silent drafts by default', async () => {
 	bind();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
 	$( '#body' ).val( 'Unsaved text' );
+	await controller.save();
+	expect( draftRecords() ).toHaveLength( 1 );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+	expect( $( '.pf-drafts input' ).prop( 'checked' ) ).toBe( true );
+} );
+
+test( 'an account opt-out cannot be overridden by a browser opt-in', async () => {
+	context.values.wgPageFormsDraftContext.accountEnabled = false;
+	bind( true );
+	$( '#body' ).val( 'Private' );
+	await controller.save();
+	expect( draftRecords() ).toHaveLength( 0 );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+} );
+
+test( 'honors an existing browser opt-out and allows re-enabling', async () => {
+	localStorage.setItem( prefix + 'enabled', 'false' );
+	bind();
+	$( '#body' ).val( 'Private' );
 	await controller.save();
 	expect( draftRecords() ).toHaveLength( 0 );
 	expect( $( '.pf-drafts input' ).prop( 'checked' ) ).toBe( false );
+	$( '.pf-drafts input' ).prop( 'checked', true ).trigger( 'change' );
+	await controller.save();
+	expect( draftRecords() ).toHaveLength( 1 );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+} );
+
+test( 'ordinary edit tracking never inserts a footer message', async () => {
+	bind();
+	expect( $( '.pf-edit-state' ) ).toHaveLength( 0 );
+	$( '#body' ).val( 'Changed' ).trigger( 'input' );
+	await controller.save();
+	mw.pageFormsEditState.saved( context.$form, mw.pageFormsEditState.ticket( context.$form ) );
+	expect( $( '.pf-edit-state' ) ).toHaveLength( 0 );
+	expect( context.$form.text() ).not.toContain( 'pf-edit-unchanged' );
+} );
+
+test( 'identical published contents are silent and distinct records remain recoverable', () => {
+	const identical = record();
+	const different = record();
+	different.data.fields.find( ( field ) => field.name === 'Item[Body]' ).value = 'Real unsaved edit';
+	localStorage.setItem( prefix + 'identical', JSON.stringify( identical ) );
+	localStorage.setItem( prefix + 'different', JSON.stringify( different ) );
+	bind();
+	expect( localStorage.getItem( prefix + 'identical' ) ).toBeNull();
+	expect( localStorage.getItem( prefix + 'different' ) ).not.toBeNull();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
+	expect( $( '.pf-draft-recovery button:not([hidden])' ) ).toHaveLength( 2 );
+	expect( $( '.pf-draft-export' ).prop( 'hidden' ) ).toBe( true );
+} );
+
+test( 'a matching prefilled form suppresses the prompt but cannot delete the saved record', () => {
+	context.values.wgPageFormsDraftContext.publishedBaseline = false;
+	const saved = record();
+	localStorage.setItem( prefix + 'prefill', JSON.stringify( saved ) );
+	bind();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+	expect( localStorage.getItem( prefix + 'prefill' ) ).toBe( JSON.stringify( saved ) );
+} );
+
+test( 'a changed publication revision and identical content ignore only publication metadata', () => {
+	const saved = record( { baseRevision: 9 } );
+	saved.data.fields.find( ( field ) => field.name === 'wpSummary' ).value = 'Previous edit summary';
+	localStorage.setItem( prefix + 'oldSummary', JSON.stringify( saved ) );
+	bind();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+	expect( localStorage.getItem( prefix + 'oldSummary' ) ).not.toBeNull();
+} );
+
+test( 'an unsaved summary in the same revision is still recoverable', () => {
+	const saved = record();
+	saved.data.fields.find( ( field ) => field.name === 'wpSummary' ).value = 'New summary';
+	localStorage.setItem( prefix + 'summary', JSON.stringify( saved ) );
+	bind();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
+} );
+
+test( 'discard does not remove a record changed by another tab since the offer', () => {
+	const saved = record();
+	const field = saved.data.fields.find( ( item ) => item.name === 'Item[Body]' );
+	field.value = 'Older edit';
+	localStorage.setItem( prefix + 'other', JSON.stringify( saved ) );
+	bind();
+	field.value = 'Newer edit in other tab';
+	localStorage.setItem( prefix + 'other', JSON.stringify( saved ) );
+	$( '.pf-draft-discard' ).trigger( 'click' );
+	expect( localStorage.getItem( prefix + 'other' ) ).toBe( JSON.stringify( saved ) );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+} );
+
+test( 'export is available after incompatible recovery and the data is retained', async () => {
+	const saved = record();
+	saved.data.fields[ 0 ].name = 'Changed schema';
+	localStorage.setItem( prefix + 'incompatible', JSON.stringify( saved ) );
+	bind();
+	expect( $( '.pf-draft-export' ).prop( 'hidden' ) ).toBe( true );
+	await controller.recover( saved );
+	expect( $( '.pf-draft-export' ).prop( 'hidden' ) ).toBe( false );
+	expect( localStorage.getItem( prefix + 'incompatible' ) ).toBe( JSON.stringify( saved ) );
+} );
+
+test( 'publication while an older draft is offered still creates a receipt for this tab', () => {
+	const saved = record();
+	saved.data.fields.find( ( field ) => field.name === 'Item[Body]' ).value = 'Earlier recovery';
+	localStorage.setItem( prefix + 'other', JSON.stringify( saved ) );
+	bind();
+	$( '#body' ).val( 'New publication' );
+	const receipt = mw.pageFormsDrafts.prepareNavigation( context.$form, { name: 'wpSave' } );
+	expect( receipt.val() ).toMatch( /^[0-9a-f]{32}$/ );
+	expect( localStorage.getItem( prefix + 'other' ) ).toBe( JSON.stringify( saved ) );
+	expect( JSON.parse( localStorage.getItem( controller.key ) ).receipt ).toBe( receipt.val() );
+} );
+
+test( 'recovering a prior draft keeps the current unsaved entries in a separate backup', async () => {
+	const saved = record();
+	saved.data.fields.find( ( field ) => field.name === 'Item[Body]' ).value = 'Prior recovery';
+	localStorage.setItem( prefix + 'old', JSON.stringify( saved ) );
+	bind();
+	$( '#body' ).val( 'New unsaved entries' );
+	await controller.recover( saved );
+	expect( $( '#body' ).val() ).toBe( 'Prior recovery' );
+	await controller.save();
+	const backups = draftRecords().filter( key => key.includes( '-before-restore-' ) );
+	expect( backups ).toHaveLength( 1 );
+	expect( localStorage.getItem( backups[ 0 ] ) ).toContain( 'New unsaved entries' );
+	expect( localStorage.getItem( prefix + 'old' ) ).toBeNull();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+} );
+
+test( 'anonymous users are not opted in by default', async () => {
+	context.values.wgPageFormsDraftContext.user = 0;
+	bind();
+	$( '#body' ).val( 'Anonymous text' );
+	await controller.save();
+	expect( Object.keys( localStorage ) ).toHaveLength( 0 );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
 } );
 
 test( 'stores structured text but excludes hidden fields, secrets, files and starter values', async () => {
@@ -86,7 +222,7 @@ test( 'retains the previous complete draft on a storage quota exception', async 
 test( 'unavailable browser storage does not break form editing', () => {
 	jest.spyOn( Storage.prototype, 'getItem' ).mockImplementation( () => { throw new Error( 'Denied' ); } );
 	expect( () => bind() ).not.toThrow();
-	expect( $( '.pf-drafts' ).prop( 'open' ) ).toBe( true );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
 	$( '#body' ).val( 'Still editable' );
 	expect( mw.pageFormsEditState.isDirty( context.$form ) ).toBe( true );
 } );
@@ -108,15 +244,20 @@ test( 'expires old drafts and safely ignores malformed records', () => {
 	expect( $( '.pf-draft-recovery button' ) ).toHaveLength( 0 );
 } );
 
-test( 'finding a recovery copy never automatically overwrites current values or the saved copy', async () => {
+test( 'finding a recovery copy preserves it while autosaving current entries separately', async () => {
 	const saved = record();
 	saved.data.fields.find( ( field ) => field.name === 'Item[Body]' ).value = 'Recovered';
 	localStorage.setItem( prefix + 'olderTab', JSON.stringify( saved ) );
 	bind( true );
+	expect( context.$form.children().first().hasClass( 'pf-drafts' ) ).toBe( true );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
 	$( '#body' ).val( 'Current unsaved' );
 	await controller.save();
 	expect( $( '#body' ).val() ).toBe( 'Current unsaved' );
-	expect( draftRecords() ).toEqual( [ prefix + 'olderTab' ] );
+	expect( draftRecords().sort() ).toEqual( [ prefix + 'olderTab', controller.key ].sort() );
+	expect( JSON.parse( localStorage.getItem( controller.key ) ).data.fields.find( ( field ) => field.name === 'Item[Body]' ).value ).toBe( 'Current unsaved' );
+	expect( localStorage.getItem( prefix + 'olderTab' ) ).toBe( JSON.stringify( saved ) );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
 } );
 
 test( 'restoration checks revisions, asks consent and only restores permitted values', async () => {
@@ -135,6 +276,7 @@ test( 'restoration checks revisions, asks consent and only restores permitted va
 
 test( 'cancelling restoration preserves both current entries and the recovery copy', async () => {
 	const saved = record();
+	saved.data.fields.find( ( field ) => field.name === 'Item[Body]' ).value = 'Earlier edits';
 	localStorage.setItem( prefix + 'olderTab', JSON.stringify( saved ) );
 	bind();
 	$( '#body' ).val( 'Do not replace' );
@@ -228,6 +370,95 @@ test( 'a rejected VisualEditor conversion keeps the last local copy', async () =
 	$( '#body' ).val( 'New contents' );
 	await controller.save();
 	expect( localStorage.getItem( controller.key ) ).toBe( previous );
+} );
+
+test( 'unchanged editor fields do not trigger draft conversions or duplicate writes', async () => {
+	bind();
+	const $body = $( '#body' ).addClass( 'visualeditor' );
+	const target = { $node: $body, contentRevision: 0, getSurface: () => ( { getHtml: () => '<p>Original</p>' } ), updateContent: jest.fn().mockResolvedValue() };
+	$body.data( 'veForAllTarget', target );
+	$( '#unique' ).val( 'New value' );
+	await controller.save();
+	expect( target.updateContent ).not.toHaveBeenCalled();
+	const first = localStorage.getItem( controller.key );
+	const spy = jest.spyOn( Storage.prototype, 'setItem' );
+	await controller.save();
+	expect( spy ).not.toHaveBeenCalled();
+	expect( localStorage.getItem( controller.key ) ).toBe( first );
+} );
+
+test( 'a tracked dirty editor is converted before draft capture', async () => {
+	bind();
+	const $body = $( '#body' ).addClass( 'visualeditor ve-for-all-waiting-for-update' );
+	const target = { $node: $body, contentRevision: 1, getSurface: () => ( { getHtml: () => '<p>Changed</p>' } ),
+		updateContent: jest.fn( () => { $body.val( 'Changed wiki text' ).removeClass( 've-for-all-waiting-for-update' ); return Promise.resolve(); } ) };
+	$body.data( 'veForAllTarget', target );
+	$( '#unique' ).val( 'New value' );
+	await controller.save();
+	expect( target.updateContent ).toHaveBeenCalledTimes( 1 );
+	expect( localStorage.getItem( controller.key ) ).toContain( 'Changed wiki text' );
+} );
+
+test( 'a dirty editor at pagehide never overwrites a complete local draft with stale source', async () => {
+	bind();
+	$( '#body' ).val( 'Last complete copy' );
+	await controller.save();
+	const before = localStorage.getItem( controller.key );
+	$( '#body' ).addClass( 'visualeditor ve-for-all-waiting-for-update' ).val( 'Stale source' );
+	window.dispatchEvent( new Event( 'pagehide' ) );
+	expect( localStorage.getItem( controller.key ) ).toBe( before );
+} );
+
+test( 'undoing all edits clears the tab draft silently', async () => {
+	bind();
+	const original = $( '#body' ).val();
+	$( '#body' ).val( 'Changed' );
+	await controller.save();
+	expect( localStorage.getItem( controller.key ) ).not.toBeNull();
+	$( '#body' ).val( original );
+	await controller.save();
+	expect( localStorage.getItem( controller.key ) ).toBeNull();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( true );
+} );
+
+test( 'normal save stores a receipt for the submitted snapshot and never for preview', () => {
+	bind();
+	$( '#body' ).val( 'Ready for publication' );
+	expect( mw.pageFormsDrafts.prepareNavigation( context.$form, { name: 'wpPreview' } ) ).toHaveLength( 0 );
+	const $receipt = mw.pageFormsDrafts.prepareNavigation( context.$form, { name: 'wpSave' } );
+	expect( $receipt.val() ).toMatch( /^[0-9a-f]{32}$/ );
+	const submitted = JSON.parse( localStorage.getItem( controller.key ) );
+	expect( submitted.receipt ).toBe( $receipt.val() );
+	window.dispatchEvent( new Event( 'pagehide' ) );
+	expect( JSON.parse( localStorage.getItem( controller.key ) ).receipt ).toBe( submitted.receipt );
+	$( '#body' ).val( 'New edit after submission' );
+	window.dispatchEvent( new Event( 'pagehide' ) );
+	expect( JSON.parse( localStorage.getItem( controller.key ) ).receipt ).toBeUndefined();
+	$receipt.remove();
+} );
+
+test( 'only the matching acknowledged native draft is discarded on the next form load', () => {
+	const receipt = 'a'.repeat( 32 );
+	localStorage.setItem( prefix + 'published', JSON.stringify( record( { receipt } ) ) );
+	const other = record( { receipt: 'b'.repeat( 32 ) } );
+	other.data.fields.find( ( field ) => field.name === 'Item[Body]' ).value = 'Other tab edits';
+	localStorage.setItem( prefix + 'otherTab', JSON.stringify( other ) );
+	document.cookie = 'pfDraftSaved=' + receipt + '; Path=/';
+	bind();
+	expect( localStorage.getItem( prefix + 'published' ) ).toBeNull();
+	expect( localStorage.getItem( prefix + 'otherTab' ) ).not.toBeNull();
+	expect( document.cookie ).not.toContain( receipt );
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
+} );
+
+test( 'normal submission without confirmation does not destroy the recovery copy', () => {
+	const receipt = 'c'.repeat( 32 );
+	const unsaved = record( { receipt } );
+	unsaved.data.fields.find( ( field ) => field.name === 'Item[Body]' ).value = 'Unconfirmed edit';
+	localStorage.setItem( prefix + 'unconfirmed', JSON.stringify( unsaved ) );
+	bind();
+	expect( localStorage.getItem( prefix + 'unconfirmed' ) ).not.toBeNull();
+	expect( $( '.pf-drafts' ).prop( 'hidden' ) ).toBe( false );
 } );
 
 test( 'acknowledged saves remove only this tab draft, never another tab copy', async () => {

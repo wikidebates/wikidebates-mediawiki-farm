@@ -68,6 +68,7 @@ const Sortable = require( 'ext.pageforms.sortable' );
 			const opts = this.setOptions();
 			$input = element.select2(opts);
 			inputData = $input.data("select2");
+			this.configureAutocompleteMessages( inputData );
 		} catch (e) {
 			window.console.log(e);
 		}
@@ -194,7 +195,10 @@ const Sortable = require( 'ext.pageforms.sortable' );
 		const self = this;
 		let input_id = this.id;
 		const opts = {};
-		opts.language = { errorLoading: function () { return mw.msg( 'pf-autocomplete-error' ); } };
+		opts.language = {
+			errorLoading: function () { return mw.msg( 'pf-autocomplete-error' ); },
+			noResults: function () { return mw.msg( 'pf-autocomplete-no-matches' ); }
+		};
 		input_id = "#" + input_id;
 		const input_tagname = $(input_id).prop( "tagName" );
 		const autocomplete_opts = this.getAutocompleteOpts();

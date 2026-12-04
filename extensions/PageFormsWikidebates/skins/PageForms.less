@@ -333,7 +333,8 @@ div.otherForms {
 	margin: 15px 0 15px 0;
 	border-radius: 3px;
 	position: relative;
-	transition: opacity 220ms ease, transform 220ms ease, max-height 220ms ease, margin 220ms ease, padding 220ms ease;
+	/* Never animate geometry: it changes field widths and editor positioning. */
+	transition: opacity 120ms ease, transform 120ms ease;
 	transform-origin: top center;
 }
 
@@ -397,6 +398,14 @@ a.removeButton {
 
 .instanceMain {
 	min-width: 0;
+}
+
+/* The parsed form can contain empty paragraphs around its field layout.
+ * They must not contribute paragraph margins inside an instance. Preserve
+ * non-empty paragraphs, nested editor content and intentional inner spacing. */
+#pfForm .multipleTemplateInstanceTable > .instanceMain > p:empty:first-child,
+#pfForm .multipleTemplateInstanceTable > .instanceMain > p:empty:last-child {
+	display: none;
 }
 
 .instanceAddAbove, .instanceRemove {

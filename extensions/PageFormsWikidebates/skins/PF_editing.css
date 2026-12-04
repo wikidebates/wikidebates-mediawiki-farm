@@ -1,30 +1,41 @@
 /* In-flow feedback only. No sticky/fixed action bar. */
-.pf-edit-state,
-.pf-drafts,
-.pf-dependent-status,
-.pf-instance-undo {
+.pf-dependent-status {
 	margin-block: 0.5em;
 }
 
-.pf-instance-actions {
-	display: inline-flex;
-	gap: 0.4em;
-	margin: 0.35em;
+/* Status announcements remain available to assistive technology. */
+.pf-edit-state,
+.pf-instance-position {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset( 50% );
+	white-space: nowrap;
+	border: 0;
 }
 
-.pf-instance-actions button,
-.pf-instance-undo button,
+/* Bound icons from pre-upgrade cached JavaScript during a mixed-version
+ * page load. New instance controls never create inline SVG. */
+.pf-instance-actions svg.pf-instance-icon {
+	display: inline-block;
+	width: 18px;
+	height: 18px;
+	max-width: 18px;
+	max-height: 18px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 2;
+}
+
 .pf-dependent-status button,
-.pf-draft-recovery button,
 .pf-widget-retry {
 	font: inherit;
 	min-height: 2.25em;
 	margin-inline-end: 0.4em;
 	cursor: pointer;
-}
-
-.pf-instance-actions button:disabled {
-	cursor: default;
 }
 
 #pf-error-summary button {
@@ -39,13 +50,4 @@
 
 .pf-instance-error {
 	outline: 1px solid var( --border-color-error, #b32424 );
-}
-
-.pf-drafts summary {
-	cursor: pointer;
-}
-
-.pf-instance-position {
-	display: block;
-	font-size: 0.9em;
 }

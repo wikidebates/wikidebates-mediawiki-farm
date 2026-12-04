@@ -45,11 +45,7 @@
 [submodule "extensions/ReplaceText"]
 	path = extensions/ReplaceText
 	url = git@github.com:wikidebates/wikidebates-replacetext-custom.git
-	branch = integration-REL1_43-1.43.11
-[submodule "extensions/Scribunto"]
-	path = extensions/Scribunto
-	url = https://github.com/wikimedia/mediawiki-extensions-Scribunto.git
-	branch = REL1_43
+	branch = main
 [submodule "extensions/SpamBlacklist"]
 	path = extensions/SpamBlacklist
 	url = https://github.com/wikimedia/mediawiki-extensions-SpamBlacklist.git
@@ -57,7 +53,7 @@
 [submodule "extensions/Thanks"]
 	path = extensions/Thanks
 	url = git@github.com:wikidebates/wikidebates-thanks.git
-	branch = wikidebates-REL1_43
+	branch = main
 [submodule "extensions/TitleBlacklist"]
 	path = extensions/TitleBlacklist
 	url = https://github.com/wikimedia/mediawiki-extensions-TitleBlacklist.git
@@ -73,11 +69,11 @@
 [submodule "skins/MinervaNeue"]
 	path = skins/MinervaNeue
 	url = git@github.com:wikidebates/MinervaNeue.git
-	branch = integration-REL1_43-1.43.11
+	branch = main
 [submodule "skins/Vector"]
 	path = skins/Vector
 	url = https://github.com/wikidebates/wikidebates-mediawiki-vector.git
-	branch = wikidebates-REL1_43-vector-2026-07-11
+	branch = main
 [submodule "extensions/Comments"]
 	path = extensions/Comments
 	url = https://github.com/wikimedia/mediawiki-extensions-Comments.git
@@ -85,11 +81,11 @@
 [submodule "extensions/ContactPage"]
 	path = extensions/ContactPage
 	url = git@github.com:wikidebates/wikidebates-contactpage.git
-	branch = integration-REL1_43-1.43.11
+	branch = main
 [submodule "extensions/HitCounters"]
 	path = extensions/HitCounters
 	url = git@github.com:wikidebates/wikidebates-hitcounters.git
-	branch = integration-master-1.43.11
+	branch = main
 [submodule "extensions/InterwikiExtracts"]
 	path = extensions/InterwikiExtracts
 	url = https://github.com/wikimedia/mediawiki-extensions-InterwikiExtracts.git
@@ -198,10 +194,6 @@
 	path = extensions/ShortDescription
 	url = https://github.com/StarCitizenTools/mediawiki-extensions-ShortDescription.git
 	branch = main
-[submodule "extensions/VariablesLua"]
-	path = extensions/VariablesLua
-	url = https://github.com/Liquipedia/VariablesLua.git
-	branch = master
 [submodule "extensions/CrawlerBurstProtection"]
 	path = extensions/CrawlerBurstProtection
 	url = git@github.com:wikidebates/CrawlerBurstProtection.git
@@ -212,4 +204,8 @@
 [submodule "extensions/Interlanguage"]
 	path = extensions/Interlanguage
 	url = https://github.com/wikidebates/Interlanguage.git
+	branch = main
+[submodule "extensions/WikidebatesExercises"]
+	path = extensions/WikidebatesExercises
+	url = git@github.com:wikidebates/wikidebates-exercises.git
 	branch = main

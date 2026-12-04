@@ -76,6 +76,30 @@ Le depot GitHub et le serveur `dialectica` sont deux environnements distincts. U
 
 Les scripts d'inspection en lecture seule sont a privilegier avant le deploiement. Les sous-modules optionnels doivent etre distingues des dependances indispensables.
 
+### Verrou commun de deploiement sur dialectica
+
+Les deploiements de CrawlerBurstProtection prennent deja un verrou exclusif
+prive sous `/home/users/webmaster/.cache/wikidebates-deploy-staging`.
+Pour les autres operations de deploiement, sous webmaster et depuis la racine
+MediaWiki, utiliser le meme verrou autour de **toute la procedure revue** :
+
+```sh
+python3 maintenance/withFarmDeploymentLock.py -- bash /chemin/prive/procedure-revue.sh
+```
+
+Le wrapper ne choisit pas les commandes, ne fait pas de pull automatique et
+n'ecrase aucune modification locale. Il execute exactement la commande fournie,
+conserve son code de sortie et refuse la concurrence (code 75). Ne pas imbriquer
+ce wrapper autour du deploiement CrawlerBurstProtection, qui prend lui-meme
+le verrou. Ne jamais supprimer le fichier de verrou pour le debloquer.
+Les scripts de deploiement et les interventions manuelles doivent adopter ce
+wrapper pour beneficier de la coordination ; une commande Git directe reste
+hors verrou. Le controle read-only existant `maintenance/inspectFarmDeployment.sh`
+reste le controle de coherence de la ferme avant et apres l'intervention.
+Aucun changement des crons, de la configuration de production ou des autres
+mecanismes de deploiement n'est implique par l'ajout du wrapper.
+
+
 ## Limites du chantier
 
 Ne pas amalgamer la rationalisation Git avec les changements fonctionnels d'Interlanguage, du cache Vector/Minerva/Lecture, de Flow, de PageForms ou d'AutoParentLink. Conserver leurs tests et leurs mecanismes de securite. Les PR correspondantes suivent leurs propres validations.

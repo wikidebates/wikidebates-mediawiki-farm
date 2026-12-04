@@ -18,6 +18,19 @@ use MediaWiki\Title\Title;
 class PFHooks {
 
 	/**
+	 * Account-level default; drafts themselves remain in the browser.
+	 */
+	public static function onGetPreferences( $user, &$preferences ) {
+		if ( $GLOBALS['wgPageFormsEnableLocalDrafts'] ?? true ) {
+			$preferences['pf-local-drafts'] = [
+				'type' => 'toggle',
+				'label-message' => 'pf-draft-preference',
+				'section' => 'editing/advancedediting'
+			];
+		}
+	}
+
+	/**
 	 * Used for caching by addToCargoTablesLinks().
 	 */
 	private static $mMultiPageEditPage = null;
