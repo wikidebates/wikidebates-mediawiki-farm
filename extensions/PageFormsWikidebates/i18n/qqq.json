@@ -257,6 +257,7 @@
 	"pf_start_end_datetime_error": "Warning message",
 	"pf_modified_input_error": "Warning message",
 	"pf_pipe_error": "An error message — if an input contains a pipe character {{C|<nowiki>|</nowiki>}}, the pipe must be part of a link, like {{C|<nowiki>[[a|b]]</nowiki>}}, or a template transclusion like {{C|<nowiki>{{d}}</nowiki>}}, or a parser function call like {{C|<nowiki>{{#e:f}}</nowiki>}}.",
+	"pf_argument_page_title_too_long": "Validation error for a local argument relation page target whose trimmed UTF-8 value exceeds 255 bytes. The displayed title is not subject to this limit.",
 	"pf-simpleupload": "A button label\n{{Identical|Upload}}",
 	"pf_deletionlog": "{{Identical|Deletion log}}",
 	"pf-preview-header": "Header when previewing a form in Special:CreateForm",

@@ -558,6 +558,47 @@ $.fn.showIfCheckedCheckbox = function( partOfMultiple, initPage ) {
  * Validation functions
  */
 
+// Check page identity rather than the label displayed by a token widget.
+function isArgumentPageControl( control ) {
+	const match = ( control.name || '' ).match( /^([^\[\]]+)(?:\[[^\[\]]+\])?\[page\](?:\[\])?$/ );
+	if ( !match ) {
+		return false;
+	}
+	const template = match[1].replace( /_/g, ' ' ).replace( /^(?:Template|Modèle):\s*/i, '' )
+		.trim().replace( / +/g, ' ' );
+	return [ 'Argument pour', 'Argument contre', 'Pro argument', 'Con argument', 'Justification', 'Objection' ]
+		.includes( template.charAt( 0 ).toUpperCase() + template.slice( 1 ) );
+}
+
+function argumentTitleByteLength( value ) {
+	// PHP trim() and strlen() are the server contract. Iterate code points
+	// rather than UTF-16 code units, including supplementary-plane characters.
+	let bytes = 0;
+	for ( const char of value.replace( /^[ \t\r\n\v\0]+|[ \t\r\n\v\0]+$/g, '' ) ) {
+		const code = char.codePointAt( 0 );
+		bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+	}
+	return bytes;
+}
+
+$.fn.validateArgumentPageTitle = function () {
+	const wrapper = this[0];
+	const invalid = this.find( 'input[name]:not([type="hidden"]), select[name], textarea[name]' ).toArray().some( ( control ) => {
+		const $control = $( control );
+		if ( control.disabled || $control.closest( '.multipleTemplateStarter, .pf-removed-instance, .hiddenByPF' ).length ||
+			$control.closest( 'span.inputSpan, span.comboboxSpan' )[0] !== wrapper || !isArgumentPageControl( control ) ) {
+			return false;
+		}
+		const value = $control.val();
+		return ( Array.isArray( value ) ? value : [ value ] ).some( ( item ) =>
+			typeof item === 'string' && argumentTitleByteLength( item ) > 255 );
+	} );
+	if ( invalid ) {
+		this.addErrorMessage( 'pf_argument_page_title_too_long' );
+	}
+	return !invalid;
+};
+
 // Set the error message for an input.
 $.fn.setErrorMessage = function(msg, val) {
 	const container = this.find('.pfErrorMessages');
@@ -1176,6 +1217,11 @@ window.validateAll = function() {
 				num_errors += 1;
 			}
 		});
+		$pfForm.find( 'span.inputSpan, span.comboboxSpan' ).not( '.hiddenByPF' ).each( function () {
+			if ( !$( this ).validateArgumentPageTitle() ) {
+				num_errors += 1;
+			}
+		} );
 		$pfForm.find( "span.URLInput" ).not( ".hiddenByPF" ).each( function() {
 			if (! $(this).validateURLField() ) {
 				num_errors += 1;

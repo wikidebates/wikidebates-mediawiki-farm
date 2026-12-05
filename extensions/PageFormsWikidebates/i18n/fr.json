@@ -271,6 +271,7 @@
 	"pf_start_end_datetime_error": "L’horodatage de fin doit être postérieur à celui de début",
 	"pf_modified_input_error": "Cette modification doit être approuvée ou rejetée",
 	"pf_pipe_error": "« | » n’est pas autorisé, sauf à l’intérieur de {{...}}, de [[...]] ou de balises spéciales",
+	"pf_argument_page_title_too_long": "Le titre de la page de l’argument est trop long (255 octets UTF-8 au maximum). Raccourcissez-le avant d’enregistrer.",
 	"pf-simpleupload": "Téléverser",
 	"pf_deletionlog": "Journal des suppressions",
 	"pf-preview-header": "Aperçu du formulaire",

@@ -31,7 +31,8 @@
 		pf_bad_number_error: ( $wrapper ) => $wrapper.validateNumberField(),
 		pf_bad_integer_error: ( $wrapper ) => $wrapper.validateIntegerField(),
 		pf_bad_date_error: ( $wrapper ) => $wrapper.validateDateField(),
-		pf_pipe_error: ( $wrapper ) => $wrapper.checkForPipes()
+		pf_pipe_error: ( $wrapper ) => $wrapper.checkForPipes(),
+		pf_argument_page_title_too_long: ( $wrapper ) => $wrapper.validateArgumentPageTitle()
 	};
 
 	function controls( $wrapper ) {
