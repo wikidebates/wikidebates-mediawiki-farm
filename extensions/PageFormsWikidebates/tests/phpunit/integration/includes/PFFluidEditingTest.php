@@ -40,6 +40,8 @@ class PFFluidEditingTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testSubmittedArgumentFormRejectsLongPageIdentity(): void {
+		// Match PFAutoeditAPI::execute() before rendering the form's OOUI widgets.
+		\MediaWiki\Context\RequestContext::getMain()->getOutput()->enableOOUI();
 		$this->insertPage( 'Template:Objection', '{{{page|}}} {{{displayed-title|}}}' );
 		$user = $this->getTestSysop()->getUser();
 		$title = Title::newFromText( 'PF argument target fixture' );
