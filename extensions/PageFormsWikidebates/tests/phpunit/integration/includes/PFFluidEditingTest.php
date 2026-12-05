@@ -7,6 +7,7 @@ use MediaWiki\Title\Title;
  * @covers PFAutocompleteSearch
  * @covers PFTreeInput
  * @covers PFValuesUtils
+ * @covers PFFormPrinter
  * @group Database
  * @group PageForms
  */
@@ -20,6 +21,47 @@ class PFFluidEditingTest extends MediaWikiIntegrationTestCase {
 			'wgPageFormsAutocompleteWordFallback' => true,
 			'wgPageFormsCategoryTraversalLimit' => 2000,
 		] );
+	}
+
+	public function testArgumentPageTitleByteLimit(): void {
+		foreach ( [ 'Argument pour', 'Argument contre', 'Pro argument', 'Con argument', 'Justification', 'Objection' ] as $template ) {
+			foreach ( [ str_repeat( 'a', 255 ), str_repeat( 'é', 127 ) . 'a', str_repeat( '😀', 63 ) . 'abc' ] as $value ) {
+				$this->assertFalse( PFFormPrinter::isArgumentPageTitleTooLong( $template, 'page', $value ) );
+			}
+			foreach ( [ str_repeat( 'a', 256 ), str_repeat( 'é', 128 ), str_repeat( '😀', 64 ) ] as $value ) {
+				$this->assertTrue( PFFormPrinter::isArgumentPageTitleTooLong( $template, 'page', $value ) );
+				$this->assertFalse( PFFormPrinter::isArgumentPageTitleTooLong( $template, 'titre-affiché', $value ) );
+				$this->assertFalse( PFFormPrinter::isArgumentPageTitleTooLong( $template, 'displayed-title', $value ) );
+			}
+		}
+		$this->assertTrue( PFFormPrinter::isArgumentPageTitleTooLong( 'Template:Pro_argument', 'page', str_repeat( 'a', 256 ) ) );
+		$this->assertFalse( PFFormPrinter::isArgumentPageTitleTooLong( 'Unrelated', 'page', str_repeat( 'a', 256 ) ) );
+		$this->assertFalse( PFFormPrinter::isArgumentPageTitleTooLong( 'Objection', 'page', ' ' . str_repeat( 'a', 255 ) . "\n" ) );
+	}
+
+	public function testSubmittedArgumentFormRejectsLongPageIdentity(): void {
+		$this->insertPage( 'Template:Objection', '{{{page|}}} {{{displayed-title|}}}' );
+		$user = $this->getTestSysop()->getUser();
+		$title = Title::newFromText( 'PF argument target fixture' );
+		$form = "{{{for template|Objection}}}\n{{{field|page|input type=text}}}\n" .
+			"{{{field|displayed-title|input type=text}}}\n{{{end template}}}";
+		$label = str_repeat( 'é', 128 );
+		$valid = str_repeat( 'é', 127 ) . 'a';
+		$render = function ( string $page ) use ( $user, $title, $form, $label ): array {
+			$this->setMwGlobals( 'wgRequest', new \MediaWiki\Request\FauxRequest( [
+				'Objection' => [ 'page' => $page, 'displayed-title' => $label ]
+			], true ) );
+			PFUtils::getParser()->startExternalParse( $title,
+				\MediaWiki\Parser\ParserOptions::newFromUser( $user ), \MediaWiki\Parser\Parser::OT_WIKI );
+			return ( new PFFormPrinter() )->formHTML( $form, true, false, null, '', $title->getText(),
+				null, PFFormPrinter::CONTEXT_REGULAR, [], $user );
+		};
+		[ , $text ] = $render( $valid );
+		$this->assertStringContainsString( $valid, $text );
+		$this->assertStringContainsString( $label, $text );
+		$this->expectException( MWException::class );
+		$this->expectExceptionMessage( wfMessage( 'pf_argument_page_title_too_long' )->text() );
+		$render( $label );
 	}
 
 	public function testDiscoveryIsNotTruncatedByTwentyMatchingPages(): void {
