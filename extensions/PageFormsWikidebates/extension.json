@@ -227,6 +227,7 @@
 				"pf_bad_date_error",
 				"pf_modified_input_error",
 				"pf_pipe_error",
+				"pf_argument_page_title_too_long",
 				"pf_start_end_date_error",
 				"pf_start_end_datetime_error",
 				"pf-datetimepicker-localtime",
