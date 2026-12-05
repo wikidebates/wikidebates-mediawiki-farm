@@ -44,6 +44,22 @@ class PFFormPrinter {
 
 	private static $mParsedValues = [];
 
+	/**
+	 * Wikidebates stores one local argument page identity in each relation.
+	 * The displayed title is independent and must not be length-limited.
+	 * Match the byte budget of the native argument attachment resolver.
+	 */
+	public static function isArgumentPageTitleTooLong( string $templateName, string $fieldName, $value ): bool {
+		if ( $fieldName !== 'page' || !is_string( $value ) || strlen( trim( $value ) ) <= 255 ) {
+			return false;
+		}
+		$template = Title::newFromText( $templateName, NS_TEMPLATE );
+		return $template && $template->getNamespace() === NS_TEMPLATE && !$template->isExternal() &&
+			in_array( $template->getText(), [
+				'Argument pour', 'Argument contre', 'Pro argument', 'Con argument', 'Justification', 'Objection'
+			], true );
+	}
+
 	public function __construct() {
 		global $wgPageFormsDisableOutsideServices;
 		// Initialize variables.
@@ -1559,6 +1575,12 @@ END;
 						$new_text .= $form_field->additionalHTMLForInput( $cur_value, $field_name, $tif->getTemplateName() );
 
 						if ( $new_text ) {
+							// Check the actual value written to wikitext, not its mapped label.
+							// This also protects direct and automatic submissions without JavaScript.
+							if ( ( $form_submitted || $is_autocreate ) && !$is_query && !$tif->allInstancesPrinted() &&
+								self::isArgumentPageTitleTooLong( $tif->getTemplateName(), $field_name, $cur_value_in_template ) ) {
+								throw new MWException( wfMessage( 'pf_argument_page_title_too_long' )->text() );
+							}
 							$wiki_page->addTemplateParam( $template_name, $tif->getInstanceNum(), $field_name, $cur_value_in_template );
 							$section = substr_replace( $section, $new_text, $brackets_loc, $brackets_end_loc + 3 - $brackets_loc );
 							$start_position = $brackets_loc + strlen( $new_text );
