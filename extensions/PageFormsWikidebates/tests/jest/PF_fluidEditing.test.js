@@ -180,6 +180,51 @@ describe( 'dependent suggestions', () => {
 	} );
 } );
 
+describe( 'argument page title byte budget', () => {
+	test.each( [
+		[ 'Argument pour', 'a'.repeat( 255 ), true ],
+		[ 'Argument contre', 'a'.repeat( 256 ), false ],
+		[ 'Pro argument', 'é'.repeat( 127 ) + 'a', true ],
+		[ 'Con argument', 'é'.repeat( 128 ), false ],
+		[ 'Justification', '😀'.repeat( 63 ) + 'abc', true ],
+		[ 'Objection', '😀'.repeat( 64 ), false ],
+		[ 'Pro_argument', 'é'.repeat( 128 ), false ]
+	] )( '%s: UTF-8 boundary (valid: %s)', async ( template, value, valid ) => {
+		const $wrapper = $( '<span class="inputSpan"><select multiple><option selected></option></select></span>' ).appendTo( context.$form );
+		const $field = $wrapper.find( 'select' ).attr( 'name', template + '[1a][page][]' );
+		$field.find( 'option' ).val( value ).text( 'Long display label '.repeat( 30 ) );
+		expect( await window.validateAll() ).toBe( valid );
+		expect( $wrapper.find( '.errorMessage' ) ).toHaveLength( valid ? 0 : 1 );
+		if ( !valid ) {
+			expect( $wrapper.find( '.errorMessage' ).text() ).toContain( 'pf_argument_page_title_too_long' );
+		}
+	} );
+
+	test( 'does not limit labels, unrelated fields, disabled controls or starter instances', async () => {
+		const longValue = 'é'.repeat( 128 );
+		const $fields = $( '<span class="inputSpan"><textarea name="Objection[1a][titre-affiché]"></textarea></span>' +
+			'<span class="inputSpan"><textarea name="Item[page]"></textarea></span>' +
+			'<span class="inputSpan"><input name="Justification[page]" disabled></span>' +
+			'<div class="multipleTemplateStarter"><span class="inputSpan"><textarea name="Objection[num][page]"></textarea></span></div>' )
+			.appendTo( context.$form );
+		$fields.find( 'input, textarea' ).val( longValue );
+		expect( await window.validateAll() ).toBe( true );
+		expect( context.$form.find( '.errorMessage' ) ).toHaveLength( 0 );
+	} );
+
+	test( 'correcting an invalid target removes the linked field error', async () => {
+		const $field = $( '<span class="inputSpan"><textarea name="Objection[page]"></textarea></span>' )
+			.appendTo( context.$form ).find( 'textarea' ).val( 'é'.repeat( 128 ) );
+		expect( await window.validateAll() ).toBe( false );
+		expect( $field.attr( 'aria-invalid' ) ).toBe( 'true' );
+		$field.val( 'é'.repeat( 127 ) + 'a' ).trigger( 'input' );
+		await settle();
+		expect( $field.parent().find( '.errorMessage' ) ).toHaveLength( 0 );
+		expect( $field.attr( 'aria-invalid' ) ).toBeUndefined();
+		expect( await window.validateAll() ).toBe( true );
+	} );
+} );
+
 describe( 'errors and block ergonomics', () => {
 	test( 'summary opens the actual nested block markup and focuses the first invalid field', async () => {
 		const $item = block( '', 1 ).addClass( 'minimized' ).appendTo( list() );
