@@ -128,6 +128,72 @@ def draft_save(page):
 	assert key and page.evaluate("(key) => localStorage.getItem(key) !== null", key)
 	return key
 
+def probe_recovery(page, raw):
+	# The production UI deliberately catches restore errors. Keep the actual
+	# exception and recursive validation scope in this synthetic lab only.
+	return page.evaluate("""raw => {
+		const $form = jQuery('#pfForm');
+		const draft = JSON.parse(raw);
+		const drafts = mw.pageFormsDrafts;
+		const original = drafts.validate;
+		const failures = [];
+		function fields(scope, starter) {
+			return scope.find('input,select,textarea').filter(function () {
+				if (!mw.pageFormsEditState.isField(this, starter) || this.readOnly) { return false; }
+				const parent = jQuery(this).closest('.multipleTemplateInstance,.multipleTemplateStarter')[0];
+				return scope.is('.multipleTemplateInstance,.multipleTemplateStarter') ? parent === scope[0] : !parent;
+			}).get().map(el => {
+				const match = /^(.*)\\[([^\\[\\]]+)\\](?:\\[\\])?$/.exec(el.name || '');
+				const name = match && match[1] + '[map_field][' + match[2] + ']';
+				const marker = name && el.form && el.form.elements.namedItem(name);
+				return {name: el.name, origName: el.getAttribute('origname'), type: el.type,
+					disabled: el.disabled, readOnly: el.readOnly, classes: el.className,
+					category: el.getAttribute('data-wd-category-title'), marker: marker && marker.value,
+					markerCount: name ? Array.from(el.form.elements).filter(x => x.name === name).length : 0,
+					initialized: !!jQuery(el).data('select2')};
+			});
+		}
+		drafts.validate = function (scope, data, depth = 0, starter = false, ...rest) {
+			try {
+				return original.call(this, scope, data, depth, starter, ...rest);
+			} catch (error) {
+				failures.push({message: error.message, depth, starter, fields: fields(scope, starter),
+					savedFields: data.fields.map(f => ({name:f.name,type:f.type,protocol:f.categoryValueProtocol})),
+					savedGroupSizes: data.groups.map(g => g.instances.length)});
+				throw error;
+			}
+		};
+		let preflight;
+		try { drafts.validate($form, draft.data); preflight = 'pass'; }
+		catch (error) { preflight = error.message; }
+		finally { drafts.validate = original; }
+		window.wdDraftDiagnostic = {preflight, failures};
+		// Record errors the normal UI catches, without swallowing or changing them.
+		for (const [obj, method] of [[drafts, 'validate'], [drafts, 'restore'],
+			[mw.pageFormsSubmission, 'begin'], [mw, 'pageFormsActivateVEFields']]) {
+			const fn = obj[method];
+			if (typeof fn !== 'function') { continue; }
+			obj[method] = function (...args) {
+				try {
+					const result = fn.apply(this, args);
+					if (result && typeof result.then === 'function') {
+						return result.catch(error => {
+							window.wdDraftDiagnostic[method] = String(error);
+							throw error;
+						});
+					}
+					window.wdDraftDiagnostic[method + 'Returned'] = result === false ? false : true;
+					return result;
+				} catch (error) {
+					window.wdDraftDiagnostic[method] = String(error);
+					throw error;
+				}
+			};
+		}
+		return window.wdDraftDiagnostic;
+	}""", raw)
+
+
 def run(browser, case):
 	context = browser.new_context(viewport={'width': 1280, 'height': 850})
 	context.route('**/*', lambda route: route.continue_()
@@ -151,6 +217,8 @@ def run(browser, case):
 			'canonical-open-rollback': (True, True),
 			'decoder-new-js': (False, True),
 			'canonical-draft': (True, True),
+			'canonical-draft-existing': (True, True),
+			'legacy-draft-same-version': (False, False),
 			'legacy-draft-refused': (False, False),
 		}[case]
 		switch(emitter, new_js)
@@ -170,7 +238,10 @@ def run(browser, case):
 				switch(True, True)
 			elif case == 'canonical-open-rollback':
 				switch(False, False)
-			elif case in ('canonical-draft', 'legacy-draft-refused'):
+			elif case in ('canonical-draft', 'canonical-draft-existing', 'legacy-draft-same-version', 'legacy-draft-refused'):
+				if case == 'canonical-draft-existing':
+					b.instance(page, 1).locator('.removeButton').click()
+					expect(b.fields(page)).to_have_count(1)
 				result['stage'] = 'draft-save'
 				key = draft_save(page)
 				raw = page.evaluate('(key) => localStorage.getItem(key)', key)
@@ -178,9 +249,11 @@ def run(browser, case):
 				assert ('"categoryValueProtocol":"v2"' in raw) == new_js
 				if case == 'legacy-draft-refused':
 					switch(True, True)
-				open_form(page, target, True, True, 1)
+				legacy_same = case == 'legacy-draft-same-version'
+				open_form(page, target, not legacy_same, not legacy_same, 1)
 				result['stage'] = 'draft-recover'
 				expect(page.locator('.pf-draft-restore')).to_be_visible(timeout=15000)
+				result['preflight'] = probe_recovery(page, raw)
 				n = len(requests)
 				page.locator('.pf-draft-restore').click()
 				if case == 'legacy-draft-refused':
@@ -190,12 +263,15 @@ def run(browser, case):
 					assert b.read(context, target) == before
 					result.update(recovery_refused=True, draft_retained=True, revision_unchanged=True)
 				else:
-					expect(b.fields(page)).to_have_count(2, timeout=15000)
-					page.wait_for_function("""() => [...document.querySelectorAll('#pfForm .multipleTemplateInstance select.pfTokens')].some(el => el.value === "WD lab Beta's (B)")""")
-					assert [x['values'] for x in b.state(page)] == [[b.B], [b.F]], b.state(page)
+					expected = [b.B] if case == 'canonical-draft-existing' else [b.B, b.F]
+					expected_wire = [result['choice']['values'][0], *expected[1:]]
+					expect(b.fields(page)).to_have_count(len(expected), timeout=15000)
+					page.wait_for_function("""expected => [...document.querySelectorAll('#pfForm .multipleTemplateInstance select.pfTokens')].some(el => el.value === expected)""", arg=expected_wire[0])
+					assert [x['values'] for x in b.state(page)] == [[v] for v in expected_wire], b.state(page)
 					assert len(requests) == n, 'Draft recovery issued an autocomplete request'
 					result['restored'] = b.state(page)
-					result.update(submit(page, context, target, before, [b.B, b.F]))
+					result['restore_diagnostics'] = page.evaluate('window.wdDraftDiagnostic')
+					result.update(submit(page, context, target, before, expected))
 				result['completed'] = True
 				return result
 			result['stage'] = 'actual-post'
@@ -204,6 +280,7 @@ def run(browser, case):
 	except Exception as exc:
 		result['error'] = str(exc)[:2500]
 		try:
+			result['restore_diagnostics'] = page.evaluate('window.wdDraftDiagnostic || null')
 			result['body_excerpt'] = page.locator('body').inner_text(timeout=2000)[:2000]
 			result['last_fields'] = b.state(page)
 		except Exception:
@@ -217,7 +294,8 @@ def run(browser, case):
 	return result
 
 cases = ['legacy-unchanged', 'legacy-changed-refused', 'legacy-open-upgrade',
-	'canonical-open-rollback', 'decoder-new-js', 'canonical-draft', 'legacy-draft-refused']
+	'canonical-open-rollback', 'decoder-new-js', 'canonical-draft', 'legacy-draft-refused',
+	'canonical-draft-existing', 'legacy-draft-same-version']
 records = []
 try:
 	with sync_playwright() as pw:
