@@ -11,6 +11,8 @@
 	"apihelp-pfautocomplete-param-limit": "A limit on the number of results returned",
 	"apihelp-pfautocomplete-param-substr": "The substring to autocomplete on",
 	"apihelp-pfautocomplete-param-wikidata": "Search string for getting values from Wikidata",
+	"apihelp-pfautocomplete-param-debate_topics": "Search the native Wikidebates debate topics.",
+	"apierror-pf-debate-topics-unavailable": "Debate topic suggestions are temporarily unavailable.",
 	"apihelp-pfautocomplete-param-property": "A Semantic MediaWiki property whose values will be autocompleted on",
 	"apihelp-pfautocomplete-param-semantic_query": "A Semantic MediaWiki query whose results will be autocompleted on",
 	"apihelp-pfautocomplete-param-category": "A category whose pages will be autocompleted on",
