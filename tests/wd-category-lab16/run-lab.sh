@@ -77,6 +77,17 @@ cp -a -- "$FARM/skins/Vector/." "$CORE/skins/Vector/"
 if [[ -e "$CORE/skins/Vector/.git" ]]; then
 	rm -rf -- "$CORE/skins/Vector/.git"
 fi
+# Load the exact private skin only inside its own private hosted CI repository.
+if [[ ${WD_LAB_SKIN:-vector-2022} = minerva ]]; then
+	[[ ${GITHUB_ACTIONS:-} = true && ${GITHUB_REPOSITORY:-} = wikidebates/MinervaNeue ]] || exit 2
+	for path in skins/MinervaNeue extensions/MobileFrontend; do
+		mkdir -p "$CORE/$path"
+		git -C "$FARM/$path" archive HEAD | tar -xf - -C "$CORE/$path"
+		git -C "$FARM/$path" rev-parse HEAD >> "$REPORT/mobile-source-shas.txt"
+	done
+	test -f "$CORE/skins/MinervaNeue/skin.json"
+	test -f "$CORE/extensions/MobileFrontend/extension.json"
+fi
 # No symlink that could allow the laboratory to reach the original checkout.
 if find "$CORE" -type l -print -quit | grep -q .; then
 	echo 'Refusing lab: symlinks present in copied core/vendor/skin.' >&2
@@ -173,3 +184,15 @@ python3 "$ROOT/summarize-lab.py" "$REPORT" "$LAB.zip"
 chmod 600 "$LAB.zip"
 sha256sum "$LAB.zip"
 printf 'ARCHIVE=%s\n' "$LAB.zip"
+
+# Keep a private MariaDB child alive throughout HTTP tests. The EXIT trap in
+# private-mariadb.sh stops only our child after both languages have completed.
+if [[ ${WD_LAB_CI_HTTP:-0} = 1 ]]; then
+	[[ ${GITHUB_ACTIONS:-} = true && ${RUNNER_TEMP:-} = /* && "$HOME" = "$RUNNER_TEMP/wd-category-home" ]] || exit 2
+	if [[ "$BACKEND" = mariadb ]]; then
+		identity=$(wd_maria_client -e 'SELECT @@datadir, @@socket, @@skip_networking')
+		[[ "$identity" = "$(printf '%s/\t%s/mysql.sock\t1' "$LAB/mariadb-data" "$LAB")" ]]
+		wd_maria_client -e 'SELECT VERSION()' | tee "$REPORT/mariadb-version.txt"
+	fi
+	bash "$ROOT/http-lab.sh" "$LAB"
+fi

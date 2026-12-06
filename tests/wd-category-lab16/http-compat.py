@@ -21,7 +21,9 @@ lab, lang, out = b.lab.resolve(), b.lang, b.out
 assert os.environ.get('GITHUB_ACTIONS') == 'true'
 assert lab.parent == (Path(os.environ['RUNNER_TEMP']) / 'wd-category-home').resolve()
 assert lab.name.startswith('wd-category-lab15.')
-assert (lab / 'backend').read_text().strip() == 'sqlite'
+assert (lab / 'backend').read_text().strip() in ('sqlite', 'mariadb')
+if b.BACKEND == 'mariadb':
+	assert (lab / 'mysql.sock').is_socket() and not (lab / 'mysql.sock').is_symlink()
 assert (lab / 'lab-marker').read_text().strip() == 'WD-CATEGORY-LAB-15B'
 pf = lab / 'core/extensions/PageFormsWikidebates'
 original = lab / 'prepared/PageFormsWikidebates'
@@ -62,12 +64,12 @@ def seed(context, token, target, titles):
 	return b.read(context, target)
 
 def open_form(page, target, emitter, new_js, count):
-	url = b.origin + '/index.php?' + urlencode({'title': 'Special:FormEdit',
-		'form': role['title'], 'target': target, 'useskin': 'vector-2022'})
+	url = b.form_url(role, target)
 	response = page.goto(url, wait_until='load')
 	assert response and response.ok
 	page.wait_for_function("window.mw && mw.loader.getState('ext.pageforms.main') === 'ready' && !!mw.pageFormsDrafts", timeout=25000)
 	assert page.evaluate("mw.pageFormsDrafts.categoryWireVersion === 2") == new_js
+	b.check_skin(page)
 	expect(b.fields(page)).to_have_count(count)
 	assert b.fields(page).first.get_attribute('data-wd-category-title') == ('v2' if emitter else None)
 	page.wait_for_function("!!jQuery('#pfForm').data('pfDraftController')")
@@ -195,7 +197,7 @@ def probe_recovery(page, raw):
 
 
 def run(browser, case):
-	context = browser.new_context(viewport={'width': 1280, 'height': 850})
+	context = b.browser_context(browser)
 	context.route('**/*', lambda route: route.continue_()
 		if urlparse(route.request.url).hostname in ('127.0.0.1', None) else route.abort())
 	page = context.new_page()
@@ -205,7 +207,7 @@ def run(browser, case):
 	errors = []
 	page.on('pageerror', lambda error: errors.append(str(error)[:800]))
 	page.on('request', lambda req: requests.append(req.url) if 'pfautocomplete' in req.url else None)
-	result = {'language': lang, 'case': case, 'completed': False}
+	result = {'language': lang, 'case': case, 'skin': b.SKIN, 'backend': b.BACKEND, 'completed': False}
 	try:
 		token = b.login(context)
 		target = 'WD compatibility ' + case

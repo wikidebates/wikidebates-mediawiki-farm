@@ -28,7 +28,7 @@
 					"uses": "shivammathur/setup-php@v2",
 					"with": {
 						"php-version": "8.4",
-						"extensions": "mbstring,intl,dom,xml,xmlreader,sqlite3,pdo_sqlite,curl,gd,zip",
+						"extensions": "mbstring,intl,dom,xml,xmlreader,sqlite3,pdo_sqlite,curl,gd,zip,mysqli",
 						"coverage": "none",
 						"tools": "composer:v2"
 					}
@@ -72,29 +72,44 @@
 					"run": "composer install --working-dir=.wd-category-source/mediawiki --no-dev --no-interaction --prefer-dist --no-progress"
 				},
 				{
-					"name": "Run both disposable wikis with exact captured input",
-					"run": "bash tests/wd-category-lab16/ci-run.sh"
+					"name": "Install MariaDB binaries on disposable hosted runner",
+					"if": "matrix.backend == 'mariadb'",
+					"run": "sudo apt-get update -qq\nsudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mariadb-server mariadb-client\nmariadbd --no-defaults --version"
 				},
 				{
 					"name": "Install browser driver for private HTTP lab",
 					"run": "python3 -m venv \"$RUNNER_TEMP/wd-category-browser\"\n\"$RUNNER_TEMP/wd-category-browser/bin/pip\" install playwright==1.57.0"
 				},
 				{
-					"name": "Actual FormEdit browser POST and ResourceLoader",
-					"run": "bash tests/wd-category-lab16/http-lab.sh"
+					"name": "Run isolated CLI and actual FormEdit browser tests",
+					"run": "bash tests/wd-category-lab16/ci-run.sh"
 				},
 				{
 					"name": "Upload bounded diagnostic reports",
 					"if": "always()",
 					"uses": "actions/upload-artifact@v7.0.2",
 					"with": {
-						"name": "wd-category-lab16-report",
+						"name": "wd-category-vector-${{ matrix.backend }}",
 						"path": "${{ runner.temp }}/wd-category-report",
 						"if-no-files-found": "warn",
 						"retention-days": 7
 					}
 				}
-			]
+			],
+			"strategy": {
+				"fail-fast": false,
+				"matrix": {
+					"backend": [
+						"sqlite",
+						"mariadb"
+					]
+				}
+			},
+			"name": "Vector 2022 (${{ matrix.backend }})",
+			"env": {
+				"WD_LAB_BACKEND": "${{ matrix.backend }}",
+				"WD_LAB_SKIN": "vector-2022"
+			}
 		}
 	}
 }

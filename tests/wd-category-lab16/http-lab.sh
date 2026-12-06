@@ -5,19 +5,21 @@ umask 077
 ROOT=$(cd -- "$(dirname -- "$0")" && pwd -P)
 OUT="$RUNNER_TEMP/wd-category-report/http"
 mkdir -p "$OUT"
-shopt -s nullglob
-roots=("$RUNNER_TEMP"/wd-category-home/wd-category-lab15.*/)
-if (( ${#roots[@]} != 1 )); then
-	echo 'Expected exactly one private lab directory.' >&2
-	exit 1
+[[ $# = 1 && -d "$1" && ! -L "$1" ]]
+LAB=$(realpath "$1")
+[[ "$(dirname "$LAB")" = "$RUNNER_TEMP/wd-category-home" && "$(basename "$LAB")" = wd-category-lab15.* ]]
+BACKEND=$(cat "$LAB/backend")
+[[ "$BACKEND" = "$WD_LAB_BACKEND" && ( "$BACKEND" = sqlite || "$BACKEND" = mariadb ) ]]
+[[ -d "$LAB/core" && $(cat "$LAB/lab-marker") = WD-CATEGORY-LAB-15B ]]
+if [[ "$BACKEND" = mariadb ]]; then
+	[[ -S "$LAB/mysql.sock" && ! -L "$LAB/mysql.sock" && -d "$LAB/mariadb-data" ]]
 fi
-LAB=$(realpath "${roots[0]}")
-python3 - "$RUNNER_TEMP/wd-category-report/summary.json" <<'PY'
+python3 - "$LAB/report/summary.json" "$BACKEND" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
-assert s['completed_roles'] == 8 and s['backend'] == 'sqlite' and s['safe_to_deploy'] is False
+assert s['completed_roles'] == 8 and s['backend'] == sys.argv[2] and s['safe_to_deploy'] is False
+assert all(w['seed']['completed'] for w in s['wikis'].values())
 PY
-[[ -d "$LAB/core" && $(cat "$LAB/lab-marker") = WD-CATEGORY-LAB-15B && $(cat "$LAB/backend") = sqlite ]]
 PHP="$LAB/php-lab"
 CORE="$LAB/core"
 PF="$CORE/extensions/PageFormsWikidebates"
@@ -53,6 +55,17 @@ $wgDefaultSkin = 'vector-2022';
 $wgPageFormsHeightForMinimizingInstances = -1;
 $wgShowExceptionDetails = true;
 PHP
+	if [[ "$WD_LAB_SKIN" = minerva ]]; then
+		[[ "$GITHUB_REPOSITORY" = wikidebates/MinervaNeue ]]
+		test -f "$CORE/skins/MinervaNeue/skin.json"
+		test -f "$CORE/extensions/MobileFrontend/extension.json"
+		cat >> "$conf" <<'PHP'
+wfLoadExtension( 'MobileFrontend' );
+wfLoadSkin( 'MinervaNeue' );
+$wgDefaultSkin = 'minerva';
+PHP
+	fi
+	"$PHP" -l "$conf"
 	(
 		cd "$CORE"
 		exec env -i HOME="$LAB/home" PATH="$PATH" LANG=C.UTF-8 LC_ALL=C.UTF-8 MW_INSTALL_PATH="$CORE" MW_CONFIG_FILE="$conf" "$PHP" -d opcache.enable_cli=0 -d opcache.enable=0 -S 127.0.0.1:8765 -t "$CORE"

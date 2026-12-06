@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real FormEdit, real category API and ResourceLoader on a private wiki."""
 import json
+import os
 import re
 import sys
 import time
@@ -15,6 +16,10 @@ assert (lab / 'lab-marker').read_text().strip() == 'WD-CATEGORY-LAB-15B'
 fixture = json.loads((lab / 'prepared' / (lang + '.json')).read_text())
 origin = 'http://127.0.0.1:8765'
 api_url = origin + '/api.php'
+SKIN = os.environ.get('WD_LAB_SKIN', 'vector-2022')
+BACKEND = (lab / 'backend').read_text().strip()
+assert SKIN in ('vector-2022', 'minerva') and BACKEND in ('sqlite', 'mariadb')
+assert SKIN != 'minerva' or os.environ.get('GITHUB_REPOSITORY') == 'wikidebates/MinervaNeue'
 A = 'WD lab Alpha (A)'
 B = "WD lab Beta's (B)"
 F = 'WD lab New (C)'
@@ -23,6 +28,26 @@ SIBLING = 'WD lab Untouched sibling'
 LABEL = 'titre-affiché' if lang == 'fr' else 'displayed-title'
 SELECT = 'select.pfTokens[data-wd-category-title="v2"]'
 ACTIVE = '#pfForm ' + SELECT + ':not(.multipleTemplateStarter *):not(.pf-removed-instance *)'
+
+
+def browser_context(browser):
+	if SKIN == 'minerva':
+		return browser.new_context(viewport={'width': 390, 'height': 850}, has_touch=True, is_mobile=True)
+	return browser.new_context(viewport={'width': 1280, 'height': 850})
+
+
+def form_url(role, target):
+	params = {'title': 'Special:FormEdit', 'form': role['title'], 'target': target, 'useskin': SKIN}
+	if SKIN == 'minerva':
+		params['useformat'] = 'mobile'
+	return origin + '/index.php?' + urlencode(params)
+
+
+def check_skin(page):
+	assert page.evaluate("mw.config.get('skin')") == SKIN, 'Unexpected skin'
+	assert page.locator('body').evaluate("(body, skin) => body.classList.contains('skin-' + skin)", SKIN)
+	if SKIN == 'minerva':
+		assert page.evaluate('navigator.maxTouchPoints > 0'), 'Not a touch context'
 
 
 def api(context, action, method='get', **params):
@@ -94,7 +119,7 @@ def choose(page, index, term, title, requests, check_short=False):
 
 
 def run_case(browser, index, role):
-	context = browser.new_context(viewport={'width': 1280, 'height': 850})
+	context = browser_context(browser)
 	context.route('**/*', lambda route: route.continue_()
 		if urlparse(route.request.url).hostname in ('127.0.0.1', None) else route.abort())
 	page = context.new_page()
@@ -107,7 +132,7 @@ def run_case(browser, index, role):
 		if req.method == 'POST' and 'wpSave' in (req.post_data or ''):
 			posts.append(urlparse(req.url).path)
 	page.on('request', request)
-	record = {'form': role['title'], 'language': lang, 'completed': False}
+	record = {'form': role['title'], 'language': lang, 'skin': SKIN, 'backend': BACKEND, 'completed': False}
 	try:
 		token = login(context)
 		target = 'WD http parent ' + str(index)
@@ -126,10 +151,11 @@ def run_case(browser, index, role):
 		results = api(context, 'pfautocomplete', category='Arguments', substr='WD lab Shared label')['pfautocomplete']
 		assert {A, B}.issubset({r['title'] for r in results}), results
 		record['stage'] = 'real-form-and-resourceloader'
-		url = origin + '/index.php?' + urlencode({'title': 'Special:FormEdit', 'form': role['title'], 'target': target, 'useskin': 'vector-2022'})
+		url = form_url(role, target)
 		response = page.goto(url, wait_until='load')
 		assert response and response.ok, 'Form HTTP error'
 		page.wait_for_function("window.mw && mw.loader.getState('ext.pageforms.main') === 'ready' && mw.pageFormsDrafts && mw.pageFormsDrafts.categoryWireVersion === 2", timeout=25000)
+		check_skin(page)
 		expect(fields(page)).to_have_count(4)
 		page.wait_for_timeout(650)
 		st = state(page)

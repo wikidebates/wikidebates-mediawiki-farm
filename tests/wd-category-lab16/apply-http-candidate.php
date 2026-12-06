@@ -10,8 +10,13 @@ $temp = realpath( (string)getenv( 'RUNNER_TEMP' ) . '/wd-category-home' );
 if ( getenv( 'GITHUB_ACTIONS' ) !== 'true' || !$lab || !$temp ||
 	dirname( $lab ) !== $temp || !str_starts_with( basename( $lab ), 'wd-category-lab15.' ) ||
 	file_get_contents( $lab . '/lab-marker' ) !== "WD-CATEGORY-LAB-15B\n" ||
-	trim( file_get_contents( $lab . '/backend' ) ) !== 'sqlite' ) {
+	!in_array( trim( file_get_contents( $lab . '/backend' ) ), [ 'sqlite', 'mariadb' ], true ) ) {
 	throw new RuntimeException( 'Refusing non-disposable HTTP lab.' );
+}
+if ( trim( file_get_contents( $lab . '/backend' ) ) === 'mariadb' &&
+	( is_link( $lab . '/mysql.sock' ) || filetype( $lab . '/mysql.sock' ) !== 'socket' ||
+		!is_dir( $lab . '/mariadb-data' ) ) ) {
+	throw new RuntimeException( 'Unexpected private MariaDB socket.' );
 }
 $pf = $lab . '/core/extensions/PageFormsWikidebates';
 if ( realpath( $pf ) !== $pf || !is_file( $pf . '/extension.json' ) ) {
