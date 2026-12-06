@@ -1,0 +1,45 @@
+{
+	"name": "Native debate topic API on real FR/EN MediaWiki",
+	"on": {
+		"push": {
+			"branches": [
+				"lab/native-debate-topic-autocomplete"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"api": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 25,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"name": "Checkout exact native reader",
+					"run": "git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- extensions/Wikidebates"
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring,intl,sqlite3,pdo_sqlite,gd,zip,curl,xml",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Real PageForms API without SMW",
+					"run": "bash tests/ci/native-topic-autocomplete.sh"
+				}
+			]
+		}
+	}
+}
