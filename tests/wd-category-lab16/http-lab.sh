@@ -28,6 +28,7 @@ done
 for path in "$ROOT"/http-assets/*.js; do
 	node --check "$path"
 done
+node "$ROOT/test-draft-field-names.cjs" "$ROOT/http-assets/PF_drafts.js"
 server_pid=''
 cleanup() {
 	if [[ -n "$server_pid" ]]; then

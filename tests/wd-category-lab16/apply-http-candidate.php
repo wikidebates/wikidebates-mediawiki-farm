@@ -29,7 +29,7 @@ foreach ( [ 'includes/PF_FormField.php' => null, 'includes/forminputs/PF_TokensI
 }
 $hashes = [
 	'PF_ComboBoxInput.js' => '34e654a7573a9ad7be3e67ece9b84bdadc67a26e8d3afc441ad4f3c657e6f708',
-	'PF_drafts.js' => '32c8d99463bd0b3f5b8fcdb2284b6ad5b0dc4602acddd2276f45689cad485196',
+	'PF_drafts.js' => '5b6d707697b98d04e3f314a01dcb33f7cc4858ff8a52cf64d82b428d7e5238dc',
 	'PF_formSubmission.js' => 'ea865fa0a40392bf834c88110c0476709a8a07d08ae801243de8a5c76594d752',
 	'ext.pf.select2.base.js' => 'd0d46e254280648aa4925e06e3dec1fd65a119d060236c2ce62b73d8b1fc3bdd',
 	'ext.pf.select2.tokens.js' => 'ae629ebdbf699bf676cf95c364ecea2d0053cb7fd208987015380e379abd31f2',

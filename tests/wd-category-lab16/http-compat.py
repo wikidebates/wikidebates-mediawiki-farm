@@ -219,6 +219,7 @@ def run(browser, case):
 			'canonical-draft': (True, True),
 			'canonical-draft-existing': (True, True),
 			'legacy-draft-same-version': (False, False),
+			'legacy-draft-after-fix': (False, False),
 			'legacy-draft-refused': (False, False),
 		}[case]
 		switch(emitter, new_js)
@@ -238,7 +239,7 @@ def run(browser, case):
 				switch(True, True)
 			elif case == 'canonical-open-rollback':
 				switch(False, False)
-			elif case in ('canonical-draft', 'canonical-draft-existing', 'legacy-draft-same-version', 'legacy-draft-refused'):
+			elif case in ('canonical-draft', 'canonical-draft-existing', 'legacy-draft-same-version', 'legacy-draft-after-fix', 'legacy-draft-refused'):
 				if case == 'canonical-draft-existing':
 					b.instance(page, 1).locator('.removeButton').click()
 					expect(b.fields(page)).to_have_count(1)
@@ -249,14 +250,21 @@ def run(browser, case):
 				assert ('"categoryValueProtocol":"v2"' in raw) == new_js
 				if case == 'legacy-draft-refused':
 					switch(True, True)
-				legacy_same = case == 'legacy-draft-same-version'
-				open_form(page, target, not legacy_same, not legacy_same, 1)
+				elif case == 'legacy-draft-after-fix':
+					switch(False, True)
+				legacy_render = case in ('legacy-draft-same-version', 'legacy-draft-after-fix')
+				open_form(page, target, not legacy_render, case != 'legacy-draft-same-version', 1)
 				result['stage'] = 'draft-recover'
 				expect(page.locator('.pf-draft-restore')).to_be_visible(timeout=15000)
 				result['preflight'] = probe_recovery(page, raw)
+				expected_preflight = {
+					'legacy-draft-refused': 'Category draft value protocol changed; manual recovery required',
+					'legacy-draft-same-version': 'Form field schema changed',
+				}.get(case, 'pass')
+				assert result['preflight']['preflight'] == expected_preflight, result['preflight']
 				n = len(requests)
 				page.locator('.pf-draft-restore').click()
-				if case == 'legacy-draft-refused':
+				if case in ('legacy-draft-refused', 'legacy-draft-same-version'):
 					expect(page.locator('.pf-draft-export')).to_be_visible(timeout=15000)
 					assert [x['values'] for x in b.state(page)] == [[b.F]]
 					assert page.evaluate('(key) => localStorage.getItem(key) !== null', key)
@@ -295,7 +303,7 @@ def run(browser, case):
 
 cases = ['legacy-unchanged', 'legacy-changed-refused', 'legacy-open-upgrade',
 	'canonical-open-rollback', 'decoder-new-js', 'canonical-draft', 'legacy-draft-refused',
-	'canonical-draft-existing', 'legacy-draft-same-version']
+	'canonical-draft-existing', 'legacy-draft-same-version', 'legacy-draft-after-fix']
 records = []
 try:
 	with sync_playwright() as pw:

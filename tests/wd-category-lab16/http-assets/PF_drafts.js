@@ -46,7 +46,24 @@
 	}
 
 	function nameOf( field ) {
-		return ( $( field ).attr( 'origname' ) || field.name || '' ).replace( /^([^\[]+)\[(?:num|\d+[ab])\]/, '$1' );
+		const normalize = ( name ) => name.replace( /^([^\[]+)\[(?:num|\d+[ab])\]/, '$1' );
+		const name = normalize( $( field ).attr( 'origname' ) || field.name || '' );
+		const submitted = normalize( field.name || '' );
+		// The PHP-rendered tokens input omits [] from origName, while
+		// addInstance() retains it. Keep the actual list name in both cases.
+		return field.type === 'select-multiple' && submitted === name + '[]' ? submitted : name;
+	}
+
+	function matchesFieldName( field, savedName ) {
+		const name = nameOf( field );
+		if ( savedName === name ) {
+			return true;
+		}
+		// Recover older drafts with the missing list suffix, but only for
+		// a real multiple select with the exact same submitted field name.
+		return field.type === 'select-multiple' && name.endsWith( '[]' ) &&
+			( field.name || '' ).replace( /^([^\[]+)\[(?:num|\d+[ab])\]/, '$1' ) === name &&
+			savedName === name.slice( 0, -2 );
 	}
 
 	function ownFields( $scope, starter = false ) {
@@ -166,7 +183,7 @@
 	}
 
 	function validateField( element, saved ) {
-		if ( !saved || saved.name !== nameOf( element ) || saved.type !== element.type ) {
+		if ( !saved || saved.type !== element.type || !matchesFieldName( element, saved.name ) ) {
 			throw new Error( 'Form field schema changed' );
 		}
 		if ( element.type === 'hidden' ) {
