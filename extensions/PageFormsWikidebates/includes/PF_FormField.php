@@ -31,6 +31,7 @@ class PFFormField {
 	private $mIsRestricted;
 	private $mPossibleValues;
 	private $mUseDisplayTitle;
+	private bool $mCanonicalCategoryEligible = false;
 	private $mIsList;
 	/**
 	 * The following fields are not set by the form-creation page
@@ -442,6 +443,22 @@ class PFFormField {
 			}
 		}
 
+		// Recognize canonical category fields before emitting the new wire protocol.
+		$f->mCanonicalCategoryEligible = $valuesSourceType === 'category' && is_string( $valuesSource ) &&
+			trim( $valuesSource ) !== '' && !preg_match( '/[{}\[\]<>|]/', $valuesSource ) &&
+			$values === null && $categoryFromTemplate === null && $namespaceFromTemplate === null &&
+			$cargo_table === null && $cargo_field === null && $cargo_where === null &&
+			$semantic_property === null && in_array( $f->template_field->getSemanticProperty(), [ null, '' ], true ) &&
+			( !method_exists( $template_in_form, 'getDisplay' ) ||
+				!in_array( $template_in_form->getDisplay(), [ 'spreadsheet', 'calendar' ], true ) ) &&
+			!$form_is_disabled && !$f->mIsRestricted && !$f->mIsHidden && !$show_on_select &&
+			in_array( $f->mInputType, [ 'tokens', 'combobox' ], true ) &&
+			!array_diff( array_keys( $f->mFieldArgs ), [
+				'input type', 'values from category', 'max values', 'size', 'delimiter',
+				'mandatory', 'placeholder', 'list', 'existing values only', 'class',
+				'default', 'preload', 'maxlength', 'remote autocompletion'
+			] );
+
 		$f->setPossibleValues( $valuesSourceType, $valuesSource, $values, $cargo_table, $cargo_field, $cargo_where );
 
 		$mappingType = PFMappingUtils::getMappingType( $f->mFieldArgs, $f->mUseDisplayTitle );
@@ -498,6 +515,64 @@ class PFFormField {
 		}
 
 		return $f;
+	}
+
+	// These markers detect accidental stale-client mismatches; they are not authorization tokens.
+	private const WD_CATEGORY_READY = 'wd-category-title-v2';
+	private const WD_CATEGORY_PENDING = 'wd-category-pending-v2:';
+
+	private static function wdCategoryDigest( array $values ): string {
+		return hash( 'sha256', json_encode( $values,
+			JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) );
+	}
+
+	/** Strict wire representation of an HTML select, not an arbitrary PF autoedit request. */
+	private static function wdCategorySubmittedValues( $value, string $input ): array {
+		if ( $input === 'tokens' ) {
+			if ( $value === null ) {
+				return [];
+			}
+			if ( !is_array( $value ) ) {
+				throw new RuntimeException( 'Unexpected tokens submission' );
+			}
+			$out = [];
+			foreach ( $value as $key => $item ) {
+				if ( $key === 'is_list' && $item === '1' ) {
+					continue;
+				}
+				if ( !is_int( $key ) || !is_string( $item ) || $item === '' ) {
+					throw new RuntimeException( 'Unexpected tokens submission' );
+				}
+				$out[] = $item;
+			}
+			return $out;
+		}
+		if ( $input !== 'combobox' || ( $value !== null && !is_string( $value ) ) ) {
+			throw new RuntimeException( 'Unexpected combobox submission' );
+		}
+		return $value === null || $value === '' ? [] : [ $value ];
+	}
+
+	/** true = preserve canonical IDs; false = use the historical mapping. Never guess from a label. */
+	private static function wdCategoryCanonical( $marker, $value, string $input, bool $eligible ): bool {
+		if ( $marker === null || $marker === 'true' || $marker === true ) {
+			return false;
+		}
+		if ( !is_string( $marker ) || !str_starts_with( $marker, 'wd-category-' ) ) {
+			return false;
+		}
+		if ( !$eligible ) {
+			throw new RuntimeException( 'Category field changed; reload the form before saving.' );
+		}
+		$values = self::wdCategorySubmittedValues( $value, $input );
+		if ( $marker === self::WD_CATEGORY_READY ) {
+			return true;
+		}
+		if ( preg_match( '/^wd-category-pending-v2:[a-f0-9]{64}$/D', $marker ) &&
+			hash_equals( self::WD_CATEGORY_PENDING . self::wdCategoryDigest( $values ), $marker ) ) {
+			return true;
+		}
+		throw new RuntimeException( 'Category input protocol mismatch; reload the form before saving.' );
 	}
 
 	private function setPossibleValues( $valuesSourceType, $valuesSource, $values, $cargo_table, $cargo_field, $cargo_where ) {
@@ -645,6 +720,23 @@ class PFFormField {
 				}
 			}
 
+			// A pending marker is checked even for an empty or removed value.
+			// A decoder-only rollback also recognizes v2, independently of deferral.
+			if ( $form_submitted ) {
+				$marker = $template_instance_query_values['map_field'][$field_name] ?? null;
+				if ( is_string( $marker ) && str_starts_with( $marker, 'wd-category-' ) ) {
+					if ( self::wdCategoryCanonical( $marker, $field_query_val, $this->mInputType, $this->mCanonicalCategoryEligible ) ) {
+						// The validated wire values are already canonical. Avoid
+						// the legacy array-to-checkbox conversion heuristic.
+						$canonicalValues = self::wdCategorySubmittedValues( $field_query_val, $this->mInputType );
+						$maximum = (int)( $this->mFieldArgs['max values'] ?? 0 );
+						if ( $this->mInputType === 'tokens' && $maximum > 0 && count( $canonicalValues ) > $maximum ) {
+							throw new RuntimeException( 'Too many category values; reload the form before saving.' );
+						}
+						return implode( $delimiter . ' ', $canonicalValues );
+					}
+				}
+			}
 			if ( $form_submitted && $field_query_val != '' ) {
 				$map_field = false;
 				if ( array_key_exists( 'map_field', $template_instance_query_values ) &&

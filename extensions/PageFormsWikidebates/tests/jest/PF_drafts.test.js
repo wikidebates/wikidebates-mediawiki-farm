@@ -612,3 +612,67 @@ test( 'unknown or ambiguous tree choices fail before modifying any fields', () =
 	draft.fields.find( ( field ) => field.name === 'Item[Tree]' ).value = 'Missing';
 	expect( () => mw.pageFormsDrafts.restore( context.$form, draft ) ).toThrow();
 } );
+
+function repeatedSelects() {
+	const $group = multiple();
+	for ( const [ kind, id ] of [ [ 'Instance', '0a' ], [ 'Starter', 'num' ] ] ) {
+		$( '<select multiple>' ).attr( {
+			id: 'input_' + ( kind === 'Instance' ? 13 : 14 ),
+			name: 'Quote[' + id + '][Page][]',
+			origname: 'Quote[Page]'
+		} ).append( '<option value="A">Alpha</option><option value="B">Beta</option>' )
+			.val( kind === 'Instance' ? [ 'A' ] : [] )
+			.appendTo( $group.find( '.multipleTemplate' + kind + ' .instanceMain' ) );
+	}
+	return $group;
+}
+
+test( 'captures a stable list name for both server-rendered and newly added instances', () => {
+	const $group = repeatedSelects();
+	const $added = $group.find( '.multipleTemplateAdder' ).addInstance( false );
+	expect( $added.length ).toBe( 1 );
+	$added.find( 'select' ).val( [ 'B' ] );
+	const items = mw.pageFormsDrafts.capture( context.$form ).groups[ 0 ].instances;
+	expect( items ).toHaveLength( 2 );
+	expect( items.map( ( item ) => item.fields[ 1 ].name ) ).toEqual( [ 'Quote[Page][]', 'Quote[Page][]' ] );
+	expect( items.map( ( item ) => item.fields[ 1 ].value ) ).toEqual( [ [ 'A' ], [ 'B' ] ] );
+} );
+
+test( 'restores legacy mixed list names to existing instances and the current starter', () => {
+	const $group = repeatedSelects();
+	const draft = mw.pageFormsDrafts.capture( context.$form );
+	const items = draft.groups[ 0 ].instances;
+	items[ 0 ].fields[ 1 ].name = 'Quote[Page]';
+	const second = JSON.parse( JSON.stringify( items[ 0 ] ) );
+	second.fields[ 0 ].value = 'Second';
+	second.fields[ 1 ].name = 'Quote[Page][]';
+	second.fields[ 1 ].value = [ 'B' ];
+	second.fields[ 1 ].options = [ { value: 'B', label: 'Beta' } ];
+	items.unshift( second );
+	mw.pageFormsDrafts.restore( context.$form, draft );
+	const $items = $group.find( '.multipleTemplateInstance' );
+	expect( $items ).toHaveLength( 2 );
+	expect( $items.map( function () { return [ $( this ).find( 'select' ).val() ]; } ).get() ).toEqual( [ [ 'B' ], [ 'A' ] ] );
+	expect( $items.eq( 0 ).find( 'textarea' ).val() ).toBe( 'Second' );
+	expect( mw.pageFormsDrafts.capture( context.$form ).groups[ 0 ].instances.map( ( item ) => item.fields[ 1 ].name ) )
+		.toEqual( [ 'Quote[Page][]', 'Quote[Page][]' ] );
+} );
+
+test.each( [ 'Quote[Other]', 'Other[Page]', 'Quote[Page][][]' ] )( 'rejects a different list identity %s without changing current values', ( name ) => {
+	const $group = repeatedSelects();
+	const draft = mw.pageFormsDrafts.capture( context.$form );
+	draft.groups[ 0 ].instances[ 0 ].fields[ 0 ].value = 'Do not write';
+	draft.groups[ 0 ].instances[ 0 ].fields[ 1 ].name = name;
+	expect( () => mw.pageFormsDrafts.restore( context.$form, draft ) ).toThrow( 'Form field schema changed' );
+	expect( $group.find( '.multipleTemplateInstance textarea' ).val() ).toBe( 'First' );
+	expect( $group.find( '.multipleTemplateInstance select' ).val() ).toEqual( [ 'A' ] );
+} );
+
+test( 'does not accept an extra list suffix on a single select', () => {
+	const $select = $( '<select name="Item[Kind]"><option value="one">One</option><option value="two">Two</option></select>' )
+		.appendTo( context.$form );
+	const draft = mw.pageFormsDrafts.capture( context.$form );
+	draft.fields.find( ( item ) => item.name === 'Item[Kind]' ).name = 'Item[Kind][]';
+	expect( () => mw.pageFormsDrafts.restore( context.$form, draft ) ).toThrow( 'Form field schema changed' );
+	expect( $select.val() ).toBe( 'one' );
+} );
