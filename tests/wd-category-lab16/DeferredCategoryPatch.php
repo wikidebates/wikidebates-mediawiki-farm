@@ -139,6 +139,32 @@ CODE
 			return [];
 		}
 		$services = \MediaWiki\MediaWikiServices::getInstance();
+		// In the ordinary single-title case, the fallback is already the
+		// submitted name. Only a distinct displaytitle needs read/visibility
+		// checks. Keep the existing mapping path for aliases and lists.
+		$singleLabel = null;
+		global $wgPageFormsUseDisplayTitle;
+		if ( $wgPageFormsUseDisplayTitle && count( $values ) === 1 &&
+			empty( $args['reverselookup'] ) &&
+			PFMappingUtils::getMappingType( $args, true ) === 'displaytitle' ) {
+			$value = $values[0];
+			$title = \MediaWiki\Title\Title::newFromText( $value );
+			if ( $title && !$title->isExternal() && !$title->hasFragment() &&
+				$title->getPrefixedText() === $value ) {
+				$properties = $services->getPageProps()->getProperties( $title, 'displaytitle' );
+				$display = $properties[$title->getArticleID()] ?? null;
+				if ( !is_string( $display ) ||
+					trim( str_replace( '&#160;', '', strip_tags( $display ) ) ) === '' ) {
+					return [];
+				}
+				// Exactly the same decoding and comparison as PFMappingUtils.
+				$display = htmlspecialchars_decode( $display );
+				if ( mb_strtolower( $display, 'UTF-8' ) === mb_strtolower( $value, 'UTF-8' ) ) {
+					return [];
+				}
+				$singleLabel = $display . ' (' . $value . ')';
+			}
+		}
 		$anonymous = $services->getUserFactory()->newAnonymous();
 		$authority = \MediaWiki\Context\RequestContext::getMain()->getAuthority();
 		$values = array_values( array_filter( $values, static function ( string $value ) use ( $services, $anonymous, $authority ): bool {
@@ -157,7 +183,9 @@ CODE
 		}
 		// Mapping is by exact key. Missing/renamed/invalid values keep their
 		// original text, and labels never become submitted values.
-		$mapped = PFMappingUtils::getMappedValuesForInput( $values, $args );
+		$mapped = $singleLabel !== null
+			? [ $values[0] => $singleLabel ]
+			: PFMappingUtils::getMappedValuesForInput( $values, $args );
 		$out = [];
 		foreach ( $values as $value ) {
 			if ( isset( $mapped[$value] ) && is_string( $mapped[$value] ) && $mapped[$value] !== '' ) {

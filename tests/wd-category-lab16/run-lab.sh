@@ -161,7 +161,7 @@ wfLoadExtension( 'PageFormsWikidebates' );
 PHP
 	"$PHP_BIN" -l "$conf" || return 1
 	# Explicit path to this language's isolated configuration on every run.
-	for role in seed 0 1 2 3; do
+	for role in seed 0 1 2 3 labels; do
 		printf '=== %s : %s ===\n' "$lang" "$role"
 		rc=0
 		labphp maintenance/run.php "$ROOT/LabCategoryForms.php" --conf="$conf" \
@@ -172,13 +172,25 @@ PHP
 		if [ "$rc" -ne 0 ]; then
 			echo "Failed; details in $LAB/$lang/$role-stderr.txt" >&2
 			# Stop after failed seed; other roles still independent.
-			if [ "$role" = seed ]; then return 1; fi
+			if [ "$role" = seed ] || [ "$role" = labels ]; then return 1; fi
 		fi
 	done
 }
 for lang in fr en; do
 	if run_lang "$lang"; then :; else echo "$lang setup or seed failed; other language may continue." >&2; fi
 done
+# Explicitly gate the added label experiment before running any HTTP tests.
+python3 - "$REPORT" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+for lang in ('fr', 'en'):
+	data = [json.loads(line) for line in (root / f'{lang}-labels.jsonl').read_text().splitlines() if line.strip()]
+	assert (root / f'{lang}-labels.exit').read_text().strip() == '0', lang
+	assert len([r for r in data if r.get('type') == 'label-case' and r.get('equal')]) == 15, lang
+	assert len([r for r in data if r.get('type') == 'label-benchmark' and r.get('equal')]) == 4, lang
+	assert data[-1].get('completed') is True, lang
+PY
 # Only the generated diagnostic reports; never DBs, passwords or configs.
 python3 "$ROOT/summarize-lab.py" "$REPORT" "$LAB.zip"
 chmod 600 "$LAB.zip"

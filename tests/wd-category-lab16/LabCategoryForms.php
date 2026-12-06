@@ -18,6 +18,8 @@ use Wikimedia\Rdbms\IDBAccessObject;
 require_once getenv( 'MW_INSTALL_PATH' ) . '/maintenance/Maintenance.php';
 require_once __DIR__ . '/FullFormProbePatch.php';
 require_once __DIR__ . '/ProbeDiagnostics.php';
+require_once __DIR__ . '/SelectedCategoryLabelsReference.php';
+require_once __DIR__ . '/SelectedCategoryLabelBenchmark.php';
 
 /** Never run against production: all edits target a newly installed private database. */
 final class LabCategoryForms extends Maintenance {
@@ -40,7 +42,7 @@ final class LabCategoryForms extends Maintenance {
 		$this->addOption( 'lab-root', 'Private root of the newly installed lab.', true, true );
 		$this->addOption( 'language', 'fr/en', true, true );
 		$this->addOption( 'fixtures', 'Verified fixture JSON.', true, true );
-		$this->addOption( 'role', 'seed or numeric role index 0..3.', true, true );
+		$this->addOption( 'role', 'seed, labels or numeric role index 0..3.', true, true );
 	}
 
 	private static function check( bool $ok, string $reason ): void {
@@ -357,6 +359,16 @@ final class LabCategoryForms extends Maintenance {
 			$this->guard();
 			$role = $this->getOption( 'role' );
 			if ( $role === 'seed' ) { $this->seed(); }
+			elseif ( $role === 'labels' ) {
+				$this->stage = 'selected-labels';
+				RequestContext::getMain()->setUser( $this->user );
+				RequestContext::getMain()->setTitle( Title::newFromText( 'WD catalogue 001' ) );
+				SelectedCategoryLabelBenchmark::run(
+					$this->services,
+					fn ( Title $title, string $text ): int => $this->save( $title, $text ),
+					fn ( array $record ) => $this->emit( $record )
+				);
+			}
 			else { self::check( preg_match( '/^[0-3]$/D', $role ) === 1, 'Invalid role.' ); $this->runRole( (int)$role ); }
 			$this->emit( [ 'type' => 'summary', 'completed' => true, 'production_writes' => false, 'http_submission' => false ] );
 			return true;
