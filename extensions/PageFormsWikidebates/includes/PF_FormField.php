@@ -149,6 +149,7 @@ class PFFormField {
 	}
 
 	public function getPossibleValues() {
+		$this->ensureDeferredCategoryValues();
 		if ( $this->mPossibleValues != null ) {
 			return $this->mPossibleValues;
 		} else {
@@ -442,37 +443,28 @@ class PFFormField {
 			}
 		}
 
-		$f->setPossibleValues( $valuesSourceType, $valuesSource, $values, $cargo_table, $cargo_field, $cargo_where );
-
-		$mappingType = PFMappingUtils::getMappingType( $f->mFieldArgs, $f->mUseDisplayTitle );
-		if ( $mappingType !== null && !empty( $f->mPossibleValues ) ) {
-			// If we're going to be mapping values, we need to have
-			// the exact page name - and if these values come from
-			// "values from namespace", the namespace prefix was
-			// not included, so we need to add it now.
-			if ( $valuesSourceType == 'namespace' ) {
-				if ( $valuesSource != '' && $valuesSource != 'Main' ) {
-					foreach ( $f->mPossibleValues as $index => &$value ) {
-						$value = $valuesSource . ':' . $value;
-					}
-				}
-			}
-
-			$mappedValuesKey = json_encode( $f->mFieldArgs ) . $mappingType;
-			if ( array_key_exists( $mappedValuesKey, self::$mappedValuesCache ) ) {
-				$f->mPossibleValues = self::$mappedValuesCache[$mappedValuesKey];
-			} else {
-				$f->mPossibleValues = PFMappingUtils::getMappedValuesForInput( $f->mPossibleValues, $f->mFieldArgs );
-				self::$mappedValuesCache[$mappedValuesKey] = $f->mPossibleValues;
-			}
-
-			// If the number of possible values is greater than the max values to retrieve, set reverselookup to true.
-			// This enforces the use of the remote autocomplete feature for larger fields and prevents
-			// the form from loading slowly.
-			if ( count( $f->mPossibleValues ) >= PFValuesUtils::getMaxValuesToRetrieve() ) {
-				$f->setFieldArg( 'reverselookup', true );
-			}
-
+		// Ordinary remote category widgets do not need a catalogue.
+		// Keep explicit catalogue consumers and nonordinary inputs unchanged.
+		$canDeferCategory = $valuesSourceType === 'category' && is_string( $valuesSource ) &&
+			trim( $valuesSource ) !== '' && !preg_match( '/[{}\[\]<>|]/', $valuesSource ) &&
+			$values === null && $categoryFromTemplate === null && $namespaceFromTemplate === null &&
+			$cargo_table === null && $cargo_field === null && $cargo_where === null &&
+			$semantic_property === null && in_array( $f->template_field->getSemanticProperty(), [ null, '' ], true ) &&
+			( !method_exists( $template_in_form, 'getDisplay' ) ||
+				!in_array( $template_in_form->getDisplay(), [ 'spreadsheet', 'calendar' ], true ) ) &&
+			!$form_is_disabled && !$f->mIsRestricted && !$f->mIsHidden && !$show_on_select &&
+			in_array( $f->mInputType, [ 'tokens', 'combobox' ], true ) &&
+			!array_diff( array_keys( $f->mFieldArgs ), [
+				'input type', 'values from category', 'max values', 'size', 'delimiter',
+				'mandatory', 'placeholder', 'list', 'existing values only', 'class',
+				'default', 'preload', 'maxlength', 'remote autocompletion'
+			] );
+		$possibleValueArgs = [ $valuesSourceType, $valuesSource, $values, $cargo_table, $cargo_field, $cargo_where ];
+		$f->mCanonicalCategoryEligible = $canDeferCategory;
+		if ( $canDeferCategory && true ) {
+			$f->mDeferredCategoryValues = $possibleValueArgs;
+		} else {
+			$f->initializePossibleValuesAndMapping( ...$possibleValueArgs );
 		}
 
 		if ( $template_in_form->allowsMultiple() ) {
@@ -498,6 +490,138 @@ class PFFormField {
 		}
 
 		return $f;
+	}
+
+	/** @var array|null Arguments of a not-yet-needed remote category catalogue. */
+	private bool $mCanonicalCategoryEligible = false;
+	private $mDeferredCategoryValues = null;
+
+	private const WD_CATEGORY_READY = 'wd-category-title-v2';
+	private const WD_CATEGORY_PENDING = 'wd-category-pending-v2:';
+
+	/** The exact values emitted by the candidate widgets, before JS initializes. */
+	private static function wdCategoryRenderedValues( $value, string $input, string $delimiter, int $maximum = 0 ): array {
+		if ( $input === 'tokens' ) {
+			if ( $delimiter === '' ) {
+				throw new RuntimeException( 'Empty delimiter' );
+			}
+			if ( is_array( $value ) ) {
+				$value = implode( $delimiter, $value );
+			}
+			if ( $maximum === 1 ) {
+				$value = trim( (string)$value );
+				return $value === '' ? [] : [ $value ];
+			}
+			return array_values( array_filter( array_map( 'trim', explode( $delimiter, (string)$value ) ),
+				static fn ( string $v ): bool => $v !== '' ) );
+		}
+		if ( $input !== 'combobox' ) {
+			throw new RuntimeException( 'Unexpected category widget' );
+		}
+		$value = is_array( $value ) ? (string)( array_key_first( $value ) ?? '' ) : (string)$value;
+		return $value === '' ? [] : [ $value ];
+	}
+
+	private static function wdCategoryDigest( array $values ): string {
+		return hash( 'sha256', json_encode( $values,
+			JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) );
+	}
+
+	private static function wdCategoryPending( $value, string $input, string $delimiter, int $maximum = 0 ): string {
+		return self::WD_CATEGORY_PENDING . self::wdCategoryDigest( self::wdCategoryRenderedValues( $value, $input, $delimiter, $maximum ) );
+	}
+
+	/** Strict wire representation of an HTML select, not an arbitrary PF autoedit request. */
+	private static function wdCategorySubmittedValues( $value, string $input ): array {
+		if ( $input === 'tokens' ) {
+			if ( $value === null ) {
+				return [];
+			}
+			if ( !is_array( $value ) ) {
+				throw new RuntimeException( 'Unexpected tokens submission' );
+			}
+			$out = [];
+			foreach ( $value as $key => $item ) {
+				if ( $key === 'is_list' && $item === '1' ) {
+					continue;
+				}
+				if ( !is_int( $key ) || !is_string( $item ) || $item === '' ) {
+					throw new RuntimeException( 'Unexpected tokens submission' );
+				}
+				$out[] = $item;
+			}
+			return $out;
+		}
+		if ( $input !== 'combobox' || ( $value !== null && !is_string( $value ) ) ) {
+			throw new RuntimeException( 'Unexpected combobox submission' );
+		}
+		return $value === null || $value === '' ? [] : [ $value ];
+	}
+
+	/** true = preserve canonical IDs; false = use the historical mapping. Never guess from a label. */
+	private static function wdCategoryCanonical( $marker, $value, string $input, bool $eligible ): bool {
+		if ( $marker === null || $marker === 'true' || $marker === true ) {
+			return false;
+		}
+		if ( !is_string( $marker ) || !str_starts_with( $marker, 'wd-category-' ) ) {
+			return false;
+		}
+		if ( !$eligible ) {
+			throw new RuntimeException( 'Category field changed; reload the form before saving.' );
+		}
+		$values = self::wdCategorySubmittedValues( $value, $input );
+		if ( $marker === self::WD_CATEGORY_READY ) {
+			return true;
+		}
+		if ( preg_match( '/^wd-category-pending-v2:[a-f0-9]{64}$/D', $marker ) &&
+			hash_equals( self::WD_CATEGORY_PENDING . self::wdCategoryDigest( $values ), $marker ) ) {
+			return true;
+		}
+		throw new RuntimeException( 'Category input protocol mismatch; reload the form before saving.' );
+	}
+
+
+	private function ensureDeferredCategoryValues() {
+		if ( $this->mDeferredCategoryValues !== null ) {
+			$args = $this->mDeferredCategoryValues;
+			$this->mDeferredCategoryValues = null;
+			$this->initializePossibleValuesAndMapping( ...$args );
+		}
+	}
+
+	private function initializePossibleValuesAndMapping( $valuesSourceType, $valuesSource, $values, $cargo_table, $cargo_field, $cargo_where ) {
+		$this->setPossibleValues( $valuesSourceType, $valuesSource, $values, $cargo_table, $cargo_field, $cargo_where );
+
+		$mappingType = PFMappingUtils::getMappingType( $this->mFieldArgs, $this->mUseDisplayTitle );
+		if ( $mappingType !== null && !empty( $this->mPossibleValues ) ) {
+			// If we're going to be mapping values, we need to have
+			// the exact page name - and if these values come from
+			// "values from namespace", the namespace prefix was
+			// not included, so we need to add it now.
+			if ( $valuesSourceType == 'namespace' ) {
+				if ( $valuesSource != '' && $valuesSource != 'Main' ) {
+					foreach ( $this->mPossibleValues as $index => &$value ) {
+						$value = $valuesSource . ':' . $value;
+					}
+				}
+			}
+
+			$mappedValuesKey = json_encode( $this->mFieldArgs ) . $mappingType;
+			if ( array_key_exists( $mappedValuesKey, self::$mappedValuesCache ) ) {
+				$this->mPossibleValues = self::$mappedValuesCache[$mappedValuesKey];
+			} else {
+				$this->mPossibleValues = PFMappingUtils::getMappedValuesForInput( $this->mPossibleValues, $this->mFieldArgs );
+				self::$mappedValuesCache[$mappedValuesKey] = $this->mPossibleValues;
+			}
+
+			// If the number of possible values is greater than the max values to retrieve, set reverselookup to true.
+			// This enforces the use of the remote autocomplete feature for larger fields and prevents
+			// the form from loading slowly.
+			if ( count( $this->mPossibleValues ) >= PFValuesUtils::getMaxValuesToRetrieve() ) {
+				$this->setFieldArg( 'reverselookup', true );
+			}
+
+		}
 	}
 
 	private function setPossibleValues( $valuesSourceType, $valuesSource, $values, $cargo_table, $cargo_field, $cargo_where ) {
@@ -645,6 +769,25 @@ class PFFormField {
 				}
 			}
 
+			// A pending marker is checked even for an empty or removed value.
+			// A decoder-only rollback also recognizes v2, independently of deferral.
+			if ( $form_submitted ) {
+				$marker = $template_instance_query_values['map_field'][$field_name] ?? null;
+				if ( is_string( $marker ) && str_starts_with( $marker, 'wd-category-' ) ) {
+					if ( self::wdCategoryCanonical( $marker, $field_query_val, $this->mInputType, $this->mCanonicalCategoryEligible ) ) {
+						// The validated wire values are already canonical. Avoid
+						// the legacy array-to-checkbox conversion heuristic.
+						$canonicalValues = self::wdCategorySubmittedValues( $field_query_val, $this->mInputType );
+						$maximum = (int)( $this->mFieldArgs['max values'] ?? 0 );
+						if ( $this->mInputType === 'tokens' && $maximum > 0 && count( $canonicalValues ) > $maximum ) {
+							throw new RuntimeException( 'Too many category values; reload the form before saving.' );
+						}
+						return implode( $delimiter . ' ', $canonicalValues );
+					}
+				} elseif ( $this->mDeferredCategoryValues !== null && $marker !== null ) {
+					$this->ensureDeferredCategoryValues();
+				}
+			}
 			if ( $form_submitted && $field_query_val != '' ) {
 				$map_field = false;
 				if ( array_key_exists( 'map_field', $template_instance_query_values ) &&
@@ -736,6 +879,9 @@ class PFFormField {
 	 * @return string|string[]
 	 */
 	public function valueStringToLabels( $valueString, $delimiter, $formSubmitted ) {
+		if ( $this->mDeferredCategoryValues !== null ) {
+			return $valueString;
+		}
 		if ( $valueString === null || trim( $valueString ) === '' ||
 			$this->mPossibleValues === null ) {
 			return $valueString;
@@ -802,11 +948,11 @@ class PFFormField {
 			$this->hasFieldArg( 'mapping property' ) ||
 			( $this->hasFieldArg( 'mapping cargo table' ) &&
 			$this->hasFieldArg( 'mapping cargo field' ) ) ||
-			$this->mUseDisplayTitle ) {
+			$this->mUseDisplayTitle || $this->mDeferredCategoryValues !== null ) {
 			if ( $this->hasFieldArg( 'part_of_multiple' ) ) {
-				$text .= Html::hidden( $template_name . '[num][map_field][' . $field_name . ']', 'true' );
+				$text .= Html::hidden( $template_name . '[num][map_field][' . $field_name . ']', $this->mDeferredCategoryValues !== null ? self::wdCategoryPending( $cur_value, $this->mInputType, (string)( $this->mFieldArgs['delimiter'] ?? ',' ), (int)( $this->mFieldArgs['max values'] ?? 0 ) ) : 'true' );
 			} else {
-				$text .= Html::hidden( $template_name . '[map_field][' . $field_name . ']', 'true' );
+				$text .= Html::hidden( $template_name . '[map_field][' . $field_name . ']', $this->mDeferredCategoryValues !== null ? self::wdCategoryPending( $cur_value, $this->mInputType, (string)( $this->mFieldArgs['delimiter'] ?? ',' ), (int)( $this->mFieldArgs['max values'] ?? 0 ) ) : 'true' );
 			}
 		}
 
@@ -1031,7 +1177,11 @@ class PFFormField {
 		$other_args = $this->mFieldArgs;
 		// a value defined for the form field should always supersede
 		// the coresponding value for the template field
-		if ( $this->mPossibleValues != null ) {
+		if ( $this->mDeferredCategoryValues !== null ) {
+			$other_args['possible_values'] = [];
+			$other_args['wd canonical category'] = true;
+			$other_args['wd category display title'] = $this->mUseDisplayTitle;
+		} elseif ( $this->mPossibleValues != null ) {
 			$other_args['possible_values'] = $this->mPossibleValues;
 		} else {
 			$other_args['possible_values'] = $this->template_field->getPossibleValues();
