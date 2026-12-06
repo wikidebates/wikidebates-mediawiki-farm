@@ -54,7 +54,7 @@ $wgShowExceptionDetails = true;
 PHP
 	(
 		cd "$CORE"
-		exec env -i HOME="$LAB/home" PATH="$PATH" LANG=C.UTF-8 LC_ALL=C.UTF-8 MW_INSTALL_PATH="$CORE" MW_CONFIG_FILE="$conf" "$PHP" -S 127.0.0.1:8765 -t "$CORE"
+		exec env -i HOME="$LAB/home" PATH="$PATH" LANG=C.UTF-8 LC_ALL=C.UTF-8 MW_INSTALL_PATH="$CORE" MW_CONFIG_FILE="$conf" "$PHP" -d opcache.enable_cli=0 -d opcache.enable=0 -S 127.0.0.1:8765 -t "$CORE"
 	) > "$LAB/$lang/http-server-private.log" 2>&1 &
 	server_pid=$!
 	ready=0
@@ -71,6 +71,7 @@ PHP
 		exit 1
 	fi
 	"$RUNNER_TEMP/wd-category-browser/bin/python" "$ROOT/http-browser.py" "$LAB" "$lang" "$OUT" || rc=1
+	"$RUNNER_TEMP/wd-category-browser/bin/python" "$ROOT/http-compat.py" "$LAB" "$lang" "$OUT" || rc=1
 	cleanup
 	server_pid=''
 done

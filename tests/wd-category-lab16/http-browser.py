@@ -185,15 +185,17 @@ def run_case(browser, index, role):
 	return record
 
 
-with sync_playwright() as pw:
-	executable = shutil.which('google-chrome') or shutil.which('chromium')
-	assert executable, 'No Chromium-compatible browser found on hosted runner'
-	browser = pw.chromium.launch(executable_path=executable, headless=True, args=['--no-sandbox'])
-	records = []
-	try:
-		for i, role in enumerate(fixture['forms']):
-			records.append(run_case(browser, i, role))
-			(out / (lang + '.json')).write_text(json.dumps(records, ensure_ascii=False, indent='\t') + '\n')
-	finally:
-		browser.close()
-assert len(records) == 4 and all(r['completed'] for r in records), 'HTTP integration failed'
+
+if __name__ == '__main__':
+	with sync_playwright() as pw:
+		executable = shutil.which('google-chrome') or shutil.which('chromium')
+		assert executable, 'No Chromium-compatible browser found on hosted runner'
+		browser = pw.chromium.launch(executable_path=executable, headless=True, args=['--no-sandbox'])
+		records = []
+		try:
+			for i, role in enumerate(fixture['forms']):
+				records.append(run_case(browser, i, role))
+				(out / (lang + '.json')).write_text(json.dumps(records, ensure_ascii=False, indent='\t') + '\n')
+		finally:
+			browser.close()
+	assert len(records) == 4 and all(r['completed'] for r in records), 'HTTP integration failed'
