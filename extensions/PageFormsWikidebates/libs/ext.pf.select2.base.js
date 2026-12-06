@@ -159,6 +159,29 @@
 			};
 		},
 
+		// Confirm only after the actual canonical widget has initialized. A field
+		// not initialized (lazy widget or stale JS) keeps its pending marker.
+		confirmCanonicalCategoryValues: function ( element ) {
+			if ( element.attr( 'data-wd-category-title' ) !== 'v2' ||
+				element.attr( 'autocompletedatatype' ) !== 'category' || !element.data( 'select2' ) ||
+				!mw.pageFormsDrafts || mw.pageFormsDrafts.categoryWireVersion !== 2 ) {
+				return false;
+			}
+			const match = /^(.*)\[([^\[\]]+)\](?:\[\])?$/.exec( element.attr( 'name' ) || '' );
+			if ( !match ) {
+				return false;
+			}
+			const expected = match[1] + '[map_field][' + match[2] + ']';
+			const form = element[ 0 ].form;
+			const marker = form && form.elements.namedItem( expected );
+			if ( !marker || marker.name !== expected || marker.type !== 'hidden' ||
+				!/^wd-category-pending-v2:[a-f0-9]{64}$/.test( marker.value ) ) {
+				return false;
+			}
+			marker.value = 'wd-category-title-v2';
+			return true;
+		},
+
 		getCurrentElement: function() {
 			if ( this.$element && this.$element.length ) {
 				return this.$element;

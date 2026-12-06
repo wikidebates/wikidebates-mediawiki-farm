@@ -159,6 +159,8 @@
 				reject( new Error( 'Form preparation timed out' ) );
 			}, 30000 );
 			mw.pageFormsActivateVEFields()
+				.then( () => active && mw.pageFormsDrafts && typeof mw.pageFormsDrafts.prepareCategoryFields === 'function' ?
+					mw.pageFormsDrafts.prepareCategoryFields( $form ) : undefined )
 				.then( () => active && mw.pageFormsDependencies ? mw.pageFormsDependencies.settle( $form ) : undefined )
 				.then( () => active ? window.validateAll() : false )
 				.then( resolve, reject );

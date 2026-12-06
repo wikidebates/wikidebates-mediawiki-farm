@@ -62,6 +62,9 @@
 			element.setAutocompleteForDependentField( this.partOfMultiple( element ) );
 		} );
 
+		if ( typeof this.confirmCanonicalCategoryValues === 'function' ) {
+			this.confirmCanonicalCategoryValues( element );
+		}
 		return element;
 	};
 

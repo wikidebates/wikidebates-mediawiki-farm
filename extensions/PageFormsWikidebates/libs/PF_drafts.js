@@ -2,7 +2,7 @@
 ( function ( $, mw ) {
 	'use strict';
 
-	const drafts = mw.pageFormsDrafts = {};
+	const drafts = mw.pageFormsDrafts = { categoryWireVersion: 2 };
 	const ttl = 7 * 24 * 60 * 60 * 1000;
 	const maxBytes = 1024 * 1024;
 	const maxInstances = 500;
@@ -46,7 +46,24 @@
 	}
 
 	function nameOf( field ) {
-		return ( $( field ).attr( 'origname' ) || field.name || '' ).replace( /^([^\[]+)\[(?:num|\d+[ab])\]/, '$1' );
+		const normalize = ( name ) => name.replace( /^([^\[]+)\[(?:num|\d+[ab])\]/, '$1' );
+		const name = normalize( $( field ).attr( 'origname' ) || field.name || '' );
+		const submitted = normalize( field.name || '' );
+		// The PHP-rendered tokens input omits [] from origName, while
+		// addInstance() retains it. Keep the actual list name in both cases.
+		return field.type === 'select-multiple' && submitted === name + '[]' ? submitted : name;
+	}
+
+	function matchesFieldName( field, savedName ) {
+		const name = nameOf( field );
+		if ( savedName === name ) {
+			return true;
+		}
+		// Recover older drafts with the missing list suffix, but only for
+		// a real multiple select with the exact same submitted field name.
+		return field.type === 'select-multiple' && name.endsWith( '[]' ) &&
+			( field.name || '' ).replace( /^([^\[]+)\[(?:num|\d+[ab])\]/, '$1' ) === name &&
+			savedName === name.slice( 0, -2 );
 	}
 
 	function ownFields( $scope, starter = false ) {
@@ -73,6 +90,32 @@
 		} ).first();
 	}
 
+	// Old tokens stored display labels as option values. Do not silently restore
+	// them into canonical inputs. Existing draft recovery keeps incompatible
+	// records exportable, rather than deleting or guessing their contents.
+	function categoryMarker( element ) {
+		const match = /^(.*)\[([^\[\]]+)\](?:\[\])?$/.exec( element.name || '' );
+		if ( !match ) { return null; }
+		const expected = match[1] + '[map_field][' + match[2] + ']';
+		const marker = element.form && element.form.elements.namedItem( expected );
+		return marker && marker.name === expected && marker.type === 'hidden' ? marker : null;
+	}
+
+	function categoryValueProtocol( element ) {
+		const field = $( element );
+		if ( element.tagName !== 'SELECT' || field.attr( 'autocompletedatatype' ) !== 'category' ||
+			!field.is( '.pfTokens, .pfComboBox' ) || field.attr( 'data-wd-category-title' ) !== 'v2' ) {
+			return undefined;
+		}
+		const marker = categoryMarker( element );
+		if ( !marker ) { return 'unconfirmed-v2'; }
+		if ( marker.value === 'wd-category-title-v2' ||
+			( /^wd-category-pending-v2:[a-f0-9]{64}$/.test( marker.value ) && !field.data( 'select2' ) ) ) {
+			return 'v2';
+		}
+		return 'unconfirmed-v2';
+	}
+
 	drafts.capture = function ( $scope, depth = 0, quota = { remaining: maxInstances } ) {
 		if ( depth > maxDepth ) {
 			throw new Error( 'Draft nesting limit' );
@@ -80,6 +123,8 @@
 		return {
 			fields: ownFields( $scope ).map( function () {
 				const result = { name: nameOf( this ), type: this.type, value: mw.pageFormsEditState.read( this, false ) };
+				const wire = categoryValueProtocol( this );
+				if ( wire !== undefined ) { result.categoryValueProtocol = wire; }
 				if ( this.tagName === 'SELECT' ) {
 					result.options = $( this ).find( 'option:selected' ).map( function () {
 						return { value: this.value, label: this.textContent };
@@ -138,7 +183,7 @@
 	}
 
 	function validateField( element, saved ) {
-		if ( !saved || saved.name !== nameOf( element ) || saved.type !== element.type ) {
+		if ( !saved || saved.type !== element.type || !matchesFieldName( element, saved.name ) ) {
 			throw new Error( 'Form field schema changed' );
 		}
 		if ( element.type === 'hidden' ) {
@@ -176,6 +221,10 @@
 			throw new Error( 'Invalid saved value' );
 		}
 		if ( element.tagName === 'SELECT' ) {
+			const wire = categoryValueProtocol( element );
+			if ( wire !== saved.categoryValueProtocol || wire === 'unconfirmed-v2' ) {
+				throw new Error( 'Category draft value protocol changed; manual recovery required' );
+			}
 			if ( !Array.isArray( saved.options ) || !saved.options.every( ( option ) => option && typeof option.value === 'string' && typeof option.label === 'string' ) ) {
 				throw new Error( 'Invalid saved choices' );
 			}
@@ -251,6 +300,12 @@
 		ownFields( $scope ).each( function ( index ) {
 			const $field = $( this );
 			const item = saved.fields[ index ];
+			// A restored value may differ from the server's pending digest even
+			// if the widget has never been initialized (offscreen / new instance).
+			if ( item.categoryValueProtocol === 'v2' &&
+				JSON.stringify( $field.val() ) !== JSON.stringify( item.value ) ) {
+				$field.data( 'wdCategoryDraftRestored', true );
+			}
 			replaceEditor( $field );
 			if ( this.type === 'checkbox' || this.type === 'radio' ) {
 				$field.prop( 'checked', item.value.checked );
@@ -333,6 +388,30 @@
 			}
 			mw.pageFormsEditState.touch( $form );
 		}
+	};
+
+	// Called by shared form preparation before serialization. Only changed
+	// restored canonical fields need initialization; untouched lazy fields
+	// keep their pending digest and incur no widget or autocomplete work.
+	drafts.prepareCategoryFields = async function ( $form ) {
+		const fields = $form.find( 'select[data-wd-category-title="v2"]' ).filter( function () {
+			return $( this ).data( 'wdCategoryDraftRestored' ) && !this.disabled &&
+				!$( this ).closest( '.multipleTemplateStarter, .pf-removed-instance' ).length;
+		} ).get();
+		await Promise.all( fields.map( async ( element ) => {
+			let marker = categoryMarker( element );
+			if ( marker && marker.value === 'wd-category-title-v2' ) {
+				return;
+			}
+			if ( !marker || !mw.pageFormsLazyWidgets || typeof mw.pageFormsLazyWidgets.run !== 'function' ) {
+				throw new Error( 'Canonical category draft field is not ready' );
+			}
+			await mw.pageFormsLazyWidgets.run( element );
+			marker = categoryMarker( element );
+			if ( !marker || marker.value !== 'wd-category-title-v2' ) {
+				throw new Error( 'Canonical category draft field is not ready' );
+			}
+		} ) );
 	};
 
 	function parseRecord( text, identity, context ) {

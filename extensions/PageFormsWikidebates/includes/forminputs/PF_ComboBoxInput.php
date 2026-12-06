@@ -36,6 +36,81 @@ class PFComboBoxInput extends PFFormInput {
 	 * @param array $other_args
 	 * @return string
 	 */
+	private static function wdSelectedCategoryLabels( array $values, array $args ): array {
+		if ( empty( $args['wd category display title'] ) || !$values ) {
+			return [];
+		}
+		$values = array_values( array_unique( array_filter( $values,
+			static fn ( $value ) => is_string( $value ) && $value !== '' ) ) );
+		if ( !$values ) {
+			return [];
+		}
+		$services = \MediaWiki\MediaWikiServices::getInstance();
+		// In the ordinary single-title case, the fallback is already the
+		// submitted name. Only a distinct displaytitle needs read/visibility
+		// checks. Keep the existing mapping path for aliases and lists.
+		$singleLabel = null;
+		global $wgPageFormsUseDisplayTitle;
+		if ( $wgPageFormsUseDisplayTitle && count( $values ) === 1 &&
+			empty( $args['reverselookup'] ) &&
+			PFMappingUtils::getMappingType( $args, true ) === 'displaytitle' ) {
+			$value = $values[0];
+			$title = \MediaWiki\Title\Title::newFromText( $value );
+			if ( $title && !$title->isExternal() && !$title->hasFragment() &&
+				$title->getPrefixedText() === $value ) {
+				$properties = $services->getPageProps()->getProperties( $title, 'displaytitle' );
+				$display = $properties[$title->getArticleID()] ?? null;
+				if ( !is_string( $display ) ||
+					trim( str_replace( '&#160;', '', strip_tags( $display ) ) ) === '' ) {
+					return [];
+				}
+				// Exactly the same decoding and comparison as PFMappingUtils.
+				$display = htmlspecialchars_decode( $display );
+				if ( mb_strtolower( $display, 'UTF-8' ) === mb_strtolower( $value, 'UTF-8' ) ) {
+					return [];
+				}
+				$singleLabel = $display . ' (' . $value . ')';
+			}
+		}
+		$anonymous = $services->getUserFactory()->newAnonymous();
+		$authority = \MediaWiki\Context\RequestContext::getMain()->getAuthority();
+		$values = array_values( array_filter( $values, static function ( string $value ) use ( $services, $anonymous, $authority ): bool {
+			$title = \MediaWiki\Title\Title::newFromText( $value );
+			if ( !$title || $title->isExternal() || $title->hasFragment() ||
+				!$services->getPermissionManager()->userCan( 'read', $anonymous, $title ) ||
+				!$authority->authorizeRead( 'read', $title ) ) {
+				return false;
+			}
+			$revision = $services->getRevisionLookup()->getRevisionByTitle( $title, 0,
+				\Wikimedia\Rdbms\IDBAccessObject::READ_LATEST );
+			return $revision && $revision->getVisibility() === 0;
+		} ) );
+		if ( !$values ) {
+			return [];
+		}
+		// Mapping is by exact key. Missing/renamed/invalid values keep their
+		// original text, and labels never become submitted values.
+		$mapped = $singleLabel !== null
+			? [ $values[0] => $singleLabel ]
+			: PFMappingUtils::getMappedValuesForInput( $values, $args );
+		$out = [];
+		foreach ( $values as $value ) {
+			if ( isset( $mapped[$value] ) && is_string( $mapped[$value] ) && $mapped[$value] !== '' ) {
+				$out[$value] = $mapped[$value];
+			}
+		}
+		// getLabelsForTitles() in the installed Page Forms already appends
+		// the real title. Do not append the same suffix a second time.
+		foreach ( $out as $value => &$label ) {
+			$suffix = ' (' . $value . ')';
+			if ( $label !== $value && !str_ends_with( $label, $suffix ) ) {
+				$label .= $suffix;
+			}
+		}
+		unset( $label );
+		return $out;
+	}
+
 	public static function getHTML( $cur_value, string $input_name, bool $is_mandatory, bool $is_disabled, array $other_args ) {
 		global $wgPageFormsTabIndex, $wgPageFormsFieldNum, $wgPageFormsEDSettings;
 		// $cur_value may be a simple string or an array,
@@ -51,6 +126,11 @@ class PFComboBoxInput extends PFFormInput {
 			}
 		} else {
 			$cur_label = $cur_value;
+		}
+
+		if ( !empty( $other_args['wd canonical category'] ) && is_string( $cur_value ) && $cur_value !== '' ) {
+			$wdLabels = self::wdSelectedCategoryLabels( [ $cur_value ], $other_args );
+			$cur_label = $wdLabels[$cur_value] ?? $cur_value;
 		}
 
 		$className = 'pfComboBox';
@@ -135,6 +215,10 @@ class PFComboBoxInput extends PFFormInput {
 		if ( $remoteDataType !== null ) {
 			$inputAttrs['autocompletedatatype'] = $remoteDataType;
 		}
+		if ( !empty( $other_args['wd canonical category'] ) ) {
+			$inputAttrs['data-wd-category-title'] = 'v2';
+		}
+
 		if ( array_key_exists( 'mapping property', $other_args ) ) {
 			$inputAttrs['mappingproperty'] = $other_args['mapping property'];
 		}

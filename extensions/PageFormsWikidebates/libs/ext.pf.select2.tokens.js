@@ -46,7 +46,81 @@ const Sortable = require( 'ext.pageforms.sortable' );
 	 * @param {jQuery} element
 	 *
 	 */
+	tokens_proto.usesCanonicalCategoryValues = function () {
+		const element = this.getCurrentElement();
+		return element.attr( 'data-wd-category-title' ) === 'v2' &&
+			element.attr( 'autocompletedatatype' ) === 'category';
+	};
+
+	// Never infer a page name from a displayed label. The actual choice ID
+	// is retained on the DOM containers by the Select2 templates below.
+	tokens_proto.rememberCategoryChoice = function ( result, container, isSelection ) {
+		if ( this.usesCanonicalCategoryValues() && container && result &&
+			typeof result.id === 'string' && result.id !== '' ) {
+			if ( isSelection ) {
+				$( container ).attr( 'data-wd-category-value', result.id );
+			} else {
+				$( container ).data( 'wdCategoryResult', result );
+			}
+		}
+	};
+
+	// A sort must be a complete permutation of the selected canonical IDs.
+	// If the UI has been rebuilt and the metadata is incomplete, do nothing.
+	tokens_proto.reorderCategoryChoices = function ( element, choices ) {
+		const selected = element.val() || [];
+		const order = [];
+		choices.each( function () {
+			order.push( $( this ).attr( 'data-wd-category-value' ) );
+		} );
+		if ( order.length !== selected.length || new Set( order ).size !== order.length ||
+			!order.every( ( id ) => selected.includes( id ) ) ) {
+			element.trigger( 'change.select2' );
+			return false;
+		}
+		const options = new Map();
+		element.find( 'option:selected' ).each( function () {
+			options.set( this.value, this );
+		} );
+		if ( options.size !== selected.length || !order.every( ( id ) => options.has( id ) ) ) {
+			return false;
+		}
+		order.forEach( ( id ) => element.append( options.get( id ) ) );
+		element.trigger( 'change' );
+		return true;
+	};
+
+	tokens_proto.chooseHighlightedCategoryResult = function ( inputData ) {
+		const highlighted = inputData.$results.find( '.select2-results__option--highlighted' ).first();
+		const result = highlighted.data( 'wdCategoryResult' );
+		if ( !result || typeof result.id !== 'string' || result.id === '' || result.disabled || result.loading ) {
+			return false;
+		}
+		const element = this.getCurrentElement();
+		const selected = element.val() || [];
+		const maximum = Number( element.attr( 'maxvalues' ) );
+		if ( selected.includes( result.id ) || ( maximum > 0 && selected.length >= maximum ) ) {
+			return false;
+		}
+		// Use Select2's selection event path (including selection limits).
+		inputData.trigger( 'select', { data: result } );
+		return true;
+	};
+
+	tokens_proto.editCategoryChoice = function ( element, target, inputData ) {
+		const choice = $( target ).closest( 'li.select2-selection__choice' );
+		const id = choice.attr( 'data-wd-category-value' );
+		const current = element.val() || [];
+		if ( typeof id !== 'string' || !current.includes( id ) ) {
+			return false;
+		}
+		element.val( current.filter( ( value ) => value !== id ) ).trigger( 'change' );
+		inputData.$container.find( '.select2-search__field' ).val( id ).trigger( 'input' ).focus();
+		return true;
+	};
+
 	tokens_proto.apply = function( element ) {
+		const self = this;
 		this.$element = element;
 		if ( element.data( 'select2' ) ) {
 			return;
@@ -87,6 +161,11 @@ const Sortable = require( 'ext.pageforms.sortable' );
 			// to match what's in the <ul>.
 			// Is there a simpler way to do this?
 			onEnd: function(event, dragEvent) {
+				if ( self.usesCanonicalCategoryValues() ) {
+					self.reorderCategoryChoices( element,
+						tokensUL.find( 'li.select2-selection__choice' ).not( '.sortable-ghost' ) );
+					return;
+				}
 				const newTokensOrder = [];
 				tokensUL.find('li.select2-selection__choice').not('.sortable-ghost').each( function() {
 					// Remove the "x" from the beginning of
@@ -142,6 +221,10 @@ const Sortable = require( 'ext.pageforms.sortable' );
 				return ;
 			}
 			if ( e.key === 'Tab' ) {
+				if ( self.usesCanonicalCategoryValues() ) {
+					self.chooseHighlightedCategoryResult( inputData );
+					return;
+				}
 				let rawValue = "";
 				let checkIfPresent = false;
 				const valHighlighted = inputData.$results.find('.select2-results__option--highlighted')[0];
@@ -166,6 +249,10 @@ const Sortable = require( 'ext.pageforms.sortable' );
 		});
 		if ( element.attr( "existingvaluesonly" ) !== "true" ) {
 			element.parent().off( 'dblclick.pfTokens' ).on( "dblclick.pfTokens", "li.select2-selection__choice", ( event ) => {
+				if ( self.usesCanonicalCategoryValues() ) {
+					self.editCategoryChoice( element, event.target, inputData );
+					return;
+				}
 				let $target = $(event.target);
 				// If the target element is the span within li then change it to the parent li
 				if ( $target.is( $("span.select2-match-entire") ) ) {
@@ -183,6 +270,9 @@ const Sortable = require( 'ext.pageforms.sortable' );
 				// set the currently entered text to equal the clicked value
 				inputData.$container.find(".select2-search__field").val(clickedValue).trigger("input").focus();
 			} );
+		}
+		if ( this.usesCanonicalCategoryValues() && typeof this.confirmCanonicalCategoryValues === 'function' ) {
+			this.confirmCanonicalCategoryValues( element );
 		}
 	};
 	/*
@@ -228,7 +318,8 @@ const Sortable = require( 'ext.pageforms.sortable' );
 				}
 			};
 		}
-		opts.templateResult = function( result ) {
+		opts.templateResult = function( result, container ) {
+			self.rememberCategoryChoice( result, container, false );
 			let term = "";
 			const inputData = $( input_id ).data("select2");
 			if ( inputData.results.lastParams !== undefined ){
@@ -241,8 +332,15 @@ const Sortable = require( 'ext.pageforms.sortable' );
 				const htmlElements = inputData.$selection[0].children[0].children;
 				term = htmlElements[htmlElements.length - 1].children[0].value;
 			}
-			return pf.select2.base.prototype.textHighlight( result.id, term );
+			const text = self.usesCanonicalCategoryValues() ? ( result.text || result.id || '' ) : result.id;
+			return pf.select2.base.prototype.textHighlight( text, term );
 		};
+		if ( self.usesCanonicalCategoryValues() ) {
+			opts.templateSelection = function ( result, container ) {
+				self.rememberCategoryChoice( result, container, true );
+				return result.text || result.id || '';
+			};
+		}
 		opts.language.searching = function() {
 			return mw.msg( "pf-autocomplete-searching" );
 		};
@@ -260,7 +358,9 @@ const Sortable = require( 'ext.pageforms.sortable' );
 		}
 		opts.multiple = true;
 		opts.width = '100%';
-		opts.tokenSeparators = this.getDelimiter($(input_id));
+		// A single canonical page title can contain the form delimiter.
+		opts.tokenSeparators = this.usesCanonicalCategoryValues() && Number( $( input_id ).attr( 'maxvalues' ) ) === 1
+			? [] : this.getDelimiter($(input_id));
 		const maxvalues = $(input_id).attr( "maxvalues" );
 		if ( maxvalues !== undefined ) {
 			opts.maximumSelectionLength = maxvalues;
@@ -411,7 +511,7 @@ const Sortable = require( 'ext.pageforms.sortable' );
 					displayTitle = containsTitleInParentheses ? item.displaytitle : item.displaytitle + ' (' + item.title + ')';
 				}
 				return {
-					id: displayTitle,
+					id: this.usesCanonicalCategoryValues() ? item.title : displayTitle,
 					text: displayTitle,
 					title: item.title,
 					displaytitle: item.displaytitle
