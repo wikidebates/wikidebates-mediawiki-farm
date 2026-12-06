@@ -1,0 +1,92 @@
+{
+	"name": "Isolated deferred category experiment (no deployment)",
+	"on": {
+		"push": {
+			"branches": [
+				"lab/pageforms-category-deferred-20261206"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"lab": {
+			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/lab/pageforms-category-deferred-20261206'",
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 25,
+			"steps": [
+				{
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false,
+						"sparse-checkout": "tests/wd-category-lab16"
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring,intl,dom,xml,xmlreader,sqlite3,pdo_sqlite,curl,gd,zip",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "MediaWiki 1.43.12 upstream",
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"repository": "wikimedia/mediawiki",
+						"ref": "1.43.12",
+						"path": ".wd-category-source/mediawiki",
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"name": "Pinned public PageForms fork",
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"repository": "wikidebates/wikidebates-mediawiki-farm",
+						"ref": "814eeb54872bdf5a0175f57a90d9ebf7ea5a455f",
+						"path": ".wd-category-source/farm",
+						"persist-credentials": false,
+						"submodules": false,
+						"sparse-checkout": "extensions/PageFormsWikidebates"
+					}
+				},
+				{
+					"name": "Pinned public Vector fork",
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"repository": "wikidebates/wikidebates-mediawiki-vector",
+						"ref": "b3abe7e8786656bfb1b90ee2040465fbc7912996",
+						"path": ".wd-category-source/mediawiki/skins/Vector",
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"name": "Install standalone MediaWiki dependencies without SMW",
+					"run": "composer install --working-dir=.wd-category-source/mediawiki --no-dev --no-interaction --prefer-dist --no-progress"
+				},
+				{
+					"name": "Run both disposable wikis with exact captured input",
+					"run": "bash tests/wd-category-lab16/ci-run.sh"
+				},
+				{
+					"name": "Upload bounded diagnostic reports",
+					"if": "always()",
+					"uses": "actions/upload-artifact@v7.0.2",
+					"with": {
+						"name": "wd-category-lab16-report",
+						"path": "${{ runner.temp }}/wd-category-report",
+						"if-no-files-found": "warn",
+						"retention-days": 7
+					}
+				}
+			]
+		}
+	}
+}
