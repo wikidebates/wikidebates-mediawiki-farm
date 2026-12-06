@@ -17,6 +17,7 @@ php "$pkg/test-plan.php"
 composer install --no-interaction --prefer-dist --no-progress
 
 for lang in fr en; do
+	unset MW_CONFIG_FILE
 	config="$lab/$lang"
 	mkdir -p "$config/cache"
 	php maintenance/run.php install \
