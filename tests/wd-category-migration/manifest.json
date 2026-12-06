@@ -1,0 +1,58 @@
+{
+	"version": 1,
+	"laboratory": "18354fea7c1ae7a8a351075bc1ce273f575689c6",
+	"wikis": {
+		"fr": {
+			"Arguments pour": {
+				"reference_revision": 281227,
+				"reference_sha256": "8716d557851c94f1765ab6a85e4cdfc62201ead180e7007f33348b629668ae46",
+				"old_field": "{{{field|page|input type=tokens|property=Nom de page d'argument|max values=1|size=150|delimiter=;|mandatory|placeholder=ex : Le revenu de base permet de lutter contre la pauvreté}}}",
+				"new_field": "{{{field|page|input type=tokens|max values=1|size=150|delimiter=;|mandatory|placeholder=ex : Le revenu de base permet de lutter contre la pauvreté|values from category=Arguments}}}"
+			},
+			"Arguments contre": {
+				"reference_revision": 281244,
+				"reference_sha256": "2e369dd99689fe00b287b7a9d5bff2b3e828cec6a21fed9cb6577584e9eda878",
+				"old_field": "{{{field|page|input type=tokens|property=Nom de page d'argument|max values=1|size=150|delimiter=;|mandatory|placeholder=ex : Le revenu de base permet de lutter contre la pauvreté}}}",
+				"new_field": "{{{field|page|input type=tokens|max values=1|size=150|delimiter=;|mandatory|placeholder=ex : Le revenu de base permet de lutter contre la pauvreté|values from category=Arguments}}}"
+			},
+			"Justifications": {
+				"reference_revision": 281248,
+				"reference_sha256": "d248171834adc0648ff7c9c9e439855deab89f8d0ce249caba58e618345bae78",
+				"old_field": "{{{field|page|input type=tokens|property=Nom de page d'argument|values from property=Nom de page d'argument|max values=1|size=150|delimiter=@@@|mandatory|placeholder=ex : Dieu existe car l'univers a une cause première}}}",
+				"new_field": "{{{field|page|input type=tokens|max values=1|size=150|delimiter=@@@|mandatory|placeholder=ex : Dieu existe car l'univers a une cause première|values from category=Arguments}}}"
+			},
+			"Objections": {
+				"reference_revision": 281247,
+				"reference_sha256": "d00d5047c3ef36b84d282b65145c06026b8e3530b0411a3cad35f0bb2541bfbd",
+				"old_field": "{{{field|page|input type=tokens|property=Nom de page d'argument|max values=1|size=150|delimiter=;|mandatory|placeholder=ex : Il existe des modèles réalistes de financement du revenu de base}}}",
+				"new_field": "{{{field|page|input type=tokens|max values=1|size=150|delimiter=;|mandatory|placeholder=ex : Il existe des modèles réalistes de financement du revenu de base|values from category=Arguments}}}"
+			}
+		},
+		"en": {
+			"Pro arguments": {
+				"reference_revision": 10988,
+				"reference_sha256": "094889a533ed334b4f8b00b1930c9fc4f58edef9338973b96663a6ce7921b8f5",
+				"old_field": "{{{field|page|input type=tokens|property=Argument title|max values=1|size=150|delimiter=;|mandatory|placeholder=ex: Basic income helps fight poverty}}}",
+				"new_field": "{{{field|page|input type=tokens|max values=1|size=150|delimiter=;|mandatory|placeholder=ex: Basic income helps fight poverty|values from category=Arguments}}}"
+			},
+			"Con arguments": {
+				"reference_revision": 10972,
+				"reference_sha256": "016fdc8cefb0cb84bc7ec1630ebb1e797ac324eefe230ed832fc08bd76364ecc",
+				"old_field": "{{{field|page|input type=tokens|property=Argument title|max values=1|size=150|delimiter=;|mandatory|placeholder=ex: Basic income helps fight poverty}}}",
+				"new_field": "{{{field|page|input type=tokens|max values=1|size=150|delimiter=;|mandatory|placeholder=ex: Basic income helps fight poverty|values from category=Arguments}}}"
+			},
+			"Justifications": {
+				"reference_revision": 18194,
+				"reference_sha256": "9bea7dde67d78c80cc4353fb288b4766e69c97f1c5a839eeb643a30b00b33cac",
+				"old_field": "{{{field|page|input type=tokens|property=Argument title|max values=1|size=150|delimiter=@@@|mandatory|placeholder=ex: God exists because the universe has a first cause}}}",
+				"new_field": "{{{field|page|input type=tokens|max values=1|size=150|delimiter=@@@|mandatory|placeholder=ex: God exists because the universe has a first cause|values from category=Arguments}}}"
+			},
+			"Objections": {
+				"reference_revision": 18193,
+				"reference_sha256": "c73b7edef6092e53b78d51052aa400169674300f3b85728272cf371b7e5b0a0f",
+				"old_field": "{{{field|page|input type=tokens|property=Argument title|max values=1|size=150|delimiter=;|mandatory|placeholder=ex: Realistic models for financing basic income exist}}}",
+				"new_field": "{{{field|page|input type=tokens|max values=1|size=150|delimiter=;|mandatory|placeholder=ex: Realistic models for financing basic income exist|values from category=Arguments}}}"
+			}
+		}
+	}
+}
