@@ -9,7 +9,7 @@ final class SectionFormMigrationPlan {
 			throw new RuntimeException( 'Expected exactly one includeonly section' );
 		}
 		[ $form, $offset ] = $sections[1][0];
-		if ( preg_match_all( '/\{\{\{field\|(?:rubriques?|sections)\|[^{}]*\|input type=(?:checkboxes|radiobutton)\|[^{}]*\}\}\}/u', $form, $fields ) !== 1 ) {
+		if ( preg_match_all( '/\{\{\{field\|(?:rubriques?|sections)\|(?:[^{}]*\|)?input type=(?:checkboxes|radiobutton)\|[^{}]*\}\}\}/u', $form, $fields ) !== 1 ) {
 			throw new RuntimeException( 'Expected exactly one literal section selection field' );
 		}
 		$old = $expected['old_field'];
