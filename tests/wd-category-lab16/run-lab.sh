@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'rc=$?; printf "Lab launcher failed at line %s (exit %s)\n" "$LINENO" "$rc" >&2' ERR
 umask 077
 ROOT=$(cd -- "$(dirname -- "$0")" && pwd -P)
 FARM=${MW_INSTALL_PATH:-/home/users/webmaster/www/farm.wikidebates.org/w}
@@ -55,10 +56,19 @@ fi
 # or sourced; no git pull, database copy, symlink to runtime, or service restart.
 GIT_OPTIONAL_LOCKS=0 git -C "$FARM" rev-parse HEAD > "$REPORT/core-sha.txt"
 GIT_OPTIONAL_LOCKS=0 git -C "$FARM" archive HEAD | tar -xf - -C "$CORE"
-test ! -e "$CORE/LocalSettings.php"
-test ! -e "$CORE/vendor"
-test -f "$FARM/vendor/autoload.php"
+test ! -e "$CORE/LocalSettings.php" && test ! -L "$CORE/LocalSettings.php" || { echo 'Refusing lab: archived LocalSettings.php exists.' >&2; exit 1; }
+# git archive materializes a tracked vendor gitlink as an empty directory.
+# Only remove that empty directory; reject all files, symlinks or contents.
+if [[ -e "$CORE/vendor" || -L "$CORE/vendor" ]]; then
+	if [[ ! -d "$CORE/vendor" || -L "$CORE/vendor" ]] || ! rmdir -- "$CORE/vendor"; then
+		echo 'Refusing lab: archived vendor is not an empty directory.' >&2
+		exit 1
+	fi
+fi
+test -f "$FARM/vendor/autoload.php" || { echo 'Missing source vendor/autoload.php.' >&2; exit 1; }
 cp -a -- "$FARM/vendor" "$CORE/vendor"
+test -f "$CORE/vendor/autoload.php"
+echo 'Core archive and isolated vendor copy ready.'
 mkdir -p "$CORE/skins" "$CORE/extensions"
 # Copy the installed skin into the disposable directory, not into production.
 test -f "$FARM/skins/Vector/skin.json"
