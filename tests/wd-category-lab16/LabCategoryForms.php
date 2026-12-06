@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use MediaWiki\CommentStore\CommentStoreComment;
+use MediaWiki\Content\TextContent;
 use MediaWiki\Content\WikitextContent;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\Deferred\DeferredUpdates;
@@ -312,12 +313,43 @@ final class LabCategoryForms extends Maintenance {
 			$this->emit( [ 'type' => 'refused', 'case' => $mode ] );
 		}
 		$this->stage = 'save-private-revision';
-		$revision = $this->save( $title, $accepted['source'] );
-		$read = $this->services->getRevisionLookup()->getRevisionByTitle( $title, 0, IDBAccessObject::READ_LATEST );
+		// PageUpdater applies the MediaWiki pre-save transform, including line-ending
+		// normalization and trailing whitespace removal. Allow only that native
+		// normalization of our synthetic fixture, not arbitrary PST changes.
+		$generated = $accepted['source'];
+		$normalized = TextContent::normalizeLineEndings( $generated );
+		$revision = $this->save( $title, $generated );
+		$lookup = $this->services->getRevisionLookup();
+		$read = $lookup->getRevisionByTitle( $title, 0, IDBAccessObject::READ_LATEST );
+		$byId = $lookup->getRevisionById( $revision, IDBAccessObject::READ_LATEST );
 		$text = $read?->getContent( SlotRecord::MAIN );
-		self::check( $read && (int)$read->getId() === $revision && $text instanceof WikitextContent &&
-			$text->getText() === $accepted['source'], 'Saved private revision differs from generated source.' );
-		$this->emit( [ 'type' => 'saved', 'revision' => $revision, 'sha256' => hash( 'sha256', $text->getText() ), 'values' => $expected ] );
+		$idText = $byId?->getContent( SlotRecord::MAIN );
+		$actual = $text instanceof WikitextContent ? $text->getText() : null;
+		$actualById = $idText instanceof WikitextContent ? $idText->getText() : null;
+		$record = [ 'type' => 'revision-check', 'written_revision' => $revision,
+			'latest_revision' => $read?->getId(), 'read_by_id_revision' => $byId?->getId(),
+			'generated_bytes' => strlen( $generated ), 'normalized_bytes' => strlen( $normalized ),
+			'saved_bytes' => $actual === null ? null : strlen( $actual ),
+			'generated_sha256' => hash( 'sha256', $generated ), 'normalized_sha256' => hash( 'sha256', $normalized ),
+			'saved_sha256' => $actual === null ? null : hash( 'sha256', $actual ),
+			'normalization_changed' => $generated !== $normalized,
+			'normalized_equal' => $actual === $normalized, 'by_id_equal' => $actualById === $normalized ];
+		if ( $actual !== null && $actual !== $normalized ) {
+			$offset = strspn( $normalized ^ $actual, "\0" );
+			$record['first_difference_byte'] = $offset;
+			$record['expected_hex'] = bin2hex( substr( $normalized, max( 0, $offset - 12 ), 48 ) );
+			$record['actual_hex'] = bin2hex( substr( $actual, max( 0, $offset - 12 ), 48 ) );
+		}
+		$this->emit( $record );
+		self::check( $read && (int)$read->getId() === $revision && $byId && (int)$byId->getId() === $revision,
+			'Latest or direct revision ID differs from saved revision.' );
+		self::check( $actual === $normalized && $actualById === $normalized,
+			'Saved private revision differs beyond native line-ending normalization.' );
+		self::check( self::targetValues( $actual, $role['child'] ) === $expected &&
+			self::targetValues( $actual, $other['child'] ) === [ self::SIBLING ] &&
+			str_contains( $actual, 'WD lab retained text' ) && str_contains( $actual, 'New relation label' ),
+			'Saved private revision lost relation values or other text.' );
+		$this->emit( [ 'type' => 'saved', 'revision' => $revision, 'sha256' => hash( 'sha256', $actual ), 'values' => $expected ] );
 	}
 
 	public function execute() {
