@@ -14,7 +14,7 @@
 		"lab": {
 			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/lab/pageforms-category-deferred-20261206'",
 			"runs-on": "ubuntu-24.04",
-			"timeout-minutes": 25,
+			"timeout-minutes": 35,
 			"steps": [
 				{
 					"uses": "actions/checkout@v7.0.1",
@@ -74,6 +74,14 @@
 				{
 					"name": "Run both disposable wikis with exact captured input",
 					"run": "bash tests/wd-category-lab16/ci-run.sh"
+				},
+				{
+					"name": "Install browser driver for private HTTP lab",
+					"run": "python3 -m venv \"$RUNNER_TEMP/wd-category-browser\"\n\"$RUNNER_TEMP/wd-category-browser/bin/pip\" install playwright==1.57.0"
+				},
+				{
+					"name": "Actual FormEdit browser POST and ResourceLoader",
+					"run": "bash tests/wd-category-lab16/http-lab.sh"
 				},
 				{
 					"name": "Upload bounded diagnostic reports",
