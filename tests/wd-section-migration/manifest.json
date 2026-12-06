@@ -1,0 +1,111 @@
+{
+	"version": 1,
+	"wikis": {
+		"fr": {
+			"Débat": {
+				"reference_revision": 281251,
+				"reference_sha256": "45121e216a4513c0fa6b6f942f1e0084917027d1fa61b61268b46ac9f8f70682",
+				"old_field": "{{{field|rubriques|mandatory|property=Rubrique|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}",
+				"new_field": "{{{field|rubriques|mandatory|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}"
+			},
+			"Argument": {
+				"reference_revision": 281240,
+				"reference_sha256": "d7f7b7a2bff8759130cd3c25dfd754cc638b3087247154e7cff58740fa9aa9ae",
+				"old_field": "{{{field|rubriques|property=Rubrique|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}",
+				"new_field": "{{{field|rubriques|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}"
+			},
+			"Recherche avancée": {
+				"reference_revision": 283263,
+				"reference_sha256": "fb7a5d06f50d235597370b21a024b1fc0dd0c156ba73278223f55fb843e1858f",
+				"old_field": "{{{field|rubriques|property=Rubrique|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}",
+				"new_field": "{{{field|rubriques|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}"
+			},
+			"Rubriques d'argument": {
+				"reference_revision": 281241,
+				"reference_sha256": "11a471c0b8325193ea6f5c61036a4b04268f4a413a41a6063e44bce667568fb9",
+				"old_field": "{{{field|rubriques|property=Rubrique|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}",
+				"new_field": "{{{field|rubriques|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}"
+			},
+			"Rubriques de débat": {
+				"reference_revision": 281234,
+				"reference_sha256": "e389b035afb4695cce153d04bc0d83cd93f10463271db2edfb41c1be883398de",
+				"old_field": "{{{field|rubriques|mandatory|property=Rubrique|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}",
+				"new_field": "{{{field|rubriques|mandatory|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}"
+			},
+			"Nouvel argument": {
+				"reference_revision": 276771,
+				"reference_sha256": "0be4a906ad683a2393dc47eb51baf3be41b34790006e68b69a3638dd213f2390",
+				"old_field": "{{{field|rubriques|property=Rubrique|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}",
+				"new_field": "{{{field|rubriques|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}"
+			},
+			"Nuage de recherche": {
+				"reference_revision": 283269,
+				"reference_sha256": "01b4b9de1f2b68a0613edb5e87de6a824385fd64d6476ef028aca3005cefe9b0",
+				"old_field": "{{{field|rubriques|property=Rubrique|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}",
+				"new_field": "{{{field|rubriques|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}"
+			},
+			"Nouveau débat": {
+				"reference_revision": 252347,
+				"reference_sha256": "effd117ec587c85b5b1399f4054c1fb8eb4d4e9d9907d35b7dec21ebe8459b20",
+				"old_field": "{{{field|rubriques|mandatory|property=Rubrique|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}",
+				"new_field": "{{{field|rubriques|mandatory|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}"
+			},
+			"Recherche par mots-clés": {
+				"reference_revision": 283268,
+				"reference_sha256": "19ff1bc092159b0cfb0b8b001399529f79e43cb0ddec640c0f244a6362702834",
+				"old_field": "{{{field|rubriques|property=Rubrique|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}",
+				"new_field": "{{{field|rubriques|input type=checkboxes|values=Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|hide select all}}}"
+			},
+			"Portail des débats": {
+				"reference_revision": 229753,
+				"reference_sha256": "be04aa72987d95106ff633cf3d5a1ec103e21028c7c82cce3087ab6e68c2581f",
+				"old_field": "{{{field|rubrique|mandatory|property=Rubrique|input type=radiobutton|values=Toutes, Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|default=Toutes|hide select all}}}",
+				"new_field": "{{{field|rubrique|mandatory|input type=radiobutton|values=Toutes, Aménagement, Culture, Droit, Écologie, Économie, Éducation, Éthique, Géopolitique, Histoire, Philosophie, Politique, Psychologie, Religion et spiritualité, Santé, Science, Société, Sport et loisirs, Technologie|default=Toutes|hide select all}}}"
+			}
+		},
+		"en": {
+			"Debate": {
+				"reference_revision": 28157,
+				"reference_sha256": "6f2bc814e9f21b9e16366c8be62c5c04b419dec74c669ced824bfb4f00959f00",
+				"old_field": "{{{field|sections|mandatory|property=Section|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}",
+				"new_field": "{{{field|sections|mandatory|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}"
+			},
+			"Debate sections": {
+				"reference_revision": 10984,
+				"reference_sha256": "e9d1c5d5ee73262e9ef428c628cee0a24b42f1d7fec9816de4e321b7cc261f7d",
+				"old_field": "{{{field|sections|mandatory|property=Section|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}",
+				"new_field": "{{{field|sections|mandatory|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}"
+			},
+			"New debate": {
+				"reference_revision": 22402,
+				"reference_sha256": "c7ea5873cb83ecf960b7114ac5d21daf6cc89418edc1e4dd217737c06639ddd0",
+				"old_field": "{{{field|sections|mandatory|property=Section|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}",
+				"new_field": "{{{field|sections|mandatory|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}"
+			},
+			"New argument": {
+				"reference_revision": 22403,
+				"reference_sha256": "9836edcb13fc103d3cfdf086243881355b679408678952996ad309822237dad8",
+				"old_field": "{{{field|sections|property=Section|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}",
+				"new_field": "{{{field|sections|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}"
+			},
+			"Argument": {
+				"reference_revision": 28107,
+				"reference_sha256": "7e8053d2e5d6625767dea692997816de2fef4106f3b30127415a82755ce514e4",
+				"old_field": "{{{field|sections|property=Section|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}",
+				"new_field": "{{{field|sections|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}"
+			},
+			"Argument sections": {
+				"reference_revision": 18198,
+				"reference_sha256": "946693bf00ccee9df189aeee74d1f717e6e3b87e73540f74dad9e70bb65c51ed",
+				"old_field": "{{{field|sections|property=Section|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}",
+				"new_field": "{{{field|sections|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}"
+			},
+			"Debate topic": {
+				"reference_revision": 18227,
+				"reference_sha256": "6679a702c164bc36c394f765ecee742cd37a6f2a60da5e40858db902a272c790",
+				"old_field": "{{{field|sections|mandatory|property=Section|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}",
+				"new_field": "{{{field|sections|mandatory|input type=checkboxes|values=Culture, Ecology, Economy, Education, Ethics, Geopolitics, Health, History, Law, Philosophy, Planning, Politics, Psychology, Religion and spirituality, Science, Society, Sport and leisure, Technology|hide select all}}}"
+			}
+		}
+	}
+}

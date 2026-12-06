@@ -1,0 +1,76 @@
+{
+	"name": "Explicit section field retirement lab",
+	"on": {
+		"push": {
+			"branches": [
+				"ops/section-form-migration"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"php_smw": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 25,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring,intl,sqlite3,pdo_sqlite,gd,zip,curl,xml",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Lint PHP",
+					"run": "find extensions/PageFormsWikidebates/includes -name '*.php' -print0 | xargs -0 -n 1 php -l"
+				},
+				{
+					"name": "Validate benchmark shell and PHP entrypoint",
+					"run": "sh -n extensions/PageFormsWikidebates/tests/benchmarks/autocomplete.sh\nphp -l extensions/PageFormsWikidebates/tests/benchmarks/autocomplete.php"
+				},
+				{
+					"name": "Exercise real SMW store on a disposable wiki",
+					"run": "bash extensions/PageFormsWikidebates/tests/ci/php-integration.sh",
+					"env": {
+						"PF_CI_ENABLE_SMW": "1"
+					}
+				}
+			]
+		},
+		"migration": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 25,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring,intl,sqlite3,pdo_sqlite,gd,zip,curl,xml",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Test section-only migration and restoration",
+					"run": "bash tests/wd-section-migration/ci-migration.sh"
+				}
+			]
+		}
+	}
+}
