@@ -38,4 +38,41 @@ class PFValuesUtilsRegressionTest extends MediaWikiIntegrationTestCase {
 			PFValuesUtils::getAllPagesForCategory( 'PFRegressionRoot', 0 )
 		);
 	}
+
+	public function testNativeTopicFieldsUseRemoteLiteralValuesWithoutCatalogue(): void {
+		$this->setMwGlobals( [
+			'wgPageFormsUseDisplayTitle' => true,
+			'wgPageFormsAutocompleteValues' => [],
+		] );
+		$user = $this->getTestSysop()->getUser();
+		PFUtils::getParser()->parse( '', \MediaWiki\Title\Title::newFromText( 'Topic fixture' ),
+			\MediaWiki\Parser\ParserOptions::newFromUser( $user ) );
+		$forms = [
+			[ 'Débat', 'sujet', 'max values=1|values from debate topics|delimiter=,|placeholder=ex : Vaccination' ],
+			[ 'Portail des débats', 'sujet', 'values from debate topics|placeholder=ex : Cannabis' ],
+			[ 'Debate', 'topic', 'max values=1|values from debate topics|delimiter=,|placeholder=ex: Vaccination' ],
+		];
+		foreach ( $forms as [ $templateName, $name, $definition ] ) {
+			$template = new PFTemplate( $templateName, [ PFTemplateField::create( $name, null ) ] );
+			$inForm = PFTemplateInForm::create( $templateName, null, false, null, [] );
+			$tags = explode( '|', 'field|' . $name . '|input type=tokens|' . $definition );
+			$field = PFFormField::newFromFormFieldTag( $tags, $template, $inForm, false, $user );
+			$args = $field->getArgumentsForInputCall();
+			$this->assertTrue( $args['values from debate topics'] );
+			$this->assertSame( [], $field->getPossibleValues() );
+			$html = PFTokensInput::getHTML( 'Éthique & société', $templateName . '[' . $name . ']',
+				false, false, $args );
+			$this->assertStringContainsString( 'autocompletedatatype="debate_topics"', $html );
+			$this->assertStringContainsString( 'autocompletesettings="1,list,,"', $html );
+			$this->assertStringContainsString( 'value="Éthique &amp; société"', $html );
+			$this->assertStringNotContainsString( 'data-wd-category-title', $html );
+			$this->assertStringNotContainsString( 'map_field', $field->additionalHTMLForInput(
+				'Éthique & société', $name, $templateName ) );
+			$this->assertSame( 'Éthique & société', $field->getCurrentValue(
+				[ $name => [ 'Éthique & société', 'is_list' => '1' ] ], true, true, false ) );
+			$this->assertSame( 'New topic', $field->getCurrentValue(
+				[ $name => [ 'New topic', 'is_list' => '1' ] ], true, true, false ) );
+		}
+		$this->assertSame( [], $GLOBALS['wgPageFormsAutocompleteValues'] );
+	}
 }

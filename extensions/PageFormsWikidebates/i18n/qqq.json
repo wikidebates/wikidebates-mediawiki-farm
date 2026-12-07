@@ -31,6 +31,8 @@
 	"apihelp-pfautocomplete-param-limit": "{{doc-apihelp-param|pfautocomplete|limit}}",
 	"apihelp-pfautocomplete-param-substr": "{{doc-apihelp-param|pfautocomplete|substr}}",
 	"apihelp-pfautocomplete-param-wikidata": "{{Doc-apihelp-param|pfautocomplete|wikidata}}",
+	"apihelp-pfautocomplete-param-debate_topics": "{{doc-apihelp-param|pfautocomplete|debate_topics}}",
+	"apierror-pf-debate-topics-unavailable": "API error when the native debate topic catalogue is unavailable or incomplete.",
 	"apihelp-pfautocomplete-param-property": "{{doc-apihelp-param|pfautocomplete|property}}",
 	"apihelp-pfautocomplete-param-semantic_query": "{{doc-apihelp-param|pfautocomplete|semantic_query}}",
 	"apihelp-pfautocomplete-param-category": "{{doc-apihelp-param|pfautocomplete|category}}",

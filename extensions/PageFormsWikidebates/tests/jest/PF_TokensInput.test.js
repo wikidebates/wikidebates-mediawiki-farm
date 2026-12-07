@@ -339,3 +339,18 @@ describe( 'token request lifecycle', () => {
 		expect( element.val() ).toEqual( [ 'Kept' ] );
 	} );
 } );
+
+test( 'native topic source uses the existing remote transport and preserves literal suggestions', () => {
+	const token = element.data( 'pfTokensInstance' );
+	token.autocompletedatatype = 'debate_topics';
+	token.autocompletesettings = '1,list,,';
+	expect( token.buildAjaxRequestData( { term: 'Éth' } ) ).toEqual( {
+		format: 'json', action: 'pfautocomplete', limit: 10, substr: 'Éth', debate_topics: '1'
+	} );
+	expect( token.normalizeRemoteResults( { pfautocomplete: [
+		{ title: 'Éthique & société' }, { title: '0' }
+	] } ) ).toEqual( [
+		{ id: 'Éthique & société', text: 'Éthique & société', title: 'Éthique & société' },
+		{ id: '0', text: '0', title: '0' }
+	] );
+} );

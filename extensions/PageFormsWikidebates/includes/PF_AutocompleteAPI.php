@@ -25,6 +25,7 @@ class PFAutocompleteAPI extends ApiBase {
 		$substr = $params['substr'];
 		$namespace = $params['namespace'];
 		$property = $params['property'];
+		$debateTopics = $params['debate_topics'];
 		$category = $params['category'];
 		$wikidata = $params['wikidata'];
 		$concept = $params['concept'];
@@ -48,6 +49,17 @@ class PFAutocompleteAPI extends ApiBase {
 		if ( $baseprop !== null ) {
 			if ( $property !== null ) {
 				$data = $this->getAllValuesForProperty( $property, null, $baseprop, $basevalue );
+			}
+		} elseif ( $debateTopics !== null ) {
+			$provider = \MediaWiki\Extension\Wikidebates\DebatePortal::class;
+			if ( !is_callable( [ $provider, 'nativeTopicSuggestions' ] ) ) {
+				$this->dieWithError( 'apierror-pf-debate-topics-unavailable', 'debate-topics-unavailable' );
+			}
+			try {
+				$data = $provider::nativeTopicSuggestions( (string)$substr );
+			} catch ( \RuntimeException $e ) {
+				wfDebugLog( 'PageForms', 'Native debate topics unavailable: ' . get_class( $e ) );
+				$this->dieWithError( 'apierror-pf-debate-topics-unavailable', 'debate-topics-unavailable' );
 			}
 		} elseif ( $property !== null ) {
 			$data = $this->getAllValuesForProperty( $property, $substr );
@@ -106,7 +118,9 @@ class PFAutocompleteAPI extends ApiBase {
 		// Exact and prefix matches outrank shorter, less relevant labels.
 		$data = $substr !== null && $substr !== '' ?
 			PFAutocompleteSearch::rank( $data, $substr, $map ) : self::sortValuesByLength( $data );
-		$hasMore = count( $data ) > $limit || count( $data ) >= PFValuesUtils::getMaxValuesToRetrieve( $baseprop !== null || $base_cargo_table !== null ? null : $substr );
+		$hasMore = count( $data ) > $limit ||
+			( $debateTopics === null && count( $data ) >= PFValuesUtils::getMaxValuesToRetrieve(
+				$baseprop !== null || $base_cargo_table !== null ? null : $substr ) );
 		if ( $limit > 0 ) {
 			$data = array_slice( $data, 0, $limit, true );
 		}
@@ -150,6 +164,7 @@ class PFAutocompleteAPI extends ApiBase {
 			],
 			'substr' => null,
 			'property' => null,
+			'debate_topics' => [ ApiBase::PARAM_TYPE => [ '1' ] ],
 			'category' => null,
 			'concept' => null,
 			'wikidata' => null,
@@ -170,6 +185,7 @@ class PFAutocompleteAPI extends ApiBase {
 		return [
 			'substr' => 'Search substring',
 			'property' => 'Semantic property for which to search values',
+			'debate_topics' => 'Search native Wikidebates topic values',
 			'category' => 'Category for which to search values',
 			'concept' => 'Concept for which to search values',
 			'wikidata' => 'Search string for getting values from wikidata',

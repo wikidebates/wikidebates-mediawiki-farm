@@ -620,7 +620,10 @@ SERVICE wikibase:label { bd:serviceParam wikibase:language \"" . $wgLanguageCode
 	public static function getAutocompletionTypeAndSource( &$field_args ) {
 		global $wgCapitalLinks;
 
-		if ( array_key_exists( 'values from property', $field_args ) ) {
+		if ( ( $field_args['values from debate topics'] ?? false ) === true ) {
+			$autocompleteFieldType = 'debate_topics';
+			$autocompletionSource = '1';
+		} elseif ( array_key_exists( 'values from property', $field_args ) ) {
 			$autocompletionSource = $field_args['values from property'];
 			$autocompleteFieldType = 'property';
 		} elseif ( array_key_exists( 'values from category', $field_args ) ) {
@@ -680,6 +683,12 @@ SERVICE wikibase:label { bd:serviceParam wikibase:language \"" . $wgLanguageCode
 
 	public static function getRemoteDataTypeAndPossiblySetAutocompleteValues( $autocompleteFieldType, $autocompletionSource, $field_args, $autocompleteSettings ) {
 		global $wgPageFormsMaxLocalAutocompleteValues, $wgPageFormsAutocompleteValues;
+
+		// Literal native topic suggestions are always remote. Do not fetch a
+		// catalogue when constructing the form, or map topics to page titles.
+		if ( $autocompleteFieldType === 'debate_topics' ) {
+			return $autocompleteFieldType;
+		}
 
 		if ( $autocompleteFieldType == 'external_url'
 			|| $autocompleteFieldType == 'wikidata'
