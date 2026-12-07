@@ -1252,7 +1252,10 @@ END;
 					$tif->checkIfAllInstancesPrinted( $form_submitted, $source_is_page, $is_autoedit );
 
 					if ( !$tif->allInstancesPrinted() ) {
-						$wiki_page->addTemplate( $tif );
+						$submittedValues = $tif->getValuesFromSubmit();
+						$normalize = $form_submitted && !$is_query && !$is_autoedit && !$is_autocreate &&
+							!$form_is_disabled && $tif->allowsMultiple() && is_array( $submittedValues );
+						$wiki_page->addTemplate( $tif, $normalize ? $submittedValues : null );
 					}
 
 				// =====================================================
@@ -1581,7 +1584,8 @@ END;
 								self::isArgumentPageTitleTooLong( $tif->getTemplateName(), $field_name, $cur_value_in_template ) ) {
 								throw new MWException( wfMessage( 'pf_argument_page_title_too_long' )->text() );
 							}
-							$wiki_page->addTemplateParam( $template_name, $tif->getInstanceNum(), $field_name, $cur_value_in_template );
+							$wiki_page->addTemplateParam( $template_name, $tif->getInstanceNum(), $field_name,
+								$cur_value_in_template, $form_field );
 							$section = substr_replace( $section, $new_text, $brackets_loc, $brackets_end_loc + 3 - $brackets_loc );
 							$start_position = $brackets_loc + strlen( $new_text );
 						} else {
