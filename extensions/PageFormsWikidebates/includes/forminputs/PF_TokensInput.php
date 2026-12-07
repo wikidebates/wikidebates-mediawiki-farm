@@ -155,7 +155,11 @@ class PFTokensInput extends PFFormInput {
 
 		// This code adds predefined tokens in the form of <options>
 
-		$cur_values = PFValuesUtils::getValuesArray( $cur_value, $delimiter );
+		// Native page title tokens are literal canonical titles, even when
+		// Page Forms is configured to map ordinary category display titles.
+		$cur_values = $remoteDataType === 'page_titles' ?
+			array_map( 'trim', explode( $delimiter, (string)$cur_value ) ) :
+			PFValuesUtils::getValuesArray( $cur_value, $delimiter );
 		$optionsText = '';
 
 		foreach ( $cur_values as $current_value ) {

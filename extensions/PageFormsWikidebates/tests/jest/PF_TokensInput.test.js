@@ -354,3 +354,17 @@ test( 'native topic source uses the existing remote transport and preserves lite
 		{ id: '0', text: '0', title: '0' }
 	] );
 } );
+
+test( 'native argument title source sends the literal type and preserves canonical values', () => {
+	const token = element.data( 'pfTokensInstance' );
+	token.autocompletedatatype = 'page_titles';
+	token.autocompletesettings = 'arguments,list,@@@';
+	expect( token.buildAjaxRequestData( { term: 'Éth' } ) ).toEqual( {
+		format: 'json', action: 'pfautocomplete', limit: 10, substr: 'Éth', page_titles: 'arguments'
+	} );
+	expect( token.normalizeRemoteResults( { pfautocomplete: [
+		{ title: 'Éthique & société' }
+	] } ) ).toEqual( [
+		{ id: 'Éthique & société', text: 'Éthique & société', title: 'Éthique & société' }
+	] );
+} );
