@@ -107,4 +107,33 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		$this->assertCount( 1, $limited['pfautocomplete'] );
 		$this->assertTrue( $limited['pfautocomplete_more'] );
 	}
+	public function testNativeMetadataThroughPageFormsApi(): void {
+		$services = \MediaWiki\MediaWikiServices::getInstance();
+		$db = $services->getConnectionProvider()->getPrimaryDatabase();
+		$index = \MediaWiki\Extension\Wikidebates\Search\MetadataIndex::class;
+		$this->assertTrue( $index::available( $db ), 'Combined extension schema includes metadata' );
+		$this->insertPage( 'Template:Argument', '<includeonly>[[Category:Arguments]]</includeonly>' );
+		$this->insertPage( 'WD metadata author one',
+			'{{Argument|keywords=Ethics|bibliography={{Bibliographical reference|authors=Émile, Ada|work=Book, complete|publisher=Little, Brown}}}}' );
+		$this->insertPage( 'WD metadata author two',
+			'{{Argument|keywords=Ethics|webliography={{Web reference|authors=Émile|page=An article, intact|site=Journal}}}}' );
+		\MediaWiki\Deferred\DeferredUpdates::doUpdates();
+		$context = new \MediaWiki\Context\DerivativeContext( \MediaWiki\Context\RequestContext::getMain() );
+		$context->setUser( $services->getUserFactory()->newAnonymous() );
+		$search = static function ( string $field, string $prefix ) use ( $context ): array {
+			$context->setRequest( new \MediaWiki\Request\FauxRequest( [
+				'action' => 'pfautocomplete', 'substr' => $prefix, 'page_metadata' => $field,
+				'limit' => '10', 'format' => 'json',
+			] ) );
+			$api = new \MediaWiki\Api\ApiMain( $context );
+			$api->execute();
+			return $api->getResult()->getResultData( null, [ 'Strip' => 'all' ] );
+		};
+		$this->assertSame( [ [ 'title' => 'Émile' ] ], $search( 'authors', 'emil' )['pfautocomplete'] );
+		$this->assertSame( [ [ 'title' => 'Little, Brown' ] ], $search( 'publisher', 'little' )['pfautocomplete'] );
+		$this->assertSame( [ [ 'title' => 'An article, intact' ] ], $search( 'article', 'an article' )['pfautocomplete'] );
+		$this->assertSame( [ [ 'title' => 'Ethics' ] ], $search( 'keywords', 'eth' )['pfautocomplete'] );
+		$this->assertSame( [], $search( 'site', 'unrelated' )['pfautocomplete'] );
+		$this->assertFalse( $search( 'authors', 'emil' )['pfautocomplete_more'] );
+	}
 }

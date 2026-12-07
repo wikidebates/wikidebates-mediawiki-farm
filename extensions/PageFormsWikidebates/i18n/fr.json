@@ -50,6 +50,8 @@
 	"apierror-pf-debate-topics-unavailable": "Les suggestions de sujets de débat sont temporairement indisponibles.",
 	"apihelp-pfautocomplete-param-page_titles": "Rechercher parmi les titres natifs des arguments ou des débats de Wikidébats.",
 	"apierror-pf-page-titles-unavailable": "Les suggestions de titres de pages sont temporairement indisponibles.",
+	"apihelp-pfautocomplete-param-page_metadata": "Rechercher parmi les mots-clés, auteurs ou métadonnées de références de Wikidébats.",
+	"apierror-pf-page-metadata-unavailable": "Les suggestions de métadonnées sont temporairement indisponibles.",
 	"apihelp-pfautocomplete-param-property": "Une propriété de MediaWiki Sémantique dont les valeurs seront complétées automatiquement",
 	"apihelp-pfautocomplete-param-semantic_query": "Une requête de MediaWiki Sémantique dont les résultats seront automatiquement complétés",
 	"apihelp-pfautocomplete-param-category": "Une catégorie dont les pages seront automatiquement complétées",

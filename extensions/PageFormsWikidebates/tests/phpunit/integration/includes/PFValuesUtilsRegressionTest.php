@@ -117,4 +117,45 @@ class PFValuesUtilsRegressionTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [], $GLOBALS['wgPageFormsAutocompleteValues'] );
 	}
 
+	public function testNativeMetadataScalarAndListTokens(): void {
+		$this->setMwGlobals( [
+			'wgPageFormsUseDisplayTitle' => true,
+			'wgPageFormsAutocompleteValues' => [],
+		] );
+		$user = $this->getTestSysop()->getUser();
+		PFUtils::getParser()->parse( '', \MediaWiki\Title\Title::newFromText( 'Metadata fixture' ),
+			\MediaWiki\Parser\ParserOptions::newFromUser( $user ) );
+		foreach ( [
+			[ 'authors', ',', false, 'Ada, Émile', [ 'Ada', 'Émile' ] ],
+			[ 'keywords', ',', false, 'Science, 0', [ 'Science', '0' ] ],
+			[ 'work', '@@@', true, 'An exact, complete title', [ 'An exact, complete title' ] ],
+			[ 'article', '@@@', true, 'A @@@ literal title', [ 'A @@@ literal title' ] ],
+			[ 'publisher', ',', true, 'Little, Brown', [ 'Little, Brown' ] ],
+			[ 'place', ',', true, 'Cambridge, MA', [ 'Cambridge, MA' ] ],
+			[ 'site', ',', true, 'Journal, University', [ 'Journal, University' ] ],
+		] as [ $source, $delimiter, $scalar, $value, $expected ] ) {
+			$template = new PFTemplate( 'WD reference', [ PFTemplateField::create( 'field', null ) ] );
+			$inForm = PFTemplateInForm::create( 'WD reference', null, false, null, [] );
+			$tags = explode( '|', 'field|field|input type=tokens|values from page metadata=' . $source .
+				'|delimiter=' . $delimiter . ( $scalar ? '|max values=1' : '' ) );
+			$field = PFFormField::newFromFormFieldTag( $tags, $template, $inForm, false, $user );
+			$this->assertSame( [], $field->getPossibleValues() );
+			$html = PFTokensInput::getHTML( $value, 'WD reference[field]', false, false,
+				$field->getArgumentsForInputCall() );
+			$this->assertStringContainsString( 'autocompletedatatype="page_metadata"', $html );
+			$this->assertSame( $scalar, str_contains( $html, 'data-wd-metadata-scalar="1"' ) );
+			$doc = new DOMDocument();
+			$doc->loadHTML( '<meta charset="UTF-8">' . $html, LIBXML_NOERROR | LIBXML_NOWARNING );
+			$options = [];
+			foreach ( $doc->getElementsByTagName( 'option' ) as $option ) {
+				$options[] = $option->getAttribute( 'value' );
+			}
+			$this->assertSame( $expected, $options );
+			$this->assertSame( $value, $field->getCurrentValue(
+				[ 'field' => $expected + [ 'is_list' => '1' ] ], true, true, false ) );
+			$this->assertStringNotContainsString( 'map_field', $field->additionalHTMLForInput(
+				$value, 'field', 'WD reference' ) );
+		}
+		$this->assertSame( [], $GLOBALS['wgPageFormsAutocompleteValues'] );
+	}
 }
