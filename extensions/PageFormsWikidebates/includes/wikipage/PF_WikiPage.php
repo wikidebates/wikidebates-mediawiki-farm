@@ -13,12 +13,19 @@ class PFWikiPage {
 	private $mEmbeddedTemplateDefs = [];
 	private $mEmbeddedTemplateCalls = [];
 	private $mFreeTextOnlyInclude = false;
+	private array $mSubmittedTemplates = [];
 
-	function addTemplate( $templateInForm ) {
+	function addTemplate( $templateInForm, ?array $submittedValues = null ) {
 		$templateName = $templateInForm->getTemplateName();
-		$this->mComponents[] = new PFWikiPageTemplate(
+		$component = new PFWikiPageTemplate(
 			$templateName, !$templateInForm->allowsMultiple(), $templateInForm->getQueryFunction()
 		);
+		$this->mComponents[] = $component;
+		if ( $submittedValues !== null ) {
+			$this->mSubmittedTemplates[spl_object_id( $component )] = [
+				'values' => $submittedValues, 'editable' => []
+			];
+		}
 		if ( $templateInForm->getInstanceNum() == 0 ) {
 			$embedInTemplate = $templateInForm->getEmbedInTemplate();
 			$embedInParam = $templateInForm->getEmbedInField();
@@ -28,12 +35,17 @@ class PFWikiPage {
 		}
 	}
 
-	function addTemplateParam( $templateName, $instanceNum, $paramName, $value ) {
+	function addTemplateParam( $templateName, $instanceNum, $paramName, $value, $formField = null ) {
 		$curInstance = 0;
 		foreach ( $this->mComponents as $i => $component ) {
 			if ( $component instanceof PFWikiPageTemplate && $component->getName() == $templateName ) {
 				if ( $curInstance++ == $instanceNum ) {
 					$this->mComponents[$i]->addParam( $paramName, $value );
+					$key = spl_object_id( $component );
+					if ( isset( $this->mSubmittedTemplates[$key] ) ) {
+						$this->mSubmittedTemplates[$key]['editable'][$paramName][] =
+							$formField && !$formField->isDisabled() ? $formField->getInputType() : null;
+					}
 					return;
 				}
 			}
@@ -100,7 +112,17 @@ class PFWikiPage {
 		$template->addUnhandledParams();
 
 		$templateCall = '{{' . $template->getCallName( $isQuery );
-		foreach ( $template->getParams() as $templateParam ) {
+		$params = $template->getParams();
+		$submitted = $this->mSubmittedTemplates[spl_object_id( $template )] ?? null;
+		if ( !$isQuery && $submitted !== null ) {
+			// Use a local parameter list. A preview or a second serialization
+			// must not mutate the form's structured template data.
+			\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
+				'PageForms::NormalizeSubmittedTemplate', [ $template->getName(), &$params,
+					$submitted['values'], $submitted['editable'] ]
+			);
+		}
+		foreach ( $params as $templateParam ) {
 			$paramName = $templateParam->getName();
 			$embeddedTemplateName = $this->getEmbeddedTemplateForParam( $template->getName(), $paramName );
 			$paramValue = $templateParam->getValue();
