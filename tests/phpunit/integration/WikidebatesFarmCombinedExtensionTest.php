@@ -73,4 +73,33 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 			MW_INSTALL_PATH . '/extensions/VEForAllMobileDeps'
 		);
 	}
+
+	/** @group Database */
+	public function testNativePageTitleSourceThroughRealPageFormsApi(): void {
+		$this->insertPage( 'WD Éthique argument', '[[Category:Arguments]]' );
+		$this->insertPage( 'WD Éthique debate', '[[Category:Debates]]' );
+		$this->insertPage( 'WD former argument', '#REDIRECT [[WD Éthique argument]]' );
+		$this->insertPage( 'WD unrelated title', 'No category' );
+		$services = \MediaWiki\MediaWikiServices::getInstance();
+		\MediaWiki\Deferred\DeferredUpdates::doUpdates();
+		$context = new \DerivativeContext( \RequestContext::getMain() );
+		$context->setUser( $services->getUserFactory()->newAnonymous() );
+		$search = static function ( string $kind, string $prefix ) use ( $context ): array {
+			$context->setRequest( new \MediaWiki\Request\FauxRequest( [
+				'action' => 'pfautocomplete', 'substr' => $prefix,
+				'page_titles' => $kind, 'limit' => '10', 'format' => 'json',
+			] ) );
+			$api = new \MediaWiki\Api\ApiMain( $context );
+			$api->execute();
+			return $api->getResult()->getResultData( null, [ 'Strip' => 'all' ] );
+		};
+		$arguments = $search( 'arguments', 'wd ethique' );
+		$this->assertSame( [ [ 'title' => 'WD Éthique argument' ] ], $arguments['pfautocomplete'] );
+		$this->assertFalse( $arguments['pfautocomplete_more'] );
+		$this->assertSame( [ [ 'title' => 'WD Éthique debate' ] ],
+			$search( 'debates', 'wd ethique' )['pfautocomplete'] );
+		$this->assertSame( [ [ 'title' => 'WD Éthique argument' ] ],
+			$search( 'arguments', 'wd former' )['pfautocomplete'] );
+		$this->assertSame( [], $search( 'arguments', 'wd unrelated' )['pfautocomplete'] );
+	}
 }
