@@ -97,6 +97,7 @@ php maintenance/run.php generateSchemaSql \
     --type sqlite
 test -s extensions/Flow/sql/sqlite/tables-generated.sql
 php maintenance/run.php update --quick
+vendor/bin/phpunit --filter 'testCheckLastModified|testClientCache' tests/phpunit/includes/Output/OutputPageTest.php
 vendor/bin/phpunit tests/phpunit/integration/WikidebatesFarmCombinedExtensionTest.php
 vendor/bin/phpunit \
     --filter 'PF(FluidEditing|ValuesUtilsRegression|MappingUtilsRegression|AutoeditAPICompatibility|ResourceLoaderDependency|QueryFunction)Test' \
