@@ -26,6 +26,7 @@ class PFAutocompleteAPI extends ApiBase {
 		$namespace = $params['namespace'];
 		$property = $params['property'];
 		$debateTopics = $params['debate_topics'];
+		$pageTitles = $params['page_titles'];
 		$category = $params['category'];
 		$wikidata = $params['wikidata'];
 		$concept = $params['concept'];
@@ -49,6 +50,21 @@ class PFAutocompleteAPI extends ApiBase {
 		if ( $baseprop !== null ) {
 			if ( $property !== null ) {
 				$data = $this->getAllValuesForProperty( $property, null, $baseprop, $basevalue );
+			}
+		} elseif ( $pageTitles !== null ) {
+			$this->getMain()->setCacheMode( 'private' );
+			$provider = \MediaWiki\Extension\Wikidebates\Search\PageTitleSuggestions::class;
+			if ( !is_callable( [ $provider, 'find' ] ) ) {
+				$this->dieWithError( 'apierror-pf-page-titles-unavailable', 'page-titles-unavailable' );
+			}
+			try {
+				// Preserve the legacy 20-candidate ranking window for ordinary
+				// token requests, but request one extra to report truncation.
+				$data = $provider::find( $this->getContext(), $pageTitles, (string)$substr,
+					min( 501, max( 20, $limit ) + 1 ) );
+			} catch ( \RuntimeException | \InvalidArgumentException $e ) {
+				wfDebugLog( 'PageForms', 'Native page titles unavailable: ' . get_class( $e ) );
+				$this->dieWithError( 'apierror-pf-page-titles-unavailable', 'page-titles-unavailable' );
 			}
 		} elseif ( $debateTopics !== null ) {
 			$provider = \MediaWiki\Extension\Wikidebates\DebatePortal::class;
@@ -119,7 +135,7 @@ class PFAutocompleteAPI extends ApiBase {
 		$data = $substr !== null && $substr !== '' ?
 			PFAutocompleteSearch::rank( $data, $substr, $map ) : self::sortValuesByLength( $data );
 		$hasMore = count( $data ) > $limit ||
-			( $debateTopics === null && count( $data ) >= PFValuesUtils::getMaxValuesToRetrieve(
+			( $debateTopics === null && $pageTitles === null && count( $data ) >= PFValuesUtils::getMaxValuesToRetrieve(
 				$baseprop !== null || $base_cargo_table !== null ? null : $substr ) );
 		if ( $limit > 0 ) {
 			$data = array_slice( $data, 0, $limit, true );
@@ -165,6 +181,7 @@ class PFAutocompleteAPI extends ApiBase {
 			'substr' => null,
 			'property' => null,
 			'debate_topics' => [ ApiBase::PARAM_TYPE => [ '1' ] ],
+			'page_titles' => [ ApiBase::PARAM_TYPE => [ 'arguments', 'debates' ] ],
 			'category' => null,
 			'concept' => null,
 			'wikidata' => null,
@@ -186,6 +203,7 @@ class PFAutocompleteAPI extends ApiBase {
 			'substr' => 'Search substring',
 			'property' => 'Semantic property for which to search values',
 			'debate_topics' => 'Search native Wikidebates topic values',
+			'page_titles' => 'Search native Wikidebates argument or debate titles',
 			'category' => 'Category for which to search values',
 			'concept' => 'Concept for which to search values',
 			'wikidata' => 'Search string for getting values from wikidata',

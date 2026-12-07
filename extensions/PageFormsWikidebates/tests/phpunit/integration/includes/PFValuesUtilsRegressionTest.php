@@ -75,4 +75,46 @@ class PFValuesUtilsRegressionTest extends MediaWikiIntegrationTestCase {
 		}
 		$this->assertSame( [], $GLOBALS['wgPageFormsAutocompleteValues'] );
 	}
+	public function testNativePageTitleFieldsPreserveLiteralTokensAndDelimiters(): void {
+		$this->setMwGlobals( [
+			'wgPageFormsUseDisplayTitle' => true,
+			'wgPageFormsAutocompleteValues' => [],
+			'wgRestrictDisplayTitle' => false,
+		] );
+		$this->insertPage( 'WD canonical title', '{{DISPLAYTITLE:WD alternate label}}' );
+		$user = $this->getTestSysop()->getUser();
+		PFUtils::getParser()->parse( '', \MediaWiki\Title\Title::newFromText( 'Title fixture' ),
+			\MediaWiki\Parser\ParserOptions::newFromUser( $user ) );
+		$forms = [
+			[ 'Argument pour', ';' ], [ 'Argument contre', ';' ],
+			[ 'Justification', '@@@' ], [ 'Objection', ';' ],
+			[ 'Pro argument', ';' ], [ 'Con argument', ';' ],
+		];
+		foreach ( $forms as [ $templateName, $delimiter ] ) {
+			$template = new PFTemplate( $templateName, [ PFTemplateField::create( 'page', null ) ] );
+			$inForm = PFTemplateInForm::create( $templateName, null, false, null, [] );
+			$tags = explode( '|', 'field|page|input type=tokens|values from page titles=arguments' .
+				'|max values=1|size=150|delimiter=' . $delimiter . '|mandatory|placeholder=Title' );
+			$field = PFFormField::newFromFormFieldTag( $tags, $template, $inForm, false, $user );
+			$args = $field->getArgumentsForInputCall();
+			$this->assertSame( 'arguments', $args['values from page titles'] );
+			$this->assertSame( [], $field->getPossibleValues() );
+			$html = PFTokensInput::getHTML( 'WD canonical title', $templateName . '[page]', true, false, $args );
+			$this->assertStringContainsString( 'autocompletedatatype="page_titles"', $html );
+			$this->assertStringContainsString( 'autocompletesettings="arguments,list,' . $delimiter . '"', $html );
+			$this->assertStringContainsString( 'maxvalues="1"', $html );
+			$this->assertStringContainsString( 'value="WD canonical title"', $html );
+			$this->assertStringNotContainsString( 'WD alternate label', $html );
+			$this->assertStringNotContainsString( 'existingvaluesonly', $html );
+			$this->assertStringNotContainsString( 'data-wd-category-title', $html );
+			$this->assertStringNotContainsString( 'map_field', $field->additionalHTMLForInput(
+				'WD canonical title', 'page', $templateName ) );
+			foreach ( [ 'WD canonical title', 'Unresolved old title', 'New title & accents é' ] as $value ) {
+				$this->assertSame( $value, $field->getCurrentValue(
+					[ 'page' => [ $value, 'is_list' => '1' ] ], true, true, false ) );
+			}
+		}
+		$this->assertSame( [], $GLOBALS['wgPageFormsAutocompleteValues'] );
+	}
+
 }
