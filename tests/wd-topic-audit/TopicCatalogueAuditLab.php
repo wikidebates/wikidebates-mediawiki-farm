@@ -95,6 +95,22 @@ final class TopicCatalogueAuditLab extends Maintenance {
 		$this->expect( false, $result['catalogue_parity'], 'Incomplete projection not certified' );
 		$this->expect( true, isset( $result['benchmark_skipped'] ), 'Incomplete provider not benchmarked' );
 		$this->expect( 1, count( $result['sample_page_ids']['unindexed'] ), 'Bounded diagnostic examples' );
+		// Reproduce the actual FR Keyword/EN Text distinction independently
+		// of localized datatype aliases. Use the canonical English name
+		// supported by SMW for the synthetic property definition.
+		$this->save( Title::makeTitle( SMW_NS_PROPERTY, $property )->getPrefixedText(), '[[Has type::Keyword]]' );
+		$this->save( 'WD topic first', $source( $topic ) . ' ' );
+		$this->save( 'WD topic duplicate', $source( $topic ) . ' ' );
+		$this->save( 'WD topic zero', $source( '0' ) . ' ' );
+		$this->save( 'WD topic empty', $source( '' ) . ' ' );
+		$this->save( 'WD topic legacy only', 'Removed legacy annotation' );
+		$this->save( 'WD topic incomplete', 'Removed debate category' );
+		$result = NativeTopicCatalogueAudit::inspect();
+		$this->expect( '_keyw', $result['legacy_property_type'], 'Actual SMW Keyword datatype' );
+		$this->expect( true, $result['coverage_complete'], 'Native values complete after keyword migration fixture' );
+		$this->expect( false, $result['catalogue_parity'], 'Normalized legacy index differs from original spelling' );
+		$this->expect( true, $result['keyword_index_comparison']['equal'], 'Exact normalized Keyword index comparison' );
+		$this->output( "KEYWORD_INDEX_COMPARISON_OK $lang\n" );
 		$this->output( "TOPIC_CATALOGUE_AUDIT_OK $lang\n" );
 	}
 }

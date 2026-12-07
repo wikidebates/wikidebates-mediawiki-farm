@@ -142,6 +142,25 @@ final class NativeTopicCatalogueAudit {
 			throw new RuntimeException( 'Legacy catalogue reached audit bound' );
 		}
 		$legacy = self::distinct( $raw );
+		$propertyValue = \SMW\DataValueFactory::getInstance()->newPropertyValueByLabel(
+			str_replace( ' ', '_', $filters['property'] ) );
+		$type = $propertyValue->getPropertyTypeID();
+		$out['legacy_property_type'] = $type;
+		// KeywordValue stores original text in o_blob, but its o_hash is
+		// Blob::normalize(text). Page Forms returns o_hash with underscores
+		// replaced by spaces. Compare that exact representation separately,
+		// without ever treating it as the correct display text.
+		if ( $type === '_keyw' ) {
+			$normalized = self::distinct( array_map( static fn ( string $value ): string =>
+				str_replace( '_', ' ', \SMW\DataItems\Blob::normalize(
+					htmlspecialchars_decode( trim( $value ), ENT_QUOTES ) ) ), $native ) );
+			$out['keyword_index_comparison'] = [
+				'normalized_native_count' => count( $normalized ),
+				'legacy_only' => count( array_diff( $legacy, $normalized ) ),
+				'native_only' => count( array_diff( $normalized, $legacy ) ),
+				'equal' => $legacy === $normalized,
+			];
+		}
 		$out['legacy_distinct_topics'] = count( $legacy );
 		$out['legacy_only'] = count( array_diff( $legacy, $native ) );
 		$out['native_only'] = count( array_diff( $native, $legacy ) );
