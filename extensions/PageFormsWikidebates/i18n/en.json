@@ -15,6 +15,8 @@
 	"apierror-pf-debate-topics-unavailable": "Debate topic suggestions are temporarily unavailable.",
 	"apihelp-pfautocomplete-param-page_titles": "Search native Wikidebates argument or debate page titles.",
 	"apierror-pf-page-titles-unavailable": "Page title suggestions are temporarily unavailable.",
+	"apihelp-pfautocomplete-param-page_metadata": "Search native Wikidebates keyword, author or reference metadata values.",
+	"apierror-pf-page-metadata-unavailable": "Page metadata suggestions are temporarily unavailable.",
 	"apihelp-pfautocomplete-param-property": "A Semantic MediaWiki property whose values will be autocompleted on",
 	"apihelp-pfautocomplete-param-semantic_query": "A Semantic MediaWiki query whose results will be autocompleted on",
 	"apihelp-pfautocomplete-param-category": "A category whose pages will be autocompleted on",

@@ -35,6 +35,8 @@
 	"apierror-pf-debate-topics-unavailable": "API error when the native debate topic catalogue is unavailable or incomplete.",
 	"apihelp-pfautocomplete-param-page_titles": "{{doc-apihelp-param|pfautocomplete|page_titles}}",
 	"apierror-pf-page-titles-unavailable": "API error when native page title suggestions are unavailable.",
+	"apihelp-pfautocomplete-param-page_metadata": "{{doc-apihelp-param|pfautocomplete|page_metadata}}",
+	"apierror-pf-page-metadata-unavailable": "API error when native page metadata suggestions are unavailable.",
 	"apihelp-pfautocomplete-param-property": "{{doc-apihelp-param|pfautocomplete|property}}",
 	"apihelp-pfautocomplete-param-semantic_query": "{{doc-apihelp-param|pfautocomplete|semantic_query}}",
 	"apihelp-pfautocomplete-param-category": "{{doc-apihelp-param|pfautocomplete|category}}",
