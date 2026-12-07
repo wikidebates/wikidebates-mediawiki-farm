@@ -136,4 +136,82 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		$this->assertSame( [], $search( 'site', 'unrelated' )['pfautocomplete'] );
 		$this->assertFalse( $search( 'authors', 'emil' )['pfautocomplete_more'] );
 	}
+
+	/**
+	 * Exercise the real Page Forms query serialization and actual Core reader
+	 * together, without a stored search template or a mock parser function.
+	 * The French names and arguments match the two live RunQuery forms.
+	 */
+	public function testNativeMetadataQueryFormsWithoutStoredTemplate(): void {
+		global $wgPageFormsFormPrinter, $wgOut;
+		\OOUI\Theme::setSingleton( new \OOUI\BlankTheme() );
+		$this->setTemporaryHook(
+			'PageForms::UserCanEditPage',
+			static function ( $title, &$allowed ) {
+				$allowed = true;
+			}
+		);
+		$services = \MediaWiki\MediaWikiServices::getInstance();
+		$title = \MediaWiki\Title\Title::newFromText( 'WD native query form result' );
+		$this->insertPage( 'Template:Argument',
+			'<includeonly>[[Category:Arguments]][[Category:WD Metadata section]]</includeonly>' );
+		$this->insertPage( 'WD native query first',
+			'{{Argument|keywords=wd-query,wd-one|bibliography={{Bibliographical reference|authors=Ada Lovelace|work=Book, complete}}}}' );
+		$this->insertPage( 'WD native query second',
+			'{{Argument|keywords=wd-query,wd-two|bibliography={{Bibliographical reference|authors=Grace Hopper|work=Another book}}}}' );
+		\MediaWiki\Deferred\DeferredUpdates::doUpdates();
+		$context = \MediaWiki\Context\RequestContext::getMain();
+		$previousRequest = $context->getRequest();
+		$previousTitle = $context->getTitle();
+		$wgOut->getContext()->setTitle( $title );
+		$this->setMwGlobals( [ 'wgTitle' => $title ] );
+		try {
+			foreach ( [ 'Recherche avancée' => 'native-advanced',
+				'Recherche par mots-clés' => 'native-keywords' ] as $name => $mode ) {
+				$this->assertFalse( \MediaWiki\Title\Title::makeTitle( NS_TEMPLATE, $name )->exists() );
+				$form = "{{{for template|$name|query function=#wksearch:$mode}}}\n" .
+					"{{{field|type|mandatory|input type=radiobutton|values=Arguments, Débats|default=Débats}}}\n" .
+					"{{{field|rubriques|input type=checkboxes|values=WD Metadata section|hide select all}}}\n" .
+					"{{{field|mots-clés|input type=tokens|values from page metadata=keywords}}}\n" .
+					"{{{field|auteurs|input type=tokens|values from page metadata=authors}}}\n" .
+					"{{{end template}}}\n{{{standard input|run query|label=Rechercher}}}";
+				$request = new \MediaWiki\Request\FauxRequest( [
+					'_run' => '',
+					str_replace( ' ', '_', $name ) => [
+						'type' => 'Arguments',
+						'rubriques' => [ 'is_list' => 1, 'WD Metadata section' ],
+						'mots-clés' => [ 'is_list' => 1, 'wd-query' ],
+						'auteurs' => [ 'is_list' => 1, 'Ada Lovelace' ],
+					],
+				], false );
+				$this->setMwGlobals( [ 'wgRequest' => $request ] );
+				$context->setRequest( $request );
+				[ $formHtml, $queryText ] = $wgPageFormsFormPrinter->formHTML(
+					$form, true, false, null, null, 'WD native query form result', null,
+					PFFormPrinter::CONTEXT_QUERY, [], $this->getTestUser()->getUser()
+				);
+				$this->assertStringStartsWith( '{{#wksearch:' . $mode, $queryText );
+				$this->assertStringContainsString( 'wd-query', $queryText );
+				$this->assertStringContainsString( 'Ada Lovelace', $queryText );
+				$this->assertStringContainsString( 'page_metadata', $formHtml );
+				$output = $services->getParserFactory()->create()->parse(
+					$queryText, $title, \MediaWiki\Parser\ParserOptions::newFromAnon()
+				);
+				$doc = new \DOMDocument();
+				$doc->loadHTML( '<meta charset="UTF-8">' . $output->getText(), LIBXML_NOERROR | LIBXML_NOWARNING );
+				$xpath = new \DOMXPath( $doc );
+				$links = $xpath->query( '//span[@class="hover-map"]/a' );
+				$this->assertSame( 1, $links->length, $output->getText() );
+				$this->assertSame( 'WD native query first', trim( $links->item( 0 )->textContent ) );
+				$this->assertFalse( \MediaWiki\Title\Title::makeTitle( NS_TEMPLATE, $name )->exists() );
+				if ( $mode === 'native-keywords' ) {
+					$this->assertStringContainsString( '>wd-two</a>', $output->getText(),
+						'Related links keep the historical omission of author filter' );
+				}
+			}
+		} finally {
+			$context->setRequest( $previousRequest );
+			$context->setTitle( $previousTitle );
+		}
+	}
 }
