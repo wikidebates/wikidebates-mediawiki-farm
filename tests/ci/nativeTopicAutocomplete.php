@@ -63,6 +63,13 @@ final class NativeTopicAutocompleteLab extends Maintenance {
 		$r = $this->request( [ 'debate_topics' => '1', 'substr' => $prefix, 'limit' => 2 ] );
 		$this->expect( [ [ 'title' => $topic ], [ 'title' => $topic . ' and law' ] ], $r['pfautocomplete'], 'Deduplicated literal suggestions' );
 		$this->expect( false, $r['pfautocomplete_more'], 'Exact total is not truncated' );
+		// Exercise the exact final Core search key through the real PageForms API.
+		foreach ( [ 'eth', 'ETH', "E\u{0301}th" ] as $variant ) {
+			$r = $this->request( [ 'debate_topics' => '1', 'substr' => $variant, 'limit' => 2 ] );
+			$this->expect( [ [ 'title' => $topic ], [ 'title' => $topic . ' and law' ] ],
+				$r['pfautocomplete'], 'Case and accent insensitive, literal spelling: ' . $variant );
+			$this->expect( false, $r['pfautocomplete_more'], 'No false truncation for normalized prefix' );
+		}
 		$this->expect( [ [ 'title' => '0' ] ], $this->request( [ 'debate_topics' => '1', 'substr' => '0' ] )['pfautocomplete'], 'Numeric topic' );
 		$this->expect( [], $this->request( [ 'debate_topics' => '1', 'substr' => '%' ] )['pfautocomplete'], 'Literal wildcard' );
 		$this->save( 'WD topic first', 'Removed renderer' );
