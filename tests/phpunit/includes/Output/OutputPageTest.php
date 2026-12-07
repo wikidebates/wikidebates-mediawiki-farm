@@ -670,6 +670,29 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 						}
 					);
 				} ],
+			'Client cache disabled before checking timestamp' =>
+				[ $lastModified, $lastModified, false, [],
+				static function ( OutputPage $op ) {
+					$op->disableClientCache();
+				} ],
+			'Hook explicitly aborts conditional response' =>
+				[ $lastModified, $lastModified, false, [],
+				static function ( $op, $that ) {
+					$that->setTemporaryHook( 'OutputPageCheckLastModified',
+						static function ( &$modifiedTimes, OutputPage $out ) {
+							return false;
+						}
+					);
+				} ],
+			'Hook disables client caching despite future conditional timestamp' =>
+				[ $lastModified, time() + 86400, false, [],
+				static function ( $op, $that ) {
+					$that->setTemporaryHook( 'OutputPageCheckLastModified',
+						static function ( &$modifiedTimes, OutputPage $out ) {
+							$out->disableClientCache();
+						}
+					);
+				} ],
 			'Hooks prohibits cache use' =>
 				[ $lastModified, $lastModified, false, [],
 				static function ( $op, $that ) {

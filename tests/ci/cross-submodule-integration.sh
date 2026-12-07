@@ -74,6 +74,10 @@ php maintenance/run.php install \
     --lang en \
     --pass 'Disposable-Farm-Test-2026' \
     'Farm integration CI' Admin
+# Run the upstream HTTP cache contract before installing SMW hooks.
+# SMW adds its own current timestamp, invalidating the baseline 304 fixtures.
+export MW_CONFIG_FILE="$config/LocalSettings.php"
+vendor/bin/phpunit --filter 'testCheckLastModified|testClientCache' tests/phpunit/includes/Output/OutputPageTest.php
 cat >> "$config/LocalSettings.php" <<'PHP'
 $wgMainCacheType = CACHE_NONE;
 $wgParserCacheType = CACHE_NONE;
