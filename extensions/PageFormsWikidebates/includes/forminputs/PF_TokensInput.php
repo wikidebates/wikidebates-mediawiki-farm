@@ -153,13 +153,28 @@ class PFTokensInput extends PFFormInput {
 			$inputAttrs['maxvalues'] = $other_args['max values'];
 		}
 
+		// Metadata titles, publishers, places and sites are scalars.
+		// Keep an existing comma (or legacy delimiter) inside the single
+		// token, and disable automatic client tokenization for this field.
+		$metadataScalar = $remoteDataType === 'page_metadata' &&
+			(int)( $other_args['max values'] ?? 0 ) === 1 &&
+			in_array( $other_args['values from page metadata'] ?? null,
+				[ 'work', 'article', 'publisher', 'place', 'site' ], true );
+		if ( $metadataScalar ) {
+			$inputAttrs['data-wd-metadata-scalar'] = '1';
+		}
+
 		// This code adds predefined tokens in the form of <options>
 
 		// Native page title tokens are literal canonical titles, even when
 		// Page Forms is configured to map ordinary category display titles.
-		$cur_values = $remoteDataType === 'page_titles' ?
-			array_map( 'trim', explode( $delimiter, (string)$cur_value ) ) :
-			PFValuesUtils::getValuesArray( $cur_value, $delimiter );
+		if ( $metadataScalar ) {
+			$cur_values = [ trim( (string)$cur_value ) ];
+		} elseif ( in_array( $remoteDataType, [ 'page_titles', 'page_metadata' ], true ) ) {
+			$cur_values = array_map( 'trim', explode( $delimiter, (string)$cur_value ) );
+		} else {
+			$cur_values = PFValuesUtils::getValuesArray( $cur_value, $delimiter );
+		}
 		$optionsText = '';
 
 		foreach ( $cur_values as $current_value ) {

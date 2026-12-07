@@ -368,3 +368,31 @@ test( 'native argument title source sends the literal type and preserves canonic
 		{ id: 'Éthique & société', text: 'Éthique & société', title: 'Éthique & société' }
 	] );
 } );
+
+test( 'native metadata uses the normal transport without changing literal values', () => {
+	const token = element.data( 'pfTokensInstance' );
+	token.autocompletedatatype = 'page_metadata';
+	token.autocompletesettings = 'publisher,list,,';
+	expect( token.buildAjaxRequestData( { term: 'Lit' } ) ).toEqual( {
+		format: 'json', action: 'pfautocomplete', limit: 10, substr: 'Lit', page_metadata: 'publisher'
+	} );
+	expect( token.normalizeRemoteResults( { pfautocomplete: [ { title: 'Little, Brown' } ] } ) ).toEqual( [
+		{ id: 'Little, Brown', text: 'Little, Brown', title: 'Little, Brown' }
+	] );
+} );
+
+test( 'scalar metadata does not tokenize commas or the former list delimiter', () => {
+	element.select2( 'destroy' );
+	element.attr( {
+		autocompletedatatype: 'page_metadata',
+		autocompletesettings: 'publisher,list,,',
+		'data-wd-metadata-scalar': '1',
+		maxvalues: '1'
+	} );
+	new pageforms.select2.tokens().apply( element );
+	widget = element.data( 'select2' );
+	expect( widget.options.get( 'tokenSeparators' ) ).toEqual( [] );
+	expect( String( widget.options.get( 'maximumSelectionLength' ) ) ).toBe( '1' );
+	const token = element.data( 'pfTokensInstance' );
+	expect( token.buildAjaxRequestData( { term: 'Little, Brown' } ).substr ).toBe( 'Little, Brown' );
+} );

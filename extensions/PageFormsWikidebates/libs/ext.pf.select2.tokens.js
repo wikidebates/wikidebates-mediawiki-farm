@@ -260,7 +260,8 @@ const Sortable = require( 'ext.pageforms.sortable' );
 		}
 		opts.multiple = true;
 		opts.width = '100%';
-		opts.tokenSeparators = this.getDelimiter($(input_id));
+		opts.tokenSeparators = $( input_id ).attr( 'data-wd-metadata-scalar' ) === '1' ?
+			[] : this.getDelimiter( $( input_id ) );
 		const maxvalues = $(input_id).attr( "maxvalues" );
 		if ( maxvalues !== undefined ) {
 			opts.maximumSelectionLength = maxvalues;
