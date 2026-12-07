@@ -99,10 +99,10 @@ final class TopicCatalogueAuditLab extends Maintenance {
 		// of localized datatype aliases. Use the canonical English name
 		// supported by SMW for the synthetic property definition.
 		$this->save( Title::makeTitle( SMW_NS_PROPERTY, $property )->getPrefixedText(), '[[Has type::Keyword]]' );
-		$this->save( 'WD topic first', $source( $topic ) . ' ' );
-		$this->save( 'WD topic duplicate', $source( $topic ) . ' ' );
-		$this->save( 'WD topic zero', $source( '0' ) . ' ' );
-		$this->save( 'WD topic empty', $source( '' ) . ' ' );
+		$this->save( 'WD topic first', $source( $topic ) . '<!-- Keyword refresh -->' );
+		$this->save( 'WD topic duplicate', $source( $topic ) . '<!-- Keyword refresh -->' );
+		$this->save( 'WD topic zero', $source( '0' ) . '<!-- Keyword refresh -->' );
+		$this->save( 'WD topic empty', $source( '' ) . '<!-- Keyword refresh -->' );
 		$this->save( 'WD topic legacy only', 'Removed legacy annotation' );
 		$this->save( 'WD topic incomplete', 'Removed debate category' );
 		$result = NativeTopicCatalogueAudit::inspect();
