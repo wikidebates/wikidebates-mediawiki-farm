@@ -47,6 +47,7 @@ class PFAutocompleteAPI extends ApiBase {
 
 		global $wgPageFormsUseDisplayTitle;
 		$map = false;
+		$pageTitlesMore = false;
 		if ( $baseprop !== null ) {
 			if ( $property !== null ) {
 				$data = $this->getAllValuesForProperty( $property, null, $baseprop, $basevalue );
@@ -60,8 +61,11 @@ class PFAutocompleteAPI extends ApiBase {
 			try {
 				// Preserve the legacy 20-candidate ranking window for ordinary
 				// token requests, but request one extra to report truncation.
-				$data = $provider::find( $this->getContext(), $pageTitles, (string)$substr,
-					min( 501, max( 20, $limit ) + 1 ) );
+				$window = min( 500, max( 20, $limit ) );
+				$data = $provider::find( $this->getContext(), $pageTitles, (string)$substr, $window + 1 );
+				$pageTitlesMore = count( $data ) > $window;
+				// The sentinel is for truncation only, never for ranking.
+				$data = array_slice( $data, 0, $window );
 			} catch ( \RuntimeException | \InvalidArgumentException $e ) {
 				wfDebugLog( 'PageForms', 'Native page titles unavailable: ' . get_class( $e ) );
 				$this->dieWithError( 'apierror-pf-page-titles-unavailable', 'page-titles-unavailable' );
@@ -134,7 +138,7 @@ class PFAutocompleteAPI extends ApiBase {
 		// Exact and prefix matches outrank shorter, less relevant labels.
 		$data = $substr !== null && $substr !== '' ?
 			PFAutocompleteSearch::rank( $data, $substr, $map ) : self::sortValuesByLength( $data );
-		$hasMore = count( $data ) > $limit ||
+		$hasMore = $pageTitlesMore || count( $data ) > $limit ||
 			( $debateTopics === null && $pageTitles === null && count( $data ) >= PFValuesUtils::getMaxValuesToRetrieve(
 				$baseprop !== null || $base_cargo_table !== null ? null : $substr ) );
 		if ( $limit > 0 ) {

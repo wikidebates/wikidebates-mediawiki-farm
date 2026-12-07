@@ -5,6 +5,7 @@
  *
  * @coversNothing
  * @group WikidebatesFarm
+ * @group Database
  */
 class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase {
 
@@ -74,20 +75,21 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		);
 	}
 
-	/** @group Database */
 	public function testNativePageTitleSourceThroughRealPageFormsApi(): void {
 		$this->insertPage( 'WD Éthique argument', '[[Category:Arguments]]' );
 		$this->insertPage( 'WD Éthique debate', '[[Category:Debates]]' );
 		$this->insertPage( 'WD former argument', '#REDIRECT [[WD Éthique argument]]' );
 		$this->insertPage( 'WD unrelated title', 'No category' );
+		$this->insertPage( 'WD God can choose', '[[Category:Arguments]]' );
+		$this->insertPage( "WD God's nature", '[[Category:Arguments]]' );
 		$services = \MediaWiki\MediaWikiServices::getInstance();
 		\MediaWiki\Deferred\DeferredUpdates::doUpdates();
-		$context = new \DerivativeContext( \RequestContext::getMain() );
+		$context = new \MediaWiki\Context\DerivativeContext( \MediaWiki\Context\RequestContext::getMain() );
 		$context->setUser( $services->getUserFactory()->newAnonymous() );
-		$search = static function ( string $kind, string $prefix ) use ( $context ): array {
+		$search = static function ( string $kind, string $prefix, int $limit = 10 ) use ( $context ): array {
 			$context->setRequest( new \MediaWiki\Request\FauxRequest( [
 				'action' => 'pfautocomplete', 'substr' => $prefix,
-				'page_titles' => $kind, 'limit' => '10', 'format' => 'json',
+				'page_titles' => $kind, 'limit' => (string)$limit, 'format' => 'json',
 			] ) );
 			$api = new \MediaWiki\Api\ApiMain( $context );
 			$api->execute();
@@ -101,5 +103,8 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		$this->assertSame( [ [ 'title' => 'WD Éthique argument' ] ],
 			$search( 'arguments', 'wd former' )['pfautocomplete'] );
 		$this->assertSame( [], $search( 'arguments', 'wd unrelated' )['pfautocomplete'] );
+		$limited = $search( 'arguments', 'wd god', 1 );
+		$this->assertCount( 1, $limited['pfautocomplete'] );
+		$this->assertTrue( $limited['pfautocomplete_more'] );
 	}
 }
