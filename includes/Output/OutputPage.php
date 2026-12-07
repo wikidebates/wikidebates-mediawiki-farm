@@ -903,7 +903,7 @@ class OutputPage extends ContextSource {
 			return false;
 		}
 		$config = $this->getConfig();
-		if ( !$config->get( MainConfigNames::CachePages ) ) {
+		if ( !$config->get( MainConfigNames::CachePages ) || !$this->mEnableClientCache ) {
 			wfDebug( __METHOD__ . ': CACHE DISABLED' );
 			return false;
 		}
@@ -924,7 +924,13 @@ class OutputPage extends ContextSource {
 				time() - $config->get( MainConfigNames::CdnMaxAge )
 			);
 		}
-		$this->getHookRunner()->onOutputPageCheckLastModified( $modifiedTimes, $this );
+		// Respect the hook's documented abort result and any request-local
+		// cache veto. In particular, do not respond with an old 304 for
+		// content whose navigation depends on an independently updated index.
+		if ( !$this->getHookRunner()->onOutputPageCheckLastModified( $modifiedTimes, $this ) ||
+			!$this->mEnableClientCache ) {
+			return false;
+		}
 
 		$maxModified = max( $modifiedTimes );
 		$this->mLastModified = wfTimestamp( TS_RFC2822, $maxModified );
