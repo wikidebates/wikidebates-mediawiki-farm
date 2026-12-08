@@ -622,3 +622,9 @@ Reviewed mode also rejects the early native ActionEntryPoint view/history
 shortcut. Only the exact scoped Article eligibility callback can use the
 native predicate; outage and rebuild paths remain closed. This guard
 works with the disabled or missing reviewed HTML adapter as well.
+
+The reviewed response policy accepts exactly one `Connection: close` field
+from MediaWiki's HTTP/1.1 post-send strategy, but never stores or replays it.
+Other connection options, nominated fields, duplicate connection headers,
+unknown response headers, cookies and nonces continue to veto storage. The
+legacy response policy is unchanged.

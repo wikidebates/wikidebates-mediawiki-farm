@@ -30,11 +30,23 @@ class ResponsePolicy {
 			'x-powered-by', 'content-length', 'x-minerva-file-cache', 'x-minerva-file-cache-age'];
 		$headers = [];
 		$privateTransport = false;
+		$connectionClose = false;
 		if ($reviewed) { $ignore[] = 'x-wikidebates-graph-html-cache'; }
 		foreach ($lines as $line) {
 			if (!str_contains($line, ':')) { continue; }
 			[$name, $value] = explode(':', $line, 2);
 			$name = strtolower(trim($name)); $value = trim($value);
+			// MW 1.43's DEFER_SET_LENGTH_AND_FLUSH path may explicitly
+			// close the current HTTP/1.1 connection before sending the
+			// final buffer. It is not part of a reusable representation.
+			// Refuse any additional hop-by-hop field nomination.
+			if ($reviewed && $name === 'connection') {
+				if ($connectionClose || strcasecmp($value, 'close') !== 0) {
+					return $reject('header-connection');
+				}
+				$connectionClose = true;
+				continue;
+			}
 			if ($name === 'cache-control') {
 				if ($reviewed) {
 					if ($privateTransport || $value !== 'private, no-store, max-age=0') { return $reject('cache-control'); }

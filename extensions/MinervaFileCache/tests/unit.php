@@ -123,6 +123,21 @@ try {
 		$html = '<html><body class="mw-page skin-' . $skin . '">' . str_repeat('x', 600) . '</body></html>';
 		check(is_array(ResponsePolicy::headersForReviewedStorage($html, $privateHeaders, $skin)),
 			'Reviewed exact private transport supports ' . $skin);
+		$connectionHeaders = ResponsePolicy::headersForReviewedStorage($html,
+			[...$privateHeaders, 'Connection: close'], $skin);
+		check($connectionHeaders !== null && !isset($connectionHeaders['connection']),
+			'Accept MW connection closure without storing or replaying it');
+		foreach ([
+			['Connection: close, Content-Type'],
+			['Connection: keep-alive'],
+			['Connection: close', 'Connection: close'],
+			['Connection: close', 'Set-Cookie: x=1'],
+			['Connection: close', 'Transfer-Encoding: chunked'],
+			['Connection: close', 'X-Unknown-Policy: yes'],
+		] as $unsafe) {
+			check(ResponsePolicy::headersForReviewedStorage($html, [...$privateHeaders, ...$unsafe], $skin) === null,
+				'Closure does not authorize other connection options or response headers');
+		}
 		check(ResponsePolicy::headersForReviewedStorage($html, ['Content-Type: text/html'], $skin) === null,
 			'Reviewed response must explicitly forbid upstream reuse');
 		check(ResponsePolicy::headersForReviewedStorage($html, [...$privateHeaders, 'Set-Cookie: x=1'], $skin) === null,
