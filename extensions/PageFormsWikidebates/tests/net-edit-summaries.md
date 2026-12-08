@@ -28,7 +28,7 @@ $out->addJsConfigVars( 'wgPageFormsNetSummary', [
 		[
 			'id' => 'items',
 			'kind' => 'instances',
-			'selector' => '.item-zone .multipleTemplateList',
+			'selector' => '.multipleTemplateList[data-pf-template="Item"]',
 			'label' => 'items',
 			'section' => 'Items',
 			'keySelector' => '.item-key',
@@ -66,7 +66,9 @@ Each rule needs a unique string `id`, a `kind`, a CSS `selector`, and a localize
   `ordered: false` ignores changes in order; an explicitly supplied
   `delimiter` splits a delimited input.
 - `instances`: the selector matches actual `.multipleTemplateList` elements.
-  Each repeated template is compared by content, excluding the transient
+  The renderer exposes the actual template name in `data-pf-template`, so
+  rules need not depend on presentation classes. Each repeated template is
+  compared by content, excluding the transient
   a/b instance index. Optional `keySelector` and `labelSelector` are scoped to
   the instance. Nested groups contribute content. Different lists remain
   separate. `ignoreFields` can exclude normalized field names.
@@ -114,8 +116,18 @@ part transfers ownership of the entire comment to the contributor for the
 remainder of that edit. Existing site quick-comment buttons can call
 `mw.pageFormsSummary.appendManual( $form, text )`.
 
-Save-and-continue advances the baseline only on the confirmed request ticket;
-newer local edits and manual comments remain unsaved. Invalid declarations or
+Save-and-continue advances the baseline only on the confirmed request ticket
+and a successful response with a positive revision ID; newer local edits and
+manual comments remain unsaved. Its informational suffix is omitted when it
+would exceed the available length.
+
+Local drafts store optional ownership metadata alongside the existing values,
+not the original comparison snapshot. Recovery recalculates the automatic
+part against the currently displayed baseline and preserves the manual part.
+Old or inconsistent ownership metadata falls back to preserving the entire
+comment as manual. A form re-rendered after a submitted POST/preview/diff uses
+manual-only mode until a fresh GET or a confirmed save-and-continue; it cannot
+pretend that already-submitted fields are the persisted baseline. Invalid declarations or
 missing translations must not block submission or silently retain a stale
 generated comment.
 
@@ -124,14 +136,20 @@ generated comment.
 This is a development candidate, not an activation on Wikidebates. Before
 production use:
 
-- Verify draft recovery and normal-save error/conflict re-rendering against
-  the persisted revision, including old drafts with legacy comments.
+- Verify the actual PHP re-rendering/error and conflict paths; the conservative
+  client fallback and draft ownership are covered in Jest. A complete automatic
+  diff across a re-rendered POST is not yet available.
 - Verify server-side normalization, blank instances, conditional fields,
   mapped values, and actual FR/EN FormEdit output. The browser comparison
   describes configured source controls, not an authoritative server-side
   wikitext diff.
 - Migrate the existing site-specific event handlers to a data-only mapping of
-  rules and messages. Never run both generators for the same form.
+  rules and messages. Never run both generators for the same form. The separate
+  read-only public schema audit has inventoried 63 FR and 35 EN Form namespace
+  pages, including legacy names/redirects. Use those declarations and the
+  template name attribute rather than assuming old CSS zones cover everything.
+  Distinguish derived automatic displayed titles from explicit stored labels
+  before activating argument rules.
 - Decide whether to expose the proposed native form-tag syntax (for example
   `summary=argument`) in addition to the current output-hook configuration.
 - Cross-list moves need a separate explicit identity policy; current output
@@ -142,3 +160,8 @@ production use:
 The Jest suites are `PF_summaryDiff.test.js`, `PF_summaryFormat.test.js`,
 `PF_summarySnapshots.test.js`, and `PF_editSummary.test.js`. They run under
 the existing PageForms JavaScript workflow.
+
+The disposable HTTP/browser fixture in `tests/ci/rendered-form.sh` and
+`tests/browser/rendered-form.py` now tests actual FR/EN FormEdit output and
+checks the exact published comment in the revision API. It does not edit
+production pages.
