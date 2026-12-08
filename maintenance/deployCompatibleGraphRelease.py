@@ -65,7 +65,15 @@ def unreviewed(entries, *, farm):
 			continue
 		allowed = path.startswith("docs/") and path.endswith(".md")
 		if farm:
-			allowed |= path in (SCRIPT, TEST, TRANSITION, TRANSITION_TEST, ".github/workflows/main-required-baseline.yml")
+			allowed |= path in (SCRIPT, TEST, TRANSITION, TRANSITION_TEST,
+				"maintenance/inspectGraphRelease.py", "maintenance/InspectRetiredSmwResidues.php",
+				"tests/ci/testInspectGraphRelease.py",
+				".github/workflows/main-required-baseline.yml",
+				# CLI-only Minerva prewarm uses Core's existing reviewed admission;
+				# never exempt the extension's registered HTTP classes or manifest.
+				"extensions/MinervaFileCache/maintenance/prewarm.php",
+				"extensions/MinervaFileCache/tests/prewarm-command-unit.php",
+				"extensions/MinervaFileCache/README.md")
 		else:
 			allowed |= path.startswith("tests/")
 			allowed |= path.startswith("modules/") and path.endswith((".js", ".css", ".less")) and \

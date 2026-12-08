@@ -243,3 +243,73 @@ Un recu termine peut etre reverifie sans recréer la transition.
 Ne jamais effacer manuellement le hold ou le journal pour contourner
 une erreur. Les deploiements et commandes SQL qui ignorent ces verrous
 restent hors de cette protection.
+
+
+### Observation d'une cible avant approbation et preuve du cron
+
+Le nouvel outil `maintenance/inspectGraphRelease.py` observe un Core
+fusionne, identifie par le gitlink d'un SHA Ferme deja recupere depuis
+`origin/main`. Il prend le verrou partage de deploiement, exige un
+checkout coherent et des descripteurs actifs inchanges, extrait le Core
+dans un repertoire prive temporaire, et verifie chaque fichier contre
+son objet Git exact. Le manifeste cible est charge dans deux processus
+CLI independants par wiki, via le wrapper de configuration existant.
+Aucun fichier de production, descripteur, certificat ou index n'est
+modifie. Le fichier prive `observations.json` et les logs contiennent
+les observations (non approuvees) et le delta de chemins Git.
+
+```sh
+python3 maintenance/inspectGraphRelease.py --target SHA_FERME_FUSIONNE
+```
+
+Le mode cible n'accepte que les changements Core ordinaires et les
+changements Ferme explicitement reconnus par le parcours compatible,
+pas d'autre gitlink, configuration, migration SQL ou Composer. Un hook
+defini dans le Core lui-meme peut avoir une identite sensible au chemin
+de staging ; ne pas assimiler cette observation au runtime installe
+sans verifier ce point. Les quatre closures LocalSettings observees
+en production gardent leur emplacement. Le deploiement recontrole
+toujours les digests approuves avec le vrai checkout. Une observation,
+meme stable et associee a une CI verte, ne genere aucune approbation.
+
+Apres une transition acceptee, sans conserver le verrou ni lancer
+manuellement une maintenance pendant le controle :
+
+```sh
+python3 maintenance/inspectGraphRelease.py --verify-cron
+```
+
+Le controle verifie un unique runner prive de minute, son contenu et
+son entree cron inchanges, les descripteurs et la livraison inchanges,
+trois nouvelles executions ordinaires FR/EN completes, les delais de
+renouvellement croissants et un certificat encore frais. Il ne lance
+lui-meme aucune maintenance. L'operateur doit exclure les invocations
+manuelles simultanees : les rapports du lanceur n'attestent pas a eux
+seuls l'identite du processus parent. Un resultat insuffisant doit etre
+diagnostique, jamais remplace par un renouvellement manuel presente
+comme une preuve cron.
+
+
+### Adoption unique du lanceur et inventaire post-retrait
+
+Si l'ancienne livraison de production precede Core #390 / Ferme #591,
+`inspectGraphRelease.py --adopt-hold` installe uniquement cette livraison
+CLI deja revue, sous le verrou exclusif. Les deux blobs exacts du lanceur
+sont verifies, ainsi que l'ascendance et les seuls changements permis
+(lanceur, son test et sa documentation, gitlink Core). Aucun nouveau
+certificat, descripteur, code PHP, cache ou index n'est modifie. La reprise
+d'un checkout interrompu entre Farm et Core est bornee a ce gitlink ; les
+autres composants restent controles. Si le nouveau lanceur est deja
+installe dans un descendant coherent, aucune operation n'est necessaire.
+Ne pas revenir a un ancien commit ni essayer de renouveler un ancien
+profil non reproductible pour cette adoption.
+
+`inspectGraphRelease.py --audit-retirement` effectue un inventaire
+strictement en lecture seule sur les six wikis : extensions chargees,
+tables SMW/SRF/SESP/Maps, jobs SQL historiques et deuxieme categorie
+`wd_smw_*` (anciens caches propres a Wikidebates, non couverts par
+les 85 tables SQLStore retirees). Le controle signale aussi des chemins
+de dossiers historiques. Il ne supprime rien. Une table de cache
+residuelle doit faire l'objet d'une revue et d'une sauvegarde distinctes ;
+ne pas appliquer le retrait SQLStore a des noms arbitraires. Les files
+de jobs externes et la configuration privee restent a verifier.
