@@ -34,7 +34,7 @@ function metadata( response ) {
 async function sample( context, url, expectedSkin, round ) {
 	const origin = new URL( url ).origin;
 	const page = await context.newPage();
-	const session = await context.new_cdp_session( page );
+	const session = await context.newCDPSession( page );
 	const rows = new Map();
 	const cached = new Set();
 	let truncated = false;
