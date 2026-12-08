@@ -179,7 +179,11 @@
 		"ext.pageforms.summary": {
 			"scripts": [
 				"libs/PF_summaryDiff.js",
-				"libs/PF_summaryFormat.js"
+				"libs/PF_summaryFormat.js",
+				"libs/PF_summarySnapshots.js"
+			],
+			"dependencies": [
+				"ext.pageforms.editstate"
 			],
 			"messages": [
 				"pf-summary-net-add",
