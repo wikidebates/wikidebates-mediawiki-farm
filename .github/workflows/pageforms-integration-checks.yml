@@ -136,6 +136,10 @@
 					"run": "sh -n extensions/PageFormsWikidebates/tests/benchmarks/autocomplete.sh\nphp -l extensions/PageFormsWikidebates/tests/benchmarks/autocomplete.php"
 				},
 				{
+					"name": "Restore archived SMW dependencies for this isolated compatibility job only",
+					"run": "set -euo pipefail\ntest ! -e LocalSettings.php\ntest ! -e vendor/autoload.php\ngit fetch --no-tags --depth=1 origin d6063de9690fab451526c6c4fbef45c98d0d2c5a\ngit show FETCH_HEAD:composer.json > composer.json\ngit show FETCH_HEAD:composer.lock > composer.lock\ntest \"$(git hash-object composer.json)\" = 509ad0188abb43b36d5bbd9ff8a1c0b893f18397\ntest \"$(git hash-object composer.lock)\" = 2c5d55a9c2018de570ec8554f63196f375c20ba5"
+				},
+				{
 					"name": "Exercise real SMW store on a disposable wiki",
 					"run": "bash extensions/PageFormsWikidebates/tests/ci/php-integration.sh",
 					"env": {
