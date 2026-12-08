@@ -84,3 +84,37 @@ verifie les refus, supprime et restaure le dump sur MariaDB 11.8.
 Il verifie aussi l'archivage binaire des jobs, la conservation des autres
 jobs et le rollback d'une suppression interrompue.
 Il ne lit ni ne modifie aucune base de production.
+
+## Anciennes tables du cache Wikidebates (operation distincte)
+
+Les tables `wd_smw_entity_revisions` (compteurs d'entites SMW) et
+`wd_smw_purge_state` (recus de purge) ne sont pas les tables SQLStore.
+L'inventaire de production du 9 decembre 2026 les a trouvees uniquement
+sur FR et EN, sans cle etrangere ni trigger associe. La suppression des
+85 tables SQLStore a deja eu lieu ; ne pas relancer cette operation.
+Apres deploiement coordonne et validation de la maintenance autonome :
+
+```sh
+python3 maintenance/retireSmwTables.py --legacy-cache
+python3 maintenance/retireSmwTables.py --legacy-cache --apply
+```
+
+Le premier appel est un inventaire ; le second applique la meme chaine
+verifiee de preuve de migration, sauvegarde binaire SQL et verification
+avant le premier DROP. Les sauvegardes sont separees dans
+`~/files/wikidebates-smw-cache-backups/` ; les recus ne sont jamais
+interchangeables avec ceux du SQLStore. Seuls les deux noms et signatures
+de colonnes connus sont autorises (InnoDB). Les autres wd_smw_* ou
+les dependances detectees bloquent la suppression. Aucune suppression de
+job n'est autorisee dans ce mode. Avant application, verifier aussi les
+crons, workers et configurations externes au depot ; le controle Git
+verifie les sources runtime suivies, pas tout code local ou externe.
+La reprise utilise le meme mode et le repertoire PRIVATE_BACKUP :
+
+```sh
+python3 maintenance/retireSmwTables.py --legacy-cache --apply --resume /chemin/prive/retirement-XXXX
+```
+
+Le resultat attendu est `RETIREMENT=FR_EN_LEGACY_CACHE_REMOVED`.
+La maintenance normale et les controles HTTP restent distincts de la
+preuve de retrait. Ne pas lancer pendant l'observation passive du cron.
