@@ -70,6 +70,12 @@ try {
 	$iphonePath = Prewarm::checkpointPath($directory, 'fr', 'https://fr.example.org', 'fr', 'iphone', null);
 	$nsPath = Prewarm::checkpointPath($directory, 'fr', 'https://fr.example.org', 'fr', 'android', 0);
 	checkPrewarm(count(array_unique([$path, $other, $iphonePath, $nsPath])) === 4, 'Checkpoints isolate wikis/devices/namespaces');
+	$reviewedPath = Prewarm::checkpointPath($directory, 'fr', 'https://fr.example.org', 'fr',
+		'android', null, null, false, 'reviewed-epoch-1');
+	$nextReviewedPath = Prewarm::checkpointPath($directory, 'fr', 'https://fr.example.org', 'fr',
+		'android', null, null, false, 'reviewed-epoch-2');
+	checkPrewarm(count(array_unique([$path, $reviewedPath, $nextReviewedPath])) === 3,
+		'Reviewed prewarm resumes neither a legacy checkpoint nor another cache epoch');
 	checkPrewarm(Prewarm::readCheckpoint($path) === 0, 'Missing checkpoint starts from zero');
 	Prewarm::saveCheckpoint($path, 42);
 	checkPrewarm(Prewarm::readCheckpoint($path) === 42, 'Checkpoint roundtrip');

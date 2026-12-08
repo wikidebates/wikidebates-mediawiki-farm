@@ -583,3 +583,61 @@ restent utilisables tant que leur identité de page est valide et que le TTL
 n'est pas configuré. Le cache Lecture applique séparément son éventuel TTL.
 Quand Wikidebates est chargé, le lecteur peut réutiliser ces fichiers après le
 cache natif Vector ; l’extension reste installable et utilisable seule.
+
+### Reviewed native graph HTML boundary (disabled by default)
+
+When Wikidebates Core explicitly enables its reviewed native graph
+HTML path, the farm's ordinary Article and Minerva boundaries delegate
+to the same proof-aware adapter. A refusal never falls back to the
+legacy full HTML file. The legacy outage path is refused in reviewed
+graph mode. The shared private Minerva store uses a separate identity
+format and variant domain for reviewed Vector/Minerva entries. Their
+body and SHA-256 proof are published together under the same generation
+lock, and their exact parser deadline remains mandatory even when the
+legacy file TTL is zero. This storage integrity check is not SQL or
+permission authority: Core must validate the full witness on every hit.
+
+HTTP transport is private, no-store and zero age, with early 304
+disabled; this does not remove another extension's local cache veto.
+Legacy Minerva and Vector behavior stays unchanged when the reviewed
+mode is off. Review the paired Core implementation and run actual
+FR/EN HTTP integration before enabling either setting. Reviewed payloads use a separate filename suffix under the same page generation.
+With TTL zero, ordinary legacy files are retained; the maintenance prune
+command removes expired reviewed payloads when the reviewed graph mode is
+configured, or with `--reviewed` after rollback. It streams page directories,
+skips busy locks, and checks the actual proof deadline rather than trusting mtime.
+Prewarm in reviewed mode uses the dedicated graph HTTP diagnostic and never
+uses the legacy local `--skip-valid` shortcut; resume checkpoints are isolated
+by reviewed configuration and cache epochs. This does not certify publication
+or authorize replay without the current Core witness.
+
+The public paired HTTP workflow uses the exact tracked Vector and
+MobileFrontend revisions plus the pinned public REL1_43 Minerva study
+revision. The production Minerva fork is private: its exact tracked
+revision must be tested separately in a read-only private runner. A public
+workflow pass is not certification of the private fork. Do not copy its
+source or supply deployment credentials to a public PR workflow.
+
+Reviewed mode also rejects the early native ActionEntryPoint view/history
+shortcut. Only the exact scoped Article eligibility callback can use the
+native predicate; outage and rebuild paths remain closed. This guard
+works with the disabled or missing reviewed HTML adapter as well.
+
+The reviewed response policy accepts exactly one `Connection: close` field
+from MediaWiki's HTTP/1.1 post-send strategy, but never stores or replays it.
+Other connection options, nominated fields, duplicate connection headers,
+unknown response headers, cookies and nonces continue to veto storage. The
+legacy response policy is unchanged.
+
+The disposable HTTP baseline uses database messages and the exact same
+project namespace names in CLI and HTTP. A dedicated cold negative test
+disables database messages and requires rejection of `X-Response-Substitute`;
+lagged-replica responses remain rejected as well. Neither degraded-response
+marker is removed or added to the replay allowlist.
+
+The paired Core release is now tracked through the normal coordinated gitlink.
+The public HTTP runner and private lab verify the actual Farm tree's Core pin;
+there is no separate experimental Core SHA. The coordinator requires both
+public FR/EN jobs on subsequent Core and Vector candidates. The exact private
+Minerva FR/EN verification remains a separate release prerequisite. This
+validation does not itself activate any production reviewed reader or cache.

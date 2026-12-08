@@ -24,7 +24,14 @@ CORE_GATE = "farm-preflight"
 FARM_GATE = "deployment-ready"
 SHA = r"[0-9a-f]{40}"
 RESERVED_PREFIX = "deploy-coordinated/"
+# Both language jobs must pass on the exact candidate; the public Minerva
+# substitute never certifies the separate private fork.
+REVIEWED_HTTP_CHECKS = {
+	"reviewed-graph-html-http (fr)": "reviewed-graph-html-http.yml",
+	"reviewed-graph-html-http (en)": "reviewed-graph-html-http.yml",
+}
 CHECKS = {
+	**REVIEWED_HTTP_CHECKS,
 	"farm-baseline": "main-required-baseline.yml",
 	"integrated": "farm-cross-extension-checks.yml",
 	"pinned-core": "wikidebates-cache-submodule.yml",
@@ -60,7 +67,7 @@ COMPONENTS = {
 	"interlanguage": Component("interlanguage", "wikidebates/Interlanguage", "extensions/Interlanguage", 28079191,
 		{"regression"}, {**PUBLIC_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml"}}),
 	"vector": Component("vector", "wikidebates/wikidebates-mediawiki-vector", "skins/Vector", 27866806,
-		{"component-baseline"}, {**PUBLIC_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml", "php": "pageforms-integration-checks.yml"}}),
+		{"component-baseline"}, {**PUBLIC_CHECKS, **REVIEWED_HTTP_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml", "php": "pageforms-integration-checks.yml"}}),
 	"replacetext": Component("replacetext", "wikidebates/wikidebates-replacetext-custom", "extensions/ReplaceText", 27866809,
 		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
 	"thanks": Component("thanks", "wikidebates/wikidebates-thanks", "extensions/Thanks", 27866808,
@@ -487,8 +494,8 @@ class Coordinator:
 				if live_core.get("merge_commit_sha") != core_merge:
 					raise Blocked("Core merge reference changed")
 				self.gate(FARM, farm_pr, FARM_GATE, "pending", "Waiting for Core merge", core_pr["html_url"], farm_merge)
-				self.gate(self.repo, core_pr, CORE_GATE, "success", ("Exact Farm candidate passed all five checks" if self.repo == CORE else
-					"Exact Farm candidate passed all required checks"), target, core_merge)
+				self.gate(self.repo, core_pr, CORE_GATE, "success",
+					f"Exact Farm candidate passed all {len(self.component.checks)} checks", target, core_merge)
 				print(f"{self.component.slug} #{number}: preflight passed in Farm #{farm_pr['number']}")
 				return
 			self.merged_core(live_core, head, core_main)

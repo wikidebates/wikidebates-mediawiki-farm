@@ -338,6 +338,8 @@ class OutputPage extends ContextSource {
 	 * @deprecated since 1.38; will be made private (T301020)
 	 */
 	private $mEnableClientCache = true;
+	/** Local disk admission is independent of the HTTP transport veto. */
+	private bool $forcePrivateCacheResponse = false;
 
 	/** @var bool Flag if output should only contain the body of the article. */
 	private $mArticleBodyOnly = false;
@@ -903,7 +905,8 @@ class OutputPage extends ContextSource {
 			return false;
 		}
 		$config = $this->getConfig();
-		if ( !$config->get( MainConfigNames::CachePages ) || !$this->mEnableClientCache ) {
+		if ( !$config->get( MainConfigNames::CachePages ) || !$this->mEnableClientCache ||
+			$this->forcePrivateCacheResponse ) {
 			wfDebug( __METHOD__ . ': CACHE DISABLED' );
 			return false;
 		}
@@ -2754,6 +2757,16 @@ class OutputPage extends ContextSource {
 	 * Force the page to send nocache headers
 	 * @since 1.38
 	 */
+	/**
+	 * For a reviewed local file-cache path only. Never re-enable a veto
+	 * from another extension; couldBePublicCached() retains its meaning
+	 * as the local admission signal on this explicitly marked request.
+	 */
+	public function forcePrivateCacheResponse(): void {
+		$this->forcePrivateCacheResponse = true;
+		$this->lowerCdnMaxage( 0 );
+	}
+
 	public function disableClientCache(): void {
 		$this->mEnableClientCache = false;
 	}
@@ -2999,6 +3012,11 @@ class OutputPage extends ContextSource {
 		# maintain different caches for logged-in users and non-logged in ones
 		$response->header( $this->getVaryHeader() );
 
+		if ( $this->forcePrivateCacheResponse ) {
+			$response->header( 'Expires: ' . gmdate( 'D, d M Y H:i:s', 0 ) . ' GMT' );
+			$response->header( 'Cache-Control: private, no-store, max-age=0' );
+			return;
+		}
 		if ( $this->mEnableClientCache ) {
 			if ( !$config->get( MainConfigNames::UseCdn ) ) {
 				$privateReason = 'config';

@@ -27,7 +27,8 @@
 				"SEO release compatibility and paired performance",
 				"Public component pinned smoke checks",
 				"PageForms editing integration",
-				"Interlanguage PHP checks"
+				"Interlanguage PHP checks",
+				"Reviewed graph HTML HTTP (FR EN / Vector / upstream Minerva / MariaDB)"
 			],
 			"types": [
 				"completed"
