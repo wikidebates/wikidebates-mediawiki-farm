@@ -15,7 +15,7 @@ final class RetireSmwTables extends Maintenance {
 		parent::__construct();
 		$this->addDescription( 'Inventory, back up or remove disabled SMW SQL tables' );
 		$this->addOption( 'language', 'Expected wiki language', true, true );
-		$this->addOption( 'phase', 'inventory, backup, verify or drop', true, true );
+		$this->addOption( 'phase', 'inventory, retire-jobs, backup, verify or drop', true, true );
 		$this->addOption( 'directory', 'Private backup directory', false, true );
 		$this->addOption( 'confirm', 'Explicit backup/drop authorization', false, true );
 	}
@@ -28,7 +28,7 @@ final class RetireSmwTables extends Maintenance {
 		$config = $services->getMainConfig();
 		$dbName = $lang . 'wikidebates';
 		if ( PHP_SAPI !== 'cli' || !in_array( $lang, [ 'fr', 'en', 'de', 'es', 'it', 'pt' ], true ) ||
-			!in_array( $phase, [ 'inventory', 'backup', 'verify', 'drop' ], true ) ||
+			!in_array( $phase, [ 'inventory', 'retire-jobs', 'backup', 'verify', 'drop' ], true ) ||
 			$services->getContentLanguage()->getCode() !== $lang || $config->get( 'DBname' ) !== $dbName ||
 			$config->get( 'DBtype' ) !== 'mysql' || $config->get( 'DBprefix' ) !== '' ||
 			$config->get( 'DBserver' ) !== 'localhost' ) {
@@ -41,7 +41,11 @@ final class RetireSmwTables extends Maintenance {
 			throw new RuntimeException( 'Fresh MariaDB primary connection required' );
 		}
 		$query = static function ( string $sql ) use ( $db ): array {
-			$result = $db->query( $sql, __METHOD__ );
+			$flags = IDatabase::QUERY_NO_RETRY;
+			if ( str_starts_with( $sql, 'DROP TABLE ' ) ) {
+				$flags |= IDatabase::QUERY_CHANGE_SCHEMA;
+			}
+			$result = $db->query( $sql, __METHOD__, $flags );
 			$rows = [];
 			if ( is_iterable( $result ) ) {
 				foreach ( $result as $row ) {
@@ -93,9 +97,15 @@ final class RetireSmwTables extends Maintenance {
 		if ( $phase === 'inventory' ) {
 			return;
 		}
-		if ( $loaded || $jobs || !$native || !$nativeTables || $inventory['unknown'] ||
+		$expectedConfirmation = match ( $phase ) {
+			'retire-jobs' => 'archive-disabled-smw-update-jobs',
+			'backup' => 'backup-disabled-smw-storage',
+			default => 'drop-backed-up-smw-storage',
+		};
+		$blockingJobs = $phase === 'retire-jobs' ? array_diff_key( $jobs, [ 'smw.update' => true ] ) : $jobs;
+		if ( $loaded || $blockingJobs || !$native || !$nativeTables || $inventory['unknown'] ||
 			getenv( 'WD_FARM_DEPLOY_LOCK_MODE' ) !== 'exclusive' ||
-			$this->getOption( 'confirm' ) !== ( $phase === 'backup' ? 'backup-disabled-smw-storage' : 'drop-backed-up-smw-storage' ) ) {
+			$this->getOption( 'confirm' ) !== $expectedConfirmation ) {
 			throw new RuntimeException( 'Retirement prerequisites not satisfied; inspect the inventory' );
 		}
 		$directory = WikidebatesSmwStorage::privateDirectory( $this->getOption( 'directory', '' ) );
@@ -103,7 +113,11 @@ final class RetireSmwTables extends Maintenance {
 		if ( $web === false || $directory === $web || str_starts_with( $directory, $web . '/' ) ) {
 			throw new RuntimeException( 'Backup must be outside the web tree' );
 		}
-		if ( $phase === 'backup' ) {
+		if ( $phase === 'retire-jobs' ) {
+			$result = $jobs ? $storage->retireUpdateJobs( $directory, static function ( Closure $operation ) use ( $db ) {
+				return $db->doAtomicSection( __METHOD__, $operation, IDatabase::ATOMIC_CANCELABLE );
+			} ) : [ 'removed' => 0, 'archive' => null ];
+		} elseif ( $phase === 'backup' ) {
 			$receipt = $storage->backup( $directory, $config->get( 'DBuser' ),
 				$config->get( 'DBpassword' ), $server['socket'] );
 			$result = [ 'backed_up' => array_keys( $receipt['tables'] ), 'dump_sha256' => $receipt['dump_sha256'] ];

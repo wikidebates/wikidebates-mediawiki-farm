@@ -7,7 +7,8 @@
 				"maintenance/RetireSmwTables.php",
 				"maintenance/retireSmwTables.py",
 				"tests/ci/testSmwStorageRetirement.php",
-				".github/workflows/smw-storage-retirement.yml"
+				".github/workflows/smw-storage-retirement.yml",
+				"tests/ci/testSmwRetirementMigrationEvidence.py"
 			]
 		},
 		"workflow_dispatch": {}
@@ -37,7 +38,7 @@
 				},
 				{
 					"name": "Lint maintenance entrypoints",
-					"run": "php -l maintenance/WikidebatesSmwStorage.php\nphp -l maintenance/RetireSmwTables.php\nphp -l tests/ci/testSmwStorageRetirement.php\npython3 -m py_compile maintenance/retireSmwTables.py"
+					"run": "php -l maintenance/WikidebatesSmwStorage.php\nphp -l maintenance/RetireSmwTables.php\nphp -l tests/ci/testSmwStorageRetirement.php\npython3 -m py_compile maintenance/retireSmwTables.py\npython3 tests/ci/testSmwRetirementMigrationEvidence.py"
 				},
 				{
 					"name": "Install actual database dump and restore client",

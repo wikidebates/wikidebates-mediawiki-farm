@@ -1,0 +1,97 @@
+{
+	"name": "SMW and Maps physical removal (locked Composer transition / FR EN native SQL HTTP)",
+	"on": {
+		"workflow_dispatch": null,
+		"pull_request": {
+			"paths": [
+				"composer.json",
+				"composer.lock",
+				"tests/ci/rehearse-smw-retirement.sh",
+				"tests/ci/checkSmwRetirementLock.php",
+				"tests/ci/cross-submodule-integration.sh",
+				"tests/phpunit/integration/WikidebatesFarmCombinedExtensionTest.php",
+				".github/workflows/smw-retirement-rehearsal.yml"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"concurrency": {
+		"group": "${{ github.workflow }}-${{ github.event.pull_request.number }}",
+		"cancel-in-progress": true
+	},
+	"jobs": {
+		"http": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 35,
+			"strategy": {
+				"fail-fast": false,
+				"matrix": {
+					"language": [
+						"fr",
+						"en"
+					]
+				}
+			},
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, pdo_sqlite, sqlite3, mysqli, curl",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Check out exact tracked public dependencies and Core gitlink",
+					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\n# The private fork cannot be fetched by a public PR runner.\n# Exact private-fork HTTP validation runs separately inside its own repository.\ncheckout_exact skins/MinervaNeue https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git 3e1384140e74b1c17d1286dd0f021f25819bb057\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"$(git ls-tree HEAD extensions/Wikidebates | awk '{print $3}')\"\nprintf 'Farm: %s\\n' \"$(git rev-parse HEAD)\""
+				},
+				{
+					"name": "Verify physical uninstall from the previous production lock",
+					"run": "bash tests/ci/rehearse-smw-retirement.sh"
+				},
+				{
+					"name": "Check out pinned combined-extension dependencies for EN",
+					"if": "${{ matrix.language == 'en' }}",
+					"run": "git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- extensions/VisualEditor extensions/Echo extensions/AbuseFilter"
+				},
+				{
+					"name": "Exercise the actual combined-extension installation without SMW",
+					"if": "${{ matrix.language == 'en' }}",
+					"env": {
+						"WD_FARM_NATIVE_ONLY": "1",
+						"COMPOSER_NO_INTERACTION": "1"
+					},
+					"run": "bash tests/ci/cross-submodule-integration.sh"
+				},
+				{
+					"name": "Run isolated real HTTP tests",
+					"env": {
+						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
+					},
+					"run": "bash tests/ci/reviewed-graph-html-http.sh"
+				},
+				{
+					"name": "Retain HTTP measurements and diagnostics",
+					"if": "${{ always() }}",
+					"uses": "actions/upload-artifact@v7.0.2",
+					"with": {
+						"name": "smw-retirement-${{ matrix.language }}",
+						"path": "${{ runner.temp }}/smw-retirement/\n${{ runner.temp }}/reviewed-graph-http-${{ matrix.language }}.log",
+						"if-no-files-found": "warn"
+					}
+				}
+			],
+			"name": "native-only-retirement (${{ matrix.language }})"
+		}
+	}
+}

@@ -148,6 +148,51 @@ final class WikidebatesSmwStorage {
 		}
 	}
 
+	/**
+	 * Archive precisely the obsolete SMW update jobs, in a cancelable
+	 * transaction on the primary. Preserve every column (binary-safe).
+	 * The caller has already checked that SMW is disabled.
+	 */
+	public function retireUpdateJobs( string $directory, Closure $atomic ): array {
+		$directory = self::privateDirectory( $directory );
+		$engine = ( $this->query )( "SELECT ENGINE AS engine FROM information_schema.TABLES
+			WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='job' AND TABLE_TYPE='BASE TABLE'" );
+		self::check( count( $engine ) === 1 && $engine[0]['engine'] === 'InnoDB',
+			'Obsolete job retirement requires an InnoDB job table' );
+		return $atomic( function () use ( $directory ): array {
+			$table = $this->table( 'job' );
+			$rows = ( $this->query )( "SELECT * FROM $table WHERE job_cmd='smw.update' ORDER BY job_id FOR UPDATE" );
+			if ( !$rows ) {
+				return [ 'removed' => 0, 'archive' => null ];
+			}
+			$ids = [];
+			$encoded = [];
+			foreach ( $rows as $row ) {
+				self::check( $row['job_cmd'] === 'smw.update' &&
+					(bool)preg_match( '/^[1-9][0-9]{0,9}$/D', (string)$row['job_id'] ), 'Unexpected job row' );
+				$ids[] = (string)$row['job_id'];
+				$encoded[] = array_map( static fn ( $value ) => $value === null ? null : base64_encode( (string)$value ), $row );
+			}
+			self::check( count( $ids ) === count( array_unique( $ids ) ), 'Duplicate job identity' );
+			$bytes = json_encode( [
+				'version' => 1, 'database' => $this->database, 'identity' => $this->identity,
+				'command' => 'smw.update', 'encoding' => 'base64-or-null', 'rows' => $encoded,
+			], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT ) . "\n";
+			$name = $this->database . '-smw-update-' . bin2hex( random_bytes( 12 ) ) . '.json';
+			$file = $directory . '/' . $name;
+			self::writePrivate( $file, $bytes );
+			self::privateFile( $file );
+			self::check( hash_file( 'sha256', $file ) === hash( 'sha256', $bytes ), 'Job archive integrity check failed' );
+			foreach ( array_chunk( $ids, 500 ) as $chunk ) {
+				( $this->query )( "DELETE FROM $table WHERE job_cmd='smw.update' AND job_id IN (" .
+					implode( ',', $chunk ) . ')' );
+			}
+			self::check( !( $this->query )( "SELECT job_id FROM $table WHERE job_cmd='smw.update' LIMIT 1 FOR UPDATE" ),
+				'Obsolete jobs remain after exact deletion' );
+			return [ 'removed' => count( $ids ), 'archive' => $name, 'archive_sha256' => hash( 'sha256', $bytes ) ];
+		} );
+	}
+
 	private static function iniValue( string $value ): string {
 		self::check( !str_contains( $value, chr( 0 ) ), 'Invalid database client setting' );
 		return '"' . strtr( $value, [ "\\" => "\\\\", '"' => '\\"', "\n" => "\\n", "\r" => "\\r", "\t" => "\\t" ] ) . '"';

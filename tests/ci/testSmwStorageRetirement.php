@@ -75,4 +75,40 @@ $check( is_resource( $proc ) && proc_close( $proc ) === 0, 'SQL dump could not b
 $check( $query( 'SELECT HEX(o_blob) AS data FROM smw_di_blob' )[0]['data'] === 'C3A900FF', 'Binary data not restored' );
 $check( $query( 'SELECT HEX(smw_title) AS data FROM smw_object_ids' )[0]['data'] === 'C3A974C3A9', 'UTF-8 data not restored' );
 $check( $storage->drop( $directory, false )['verified'] === $names, 'Restored storage fingerprint differs' );
+// Real InnoDB job rows: archive binary columns, preserve unrelated commands,
+// and roll back all writes if the atomic callback fails before commit.
+$query( "CREATE TABLE job (job_id INT UNSIGNED PRIMARY KEY, job_cmd VARBINARY(60) NOT NULL,
+	job_params MEDIUMBLOB NOT NULL, job_timestamp BINARY(14) NULL, INDEX(job_cmd)) ENGINE=InnoDB" );
+$query( "INSERT INTO job VALUES (1,'smw.update',0x0001FF,NULL),(2,'refreshLinks',0xABCD,NULL),
+	(3,'smw.update',0xC3A900,'20261208190000'),(4,'smw.other',0xAABB,NULL)" );
+$atomic = static function ( Closure $operation ) use ( $db ) {
+	$db->begin_transaction();
+	try {
+		$result = $operation();
+		$db->commit();
+		return $result;
+	} catch ( Throwable $error ) {
+		$db->rollback();
+		throw $error;
+	}
+};
+$refused( fn () => $storage->retireUpdateJobs( $directory, static function ( Closure $operation ) use ( $atomic ) {
+	return $atomic( static function () use ( $operation ) {
+		$operation();
+		throw new RuntimeException( 'Interrupted before commit' );
+	} );
+} ) );
+$check( count( $query( 'SELECT job_id FROM job' ) ) === 4, 'Failed job retirement must roll back' );
+$jobReceipt = $storage->retireUpdateJobs( $directory, $atomic );
+$check( $jobReceipt['removed'] === 2, 'Only obsolete update jobs should be removed' );
+$archivePath = $directory . '/' . $jobReceipt['archive'];
+$archive = json_decode( file_get_contents( $archivePath ), true, 512, JSON_THROW_ON_ERROR );
+$check( hash_file( 'sha256', $archivePath ) === $jobReceipt['archive_sha256'] &&
+	( fileperms( $archivePath ) & 0777 ) === 0600 &&
+	base64_decode( $archive['rows'][0]['job_params'], true ) === hex2bin( '0001FF' ) &&
+	$archive['rows'][0]['job_timestamp'] === null &&
+	base64_decode( $archive['rows'][1]['job_timestamp'], true ) === '20261208190000', 'Job archive is not lossless' );
+$check( array_column( $query( 'SELECT job_cmd FROM job ORDER BY job_id' ), 'job_cmd' ) ===
+	[ 'refreshLinks', 'smw.other' ], 'Unrelated jobs were modified' );
+$check( $storage->retireUpdateJobs( $directory, $atomic )['removed'] === 0, 'Job retirement retry must be harmless' );
 echo "SMW_SQL_RETIREMENT_PASS\n";
