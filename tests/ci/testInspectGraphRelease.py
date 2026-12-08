@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 M = runpy.run_path(str(Path(__file__).resolve().parents[2] / "maintenance/inspectGraphRelease.py"))
 
@@ -45,6 +46,66 @@ class InspectionTests(unittest.TestCase):
 			(M["LAUNCHER"], "100644", "120000")]), [
 			"Farm:skins/Vector", "Core:src/ArgumentGraph/GraphValidationContext.php",
 			"Core:" + M["LAUNCHER"]])
+
+	def test_hold_adoption_with_actual_gitlinks_and_split_resume(self):
+		farm = self.repo
+		upstream = self.root / "core-origin"
+		upstream.mkdir()
+		def git(root, *args):
+			return subprocess.check_output(["git", "-C", str(root), *args])
+		git(upstream, "init", "-q")
+		git(upstream, "config", "user.name", "Graph test")
+		git(upstream, "config", "user.email", "graph@example.invalid")
+		launcher = upstream / M["LAUNCHER"]
+		launcher.parent.mkdir()
+		launcher.write_text("# old reviewed launcher\n")
+		(upstream / "runtime.php").write_text("<?php return 1;\n")
+		git(upstream, "add", "-A")
+		git(upstream, "commit", "-qm", "old")
+		old_core = git(upstream, "rev-parse", "HEAD").decode().strip()
+		old_blob = git(upstream, "rev-parse", "HEAD:" + M["LAUNCHER"]).decode().strip()
+		self.git("branch", "-M", "main")
+		self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(upstream), "extensions/Wikidebates")
+		inspector = farm / "maintenance/inspectFarmDeployment.sh"
+		inspector.parent.mkdir()
+		inspector.write_text("#!/bin/sh\nset -eu\ntest \"$(git rev-parse HEAD:extensions/Wikidebates)\" = "
+			"\"$(git -C extensions/Wikidebates rev-parse HEAD)\"\n"
+			"test -z \"$(git status --porcelain --untracked-files=no)\"\n")
+		self.commit()
+		old_farm = self.git("rev-parse", "HEAD").decode().strip()
+		launcher.write_text("# hold-aware reviewed launcher\n")
+		git(upstream, "add", "-A")
+		git(upstream, "commit", "-qm", "hold")
+		new_core = git(upstream, "rev-parse", "HEAD").decode().strip()
+		new_blob = git(upstream, "rev-parse", "HEAD:" + M["LAUNCHER"]).decode().strip()
+		core = farm / "extensions/Wikidebates"
+		git(core, "-c", "protocol.file.allow=always", "fetch", "-q", "origin")
+		git(core, "checkout", "-q", "--detach", new_core)
+		self.commit()
+		new_farm = self.git("rev-parse", "HEAD").decode().strip()
+		self.git("update-ref", "refs/remotes/origin/main", new_farm)
+		old = {"farm": old_farm, "core": old_core}
+		new = {"farm": new_farm, "core": new_core}
+		adopt = M["adopt_hold"]
+		def restore_fixture():
+			# Only disposable Git repositories; do not model a production reset.
+			self.git("reset", "--hard", old_farm)
+			git(core, "checkout", "-q", "--detach", old_core)
+		with patch.dict(adopt.__globals__, {"HOLD_RELEASE": new_farm, "OLD_LAUNCHER": old_blob,
+			"HOLD_LAUNCHER": new_blob}):
+			restore_fixture()
+			(core / "runtime.php").write_text("<?php return 2;\n")
+			with self.assertRaises(RuntimeError):
+				adopt(farm, core, old, git)
+			(core / "runtime.php").write_text("<?php return 1;\n")
+			self.assertEqual(adopt(farm, core, old, git), "INSTALLED")
+			self.assertEqual(adopt(farm, core, new, git), "ALREADY_INSTALLED")
+			restore_fixture()
+			self.git("-c", "submodule.recurse=false", "merge", "--ff-only", new_farm)
+			self.assertEqual(git(core, "rev-parse", "HEAD").decode().strip(), old_core)
+			self.assertEqual(adopt(farm, core, {"farm": new_farm, "core": old_core}, git), "INSTALLED")
+			self.assertEqual(git(core, "rev-parse", "HEAD").decode().strip(), new_core)
+			self.assertEqual((core / "runtime.php").read_text(), "<?php return 1;\n")
 
 	def test_exact_archive_and_source_unchanged(self):
 		(self.repo / "a b.php").write_text("<?php return 1;\n")
