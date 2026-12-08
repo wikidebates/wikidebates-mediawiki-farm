@@ -322,3 +322,36 @@ It stays at the removed block's location until undone or acknowledged by a
 save. The live status is separate from the undo button. Real rendered browser
 tests cover light/dark contrast, compact height, touch targets, separation
 from neighboring floating toolbars, focus, and restoration of field values.
+
+
+## Native help (replacement for SMW #info)
+
+Use {{#pfinfo:Help with [[a link]]|note}} (also #wkinfo) in either wiki language.
+The function accepts historical message, icon (info, note, warning, error),
+max-width (positive numeric pixel width or px/em/rem/%) and theme
+(square-border, square-border-light) parameters. After SMW is unloaded, the
+old #info and French #infos aliases use the same PageForms-owned function.
+If SMW is present, its old handler is untouched, and #pfinfo works alongside it.
+
+The message is parsed/sanitized by the normal MediaWiki parser. The final
+HTML presentation pass is restricted to pending native help markers. It
+creates a native button and popover with a unique ID per occurrence,
+including repeated instances and old sanitized parser output; no new
+semantic query, cache policy, parser invocation or save hook. Unsupported
+or malformed markup retains readable help. No tooltip JavaScript module is
+needed. PageForms' existing instance-clone path only reassigns the IDs and
+target attributes of new help pairs before insertion.
+
+The help panel also exposes the existing Wikidebates reader data-wk-popover
+contract, without depending on Core. The reader can call PFNativeInfo::enhance
+on its cached fragments; this is a separate Core integration. Native
+click/touch, keyboard, Escape and outside dismissal replace scripted hover.
+The popup is the native centered popover rather than a pixel-identical
+Tippy/SMW hover tooltip. Verify real FR/EN form/template source and old
+cached HTML before unloading SMW or deleting the old Core SMW loader.
+No live wiki edits or purge are part of this change.
+
+PHP integration checks run the real parser with and without SMW. The
+rendered-form browser lab exercises actual FormEdit output, repeated help
+panels, real clone/add operations, pointer/touch and keyboard in Chromium
+and Firefox. The private Minerva lab can run the same fixture.

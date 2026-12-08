@@ -173,7 +173,9 @@
 		"PFCreatePageJob": "includes/PF_CreatePageJob.php",
 		"PFDateInputWidget": "includes/widgets/PFDateInputWidget.php",
 		"PFAutocompleteSearch": "includes/PF_AutocompleteSearch.php",
-		"PFCategoryAutocomplete": "includes/PF_CategoryAutocomplete.php"
+		"PFCategoryAutocomplete": "includes/PF_CategoryAutocomplete.php",
+		"PFNativeInfo": "includes/parserfunctions/PF_NativeInfo.php",
+		"PFNativeInfoIndex": "includes/parserfunctions/PF_NativeInfo.php"
 	},
 	"ResourceModules": {
 		"ext.pageforms.summary": {
@@ -781,6 +783,11 @@
 				"desktop",
 				"mobile"
 			]
+		},
+		"ext.pageforms.nativeInfo.styles": {
+			"styles": [
+				"skins/PF_nativeInfo.css"
+			]
 		}
 	},
 	"ResourceFileModulePaths": {
@@ -810,7 +817,10 @@
 		"CargoTablesSetActionLinks": "PFHooks::addToCargoTablesRow",
 		"CanonicalNamespaces": "PFHooks::registerNamespaces",
 		"ResourceLoaderRegisterModules": "PFHooks::registerModules",
-		"BeforePageDisplay": "PFHooks::handleForceReload"
+		"BeforePageDisplay": [
+			"PFHooks::handleForceReload",
+			"PFNativeInfo::onBeforePageDisplay"
+		]
 	},
 	"config": {
 		"PageFormsDefaultDateFormat": "YYYY-MM-DD;YYYY-MM;YYYY",
