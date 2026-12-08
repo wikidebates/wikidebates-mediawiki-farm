@@ -49,7 +49,14 @@ async function sample( context, url, expectedSkin, round ) {
 		if ( address.searchParams.get( 'only' ) === 'styles' ) return;
 		const modules = address.searchParams.get( 'modules' ) || '';
 		if ( modules.length > 4096 || !/^[A-Za-z0-9_.|,-]+$/.test( modules ) ) return;
-		const matching = names.filter( name => modules.split( '|' ).includes( name ) );
+		// ResourceLoader packs multiple suffixes after a shared prefix; bare
+		// modules can also share the empty prefix (e.g. jquery,vue).
+		const unpacked = modules.split( '|' ).flatMap( group => {
+			const [ first, ...rest ] = group.split( ',' );
+			const prefix = first.slice( 0, first.lastIndexOf( '.' ) + 1 );
+			return [ first, ...rest.map( suffix => prefix + suffix ) ];
+		} );
+		const matching = names.filter( name => unpacked.includes( name ) );
 		if ( !matching.length ) return;
 		if ( rows.size >= 32 ) { truncated = true; return; }
 		const version = address.searchParams.get( 'version' ) || '';
