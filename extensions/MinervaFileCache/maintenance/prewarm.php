@@ -86,8 +86,8 @@ class PrewarmMinervaFileCache extends Maintenance {
 			\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::enabled();
 		$domain = null;
 		if ($reviewed) {
-			// The legacy local shortcut has no current graph witness. Only HTTP
-			// can admit a reviewed hit until a dedicated CLI admission is proven.
+			// Never use the legacy local shortcut in reviewed mode. A compatible
+			// Core can check the exact proof-bearing variant for targeted work.
 			if (!$dryRun && (!class_exists(\MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::class) ||
 				!$config->get('WikidebatesNativeGraphHtmlCacheReuse') ||
 				!\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphRenderCache::enabled())) {
@@ -164,7 +164,7 @@ class PrewarmMinervaFileCache extends Maintenance {
 		$this->output("Starting Minerva prewarm: wiki=" . WikiMap::getCurrentWikiId() .
 			" device=$device after-id=$afterId" .
 			($category === null ? '' : ' category=' . $category . ($recursive ? ' [recursive]' : '')) .
-			($reviewed ? ' [reviewed graph HTTP]' : '') . ($dryRun ? ' [dry-run]' : '') . "\n");
+			($reviewed ? ' [reviewed graph]' : '') . ($dryRun ? ' [dry-run]' : '') . "\n");
 		try {
 			// A targeted page ID must resolve against PRIMARY. A stale replica
 			// could still associate this ID with the previous title after a move,
@@ -230,7 +230,16 @@ class PrewarmMinervaFileCache extends Maintenance {
 						$state = 'SKIPPED_SMW_ARTICLE';
 					} else {
 						$localHit = false;
-						if ($skipValid && !$reviewed) {
+						if ($skipValid && $reviewed && is_callable([
+							\MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::class, 'prewarmLocalHit'
+						])) {
+							// Reuse the same proof checks as Vector; missing support or an
+							// unadmitted local file falls back to the real anonymous GET.
+							$localHit = \MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::prewarmLocalHit(
+								$title, $id, (int)$row->page_latest, (string)$row->page_touched,
+								'minerva', $url, $userAgent
+							);
+						} elseif ($skipValid && !$reviewed) {
 							try {
 								$identity = [
 									'revision' => (int)$row->page_latest,

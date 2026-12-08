@@ -607,7 +607,10 @@ command removes expired reviewed payloads when the reviewed graph mode is
 configured, or with `--reviewed` after rollback. It streams page directories,
 skips busy locks, and checks the actual proof deadline rather than trusting mtime.
 Prewarm in reviewed mode uses the dedicated graph HTTP diagnostic and never
-uses the legacy local `--skip-valid` shortcut; resume checkpoints are isolated
+uses the legacy local shortcut. When Core provides the reviewed admission
+method, targeted `--skip-valid` checks the exact mobile variant and its
+current SQL witness, reporting `LOCAL_HIT` without a GET only on success.
+Otherwise it retains the ordinary HTTP fallback. Resume checkpoints are isolated
 by reviewed configuration and cache epochs. This does not certify publication
 or authorize replay without the current Core witness.
 
