@@ -22,7 +22,21 @@ class ReleaseTests(unittest.TestCase):
 		self.assertEqual(job["uses"], "./.github/workflows/mediawiki-patch-release.yml")
 		self.assertIn("refs/heads/main", job["if"])
 		self.assertIn("github.event_name == 'schedule'", job["if"])
-		self.assertNotIn("secrets", job)
+		self.assertEqual(job["secrets"], {
+			"DEPLOYMENT_APP_PRIVATE_KEY": "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}",
+		})
+		self.assertTrue(release_workflow["on"]["workflow_call"]["secrets"]
+			["DEPLOYMENT_APP_PRIVATE_KEY"]["required"])
+		prepare = release_workflow["jobs"]["prepare"]
+		self.assertIn("refs/heads/main", prepare["if"])
+		self.assertNotIn("env", prepare)
+		app = next(step for step in prepare["steps"] if step.get("id") == "app")
+		self.assertEqual(app["with"]["private-key"], "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}")
+		for step in release_workflow["jobs"]["rehearsal"]["steps"]:
+			self.assertNotIn("DEPLOYMENT_APP_PRIVATE_KEY", json.dumps(step))
+		for step in prepare["steps"]:
+			if step.get("id") == "candidate":
+				self.assertNotIn("DEPLOYMENT_APP_PRIVATE_KEY", json.dumps(step))
 		self.assertEqual(audit["permissions"], {"contents": "read"})
 		self.assertEqual(release_workflow["jobs"]["prepare"]["environment"], "deployment-coordinator")
 

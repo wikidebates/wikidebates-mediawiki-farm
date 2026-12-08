@@ -10,7 +10,14 @@
 				".github/workflows/pinned-dependencies-audit.yml"
 			]
 		},
-		"workflow_call": {}
+		"workflow_call": {
+			"secrets": {
+				"DEPLOYMENT_APP_PRIVATE_KEY": {
+					"description": "Existing Farm deployment GitHub App private key",
+					"required": true
+				}
+			}
+		}
 	},
 	"permissions": {
 		"contents": "read",
@@ -65,6 +72,14 @@
 						"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"
 					},
 					"run": "cp tests/ci/prepareMediaWikiRelease.py \"$RUNNER_TEMP/wd-mediawiki-release.py\"\npython3 \"$RUNNER_TEMP/wd-mediawiki-release.py\" discover"
+				},
+				{
+					"name": "Verify publication credential is configured",
+					"if": "steps.detect.outputs.build == 'true'",
+					"env": {
+						"HAS_DEPLOYMENT_KEY": "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY != '' }}"
+					},
+					"run": "if [ \"$HAS_DEPLOYMENT_KEY\" != 'true' ]; then\n\techo '::error::The existing deployment App secret is unavailable to the release workflow.'\n\texit 1\nfi"
 				},
 				{
 					"uses": "shivammathur/setup-php@v2",

@@ -55,7 +55,10 @@ une version hors série ou une vérification impossible bloque la publication.
 Les tags alpha, bêta, RC et les autres séries ne sont jamais candidats.
 
 La PR est créée avec le GitHub App existant, pour déclencher réellement les
-workflows de PR. Le coordinateur en mode active vérifie son auteur App, son
+workflows de PR. Le workflow appelant transmet explicitement le seul secret
+DEPLOYMENT_APP_PRIVATE_KEY au workflow réutilisable sur main ; aucun héritage
+global des secrets, aucun nouveau secret ni droit supplémentaire. La répétition
+sur PR et la construction du candidat restent sans clé privée. Le coordinateur en mode active vérifie son auteur App, son
 identité immuable (version, base et arbre), ses contrôles exacts et les
 protections habituelles avant fusion. Les tests de livraison se déclenchent
 également quand includes/Defines.php change. Un ticket dédié, assigné à

@@ -145,7 +145,10 @@
 				"checks": "read",
 				"issues": "write"
 			},
-			"uses": "./.github/workflows/mediawiki-patch-release.yml"
+			"uses": "./.github/workflows/mediawiki-patch-release.yml",
+			"secrets": {
+				"DEPLOYMENT_APP_PRIVATE_KEY": "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}"
+			}
 		}
 	}
 }
