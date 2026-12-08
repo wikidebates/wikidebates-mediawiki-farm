@@ -105,6 +105,9 @@ done
   Ce rapport atteste les SHA du checkout Ferme et Core, mais pas le
   fonctionnement PHP-FPM ni l'absence de références externes. Le lien
   d'exemple français doit être testé après la correction `1=`.
+  Le propriétaire a ensuite confirmé le bon fonctionnement des deux
+  formulaires. L'archivage des trois modèles et l'absence de chargement
+  après désactivation restent à attester par un nouveau rapport.
 
 - Désactiver `wfLoadExtension( 'InterwikiExtracts' )` et ses éventuels
   équivalents dans les configurations réellement utilisées, après
