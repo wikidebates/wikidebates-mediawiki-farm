@@ -153,11 +153,77 @@ les logs prives, verifier le serveur ; le cron ne peut renouveler que le
 runtime deja approuve. Seul `DEPLOYMENT=COMPLETE` atteste les controles de
 cette commande, pas les requetes futures.
 
-Ce premier parcours ne remplace pas la transition explicite pour une
-livraison affectant PHP ou les composants enregistres. Une telle cible
-est signalee AVANT le checkout. Utiliser les descripteurs independamment
-revus et le protocole natif stage/select/complete de Core, avec
-verification du runtime HTTP reel et du schema/capture. L'automatisation
-de cette orchestration reste a integrer ; ne pas generer une approbation
-a partir d'une simple empreinte observee. Les deploiements qui ignorent
-le verrou restent hors de cette protection.
+### Transition entre deux runtimes independamment approuves
+
+Le meme outil peut orchestrer un changement PHP du Core, si les deux
+descripteurs cibles ont ete independamment revus avant le deploiement.
+L'approbation n'est jamais construite a partir du seul runtime observe.
+Le coordinateur GitHub et la CI doivent avoir valide la livraison exacte ;
+le manifeste local lie cette livraison aux descripteurs approuves par
+l'operateur. Ce fichier prive n'est pas une signature ni un substitut a
+la revue.
+
+Conditions prealables :
+
+- Le lanceur Core doit deja supporter le protocole de hold de Core #390.
+  Le lanceur et le verrou doivent etre identiques aux deux extremites.
+  Le premier deploiement de ce protocole est une operation distincte.
+- Objets Git disponibles localement, cible exacte, fast-forward et pin
+  Core correspondant. Pas de changement d'autre sous-module, de
+  dependances Composer, de schema SQL, de configuration ni de permissions
+  de fichiers. Ces operations gardent leur procedure specifique.
+- Dans un nouveau repertoire prive canonique 0700, preparer
+  `release.json`, `fr-review.json` et `en-review.json` (0600).
+  Les descripteurs cibles sont distincts des fichiers actifs et valides
+  pour la campagne existante ; ne jamais les copier dans Git.
+
+Le manifeste comporte exactement les champs suivants :
+
+```json
+{
+	"version": 1,
+	"from": {"farm": "SHA_FERME_ACTUEL", "core": "SHA_CORE_ACTUEL"},
+	"to": {"farm": "SHA_FERME_CIBLE", "core": "SHA_CORE_CIBLE"},
+	"old": {"fr": "DIGEST_REVUE_FR_ACTUELLE", "en": "DIGEST_REVUE_EN_ACTUELLE"},
+	"next": {"fr": "DIGEST_REVUE_FR_CIBLE", "en": "DIGEST_REVUE_EN_CIBLE"}
+}
+```
+
+Les SHA Git ont 40 caracteres hexadecimaux. Les digests des objets
+JSON sont calcules sur la serialisation ASCII canonique
+`json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)`
+avec SHA-256 (64 caracteres hexadecimaux, sans saut de ligne). Les valeurs
+ci-dessus sont seulement des exemples de champs, pas un manifeste valide.
+
+Preflight seul :
+
+```sh
+python3 maintenance/deployCompatibleGraphRelease.py \
+	--target SHA_FERME_CIBLE --review-plan /chemin/prive/release.json
+```
+
+Apres revue du preflight, ajouter `--apply-reviewed-compatible-release`
+pour executer exactement ce plan. Le SHA doit etre fixe : `origin/main`
+est reserve a l'inspection statique.
+
+Sous le verrou exclusif, le script cree un etat prive de progression et
+un hold durable ; le cron ordinaire ne peut plus renouveler de certificat
+pendant la transition. Le lanceur officiel enregistre la transition,
+revoque les anciens certificats, puis le script effectue le fast-forward.
+Il verifie le runtime installe, selectionne seulement les descripteurs
+approuves, renouvelle les certificats et controle les six reponses HTTP.
+Une seconde tentative HTTP avec le meme contrat est possible en cas
+d'edition concurrente. Le hold n'est libere qu'apres la completion native
+et l'enregistrement durable du recu.
+
+En cas d'interruption, conserver le manifeste, les descripteurs cibles,
+le hold et les journaux prives. Reexecuter exactement la meme commande
+pour reprendre l'etape enregistree (y compris apres une mise a jour de la
+Ferme interrompue avant le checkout Core). Un echec tente une revocation
+exacte des certificats ; le hold reste actif et les certificats de duree
+bornee expirent si cette revocation est impossible. Il n'y a pas de
+retour arriere automatique, ni de suppression du hold par delai.
+Un recu termine peut etre reverifie sans recréer la transition.
+Ne jamais effacer manuellement le hold ou le journal pour contourner
+une erreur. Les deploiements et commandes SQL qui ignorent ces verrous
+restent hors de cette protection.
