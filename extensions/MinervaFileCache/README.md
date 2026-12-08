@@ -628,3 +628,9 @@ from MediaWiki's HTTP/1.1 post-send strategy, but never stores or replays it.
 Other connection options, nominated fields, duplicate connection headers,
 unknown response headers, cookies and nonces continue to veto storage. The
 legacy response policy is unchanged.
+
+The disposable HTTP baseline uses database messages and the exact same
+project namespace names in CLI and HTTP. A dedicated cold negative test
+disables database messages and requires rejection of `X-Response-Substitute`;
+lagged-replica responses remain rejected as well. Neither degraded-response
+marker is removed or added to the replay allowlist.

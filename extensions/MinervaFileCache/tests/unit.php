@@ -134,6 +134,8 @@ try {
 			['Connection: close', 'Set-Cookie: x=1'],
 			['Connection: close', 'Transfer-Encoding: chunked'],
 			['Connection: close', 'X-Unknown-Policy: yes'],
+			['X-Response-Substitute: true'],
+			['X-Database-Lagged: true'],
 		] as $unsafe) {
 			check(ResponsePolicy::headersForReviewedStorage($html, [...$privateHeaders, ...$unsafe], $skin) === null,
 				'Closure does not authorize other connection options or response headers');
