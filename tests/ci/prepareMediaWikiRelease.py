@@ -73,7 +73,8 @@ def output(**values):
 
 
 def pulls():
-	return gh(f"repos/{FARM}/pulls?state=open&base=main&per_page=100")
+	return [pr for page in gh(f"repos/{FARM}/pulls?state=open&base=main&per_page=100",
+		"--paginate", "--slurp") for pr in page]
 
 
 def identity(ref):
@@ -81,7 +82,7 @@ def identity(ref):
 	return match.groups() if match else None
 
 
-def discover():
+def discover(rehearsal=False):
 	base = string("rev-parse", "HEAD")
 	current = version(Path("includes/Defines.php").read_text())
 	tags = stable_tags(string("ls-remote", "--tags", "--refs", UPSTREAM, "refs/tags/1.43.*"))
@@ -91,6 +92,9 @@ def discover():
 	output(base=base, current=current, target=target, old_tag=tags[current], new_tag=tags[target])
 	if target == current:
 		output(build="false")
+		return
+	if rehearsal:
+		output(build="true")
 		return
 	for pr in pulls():
 		parsed = identity(pr["head"]["ref"])
@@ -320,6 +324,16 @@ def publish():
 
 
 if __name__ == "__main__":
-	require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_REPOSITORY") == FARM
-		and os.environ.get("GITHUB_REF") == "refs/heads/main", "Run release automation only on trusted Farm main")
-	{"discover": discover, "prepare": prepare, "publish": publish}[sys.argv[1]]()
+	require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_REPOSITORY") == FARM,
+		"Run only in canonical disposable Farm CI")
+	action = sys.argv[1]
+	if action in ("discover-rehearsal", "prepare-rehearsal"):
+		require(os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+			and not os.environ.get("GH_TOKEN"), "Rehearsal must be unprivileged pull request CI")
+		if action == "discover-rehearsal":
+			discover(rehearsal=True)
+		else:
+			prepare()
+	else:
+		require(os.environ.get("GITHUB_REF") == "refs/heads/main", "Run publication only on trusted Farm main")
+		{"discover": discover, "prepare": prepare, "publish": publish}[action]()
