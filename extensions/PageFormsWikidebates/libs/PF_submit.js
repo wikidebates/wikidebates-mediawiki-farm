@@ -77,7 +77,7 @@
 			) ) );
 	}
 
-	function collectData( button ) {
+	function collectData( button, netSummary ) {
 		let params = $form.serializeArray();
 		const get = ( name ) => {
 			const matches = params.filter( ( param ) => param.name === name );
@@ -89,7 +89,12 @@
 		};
 		const summary = get( 'wpSummary' );
 		const suffix = mw.msg( 'pf_formedit_saveandcontinue_summary', mw.msg( 'pf_formedit_saveandcontinueediting' ) );
-		set( 'wpSummary', summary ? summary + ' (' + suffix + ')' : suffix );
+		const withSuffix = summary ? summary + ' (' + suffix + ')' : suffix;
+		const summaryField = $form.find( 'input[name="wpSummary"], textarea[name="wpSummary"]' )[ 0 ];
+		// Never let an informational suffix consume the space reserved for
+		// a configured net summary or the user's manual comment.
+		const limit = summaryField && summaryField.maxLength > 0 ? summaryField.maxLength : 500;
+		set( 'wpSummary', netSummary && withSuffix.length > limit ? summary : withSuffix );
 
 		// Prefer the actual target returned by a previous save over the original URL.
 		let target = get( 'target' );
@@ -142,11 +147,12 @@
 			return Promise.resolve( $.ajax( {
 				type: 'POST',
 				url: mw.util.wikiScript( 'api' ),
-				data: { action: 'pfautoedit', format: 'json', query: collectData( button ) },
+				data: { action: 'pfautoedit', format: 'json', query: collectData( button, !!ticket.summary ) },
 				dataType: 'json',
 				timeout: 60000
 			} ) ).then( ( result ) => {
-				if ( !isSuccessful( result ) ) {
+				if ( !isSuccessful( result ) || ( ticket.summary &&
+					( !Number.isSafeInteger( result.revision ) || result.revision <= 0 ) ) ) {
 					const error = new Error( 'Save not confirmed' );
 					error.pfResult = result;
 					throw error;

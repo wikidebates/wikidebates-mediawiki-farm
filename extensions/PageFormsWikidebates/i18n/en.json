@@ -363,5 +363,16 @@
 	"pf-draft-disabled": "Local drafts disabled. This tab’s local copy was removed.",
 	"pf-draft-cleared": "Saved on the wiki. This tab’s recovery copy was removed.",
 	"pf-category-search-limit": "This search spans more than $1 categories. Choose a more specific category or ask an administrator to adjust the Page Forms traversal limit.",
-	"pf-autocomplete-error": "Suggestions could not be loaded. Please retry."
+	"pf-autocomplete-error": "Suggestions could not be loaded. Please retry.",
+	"pf-summary-net-add": "Added $1",
+	"pf-summary-net-remove": "Removed $1",
+	"pf-summary-net-modify": "Modified $1",
+	"pf-summary-net-replace": "Replaced $1 with $2",
+	"pf-summary-net-reorder": "Reordered $1",
+	"pf-summary-net-omitted": "… ($1 more)",
+	"pf-summary-net-add-value": "Added “$1”",
+	"pf-summary-net-remove-value": "Removed “$1”",
+	"pf-summary-net-modify-value": "Modified “$1”",
+	"pf-summary-net-replace-value": "Replaced “$1” with “$2”",
+	"pf-summary-net-move": "Moved “$1” from $2 to $3"
 }

@@ -1073,6 +1073,15 @@ class PFAutoeditAPI extends ApiBase {
 
 		$this->mOptions['formHTML'] = $formHTML;
 
+		// A site extension can select declarative rules using the resolved form,
+		// including aliases and the action=formedit path. Version the contract
+		// so a mixed deployment never enables an incompatible generator.
+		$this->getOutput()->addJsConfigVars( 'wgPageFormsNetSummaryContext', [
+			'version' => 2,
+			'form' => $formTitle->getText(),
+			'reposted' => $isFormSubmitted
+		] );
+
 		if ( $isFormSubmitted ) {
 			// If the target page was not specified, see if
 			// something was generated from the target name formula.

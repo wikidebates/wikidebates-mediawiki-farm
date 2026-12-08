@@ -557,6 +557,91 @@ def run_draft_case(browser, mobile):
 		context.close()
 
 
+def run_summary_case(browser, mobile):
+	# A fresh disposable revision and a real generated FormEdit, not mock DOM.
+	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
+	context.route('**/*', lambda route: route.continue_()
+		if urlparse(route.request.url).hostname in ('127.0.0.1', 'localhost', None)
+		else route.abort())
+	fr = mobile
+	lang = 'fr' if fr else 'en'
+	label = skin + '-summary-' + lang
+	target = 'PFSummaryTargetMobile' if mobile else 'PFSummaryTargetDesktop'
+	api = origin + '/api.php'
+	page = context.new_page()
+	errors = []
+	page.on('pageerror', lambda error: errors.append(str(error)))
+	url = origin + '/index.php?' + urlencode({
+		'title': 'Special:FormEdit', 'form': 'PFNetSummary', 'target': target,
+		'useskin': skin, 'uselang': lang
+	})
+	section = '/* Éléments */ ' if fr else '/* Items */ '
+	def replacement(value):
+		return section + ('Remplacement de « First » par « ' + value + ' »' if fr else 'Replaced “First” with “' + value + '”')
+	try:
+		token = context.request.get(api, params={'action': 'query', 'meta': 'tokens', 'type': 'login', 'format': 'json'}).json()['query']['tokens']['logintoken']
+		login = context.request.post(api, form={'action': 'clientlogin', 'username': 'Admin',
+			'password': 'Disposable-CI-Password-2026', 'logintoken': token,
+			'loginreturnurl': origin + '/', 'format': 'json'}).json()
+		assert login.get('clientlogin', {}).get('status') == 'PASS', login
+		response = page.goto(url, wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && mw.loader.getState('ext.pageforms.main') === 'ready' && !!mw.pageFormsSummary.ticket(jQuery('#pfForm'))")
+		page.wait_for_function("document.querySelectorAll('#pfForm .multipleTemplateInstance > .pf-instance-actions').length === 3")
+		instances = page.locator('#pfForm .multipleTemplateList > .multipleTemplateInstance')
+		summary = page.locator('#pfForm [name="wpSummary"]')
+		def expect_summary(expected):
+			page.wait_for_function("(expected) => document.querySelector('#pfForm [name=wpSummary]').value === expected", arg=expected)
+		expect_summary('')
+		# Two replacements and a return to the original must not accumulate.
+		name = instances.first.locator('[name$="[Name]"]')
+		name.fill('Intermediate')
+		expect_summary(replacement('Intermediate'))
+		name.fill('Final')
+		expect_summary(replacement('Final'))
+		name.fill('First')
+		expect_summary('')
+		# Keyboard/mouse reorder, then reverse; removal and undo.
+		instances.nth(1).locator(':scope > .pf-instance-actions > .pf-instance-up').click()
+		expect_summary(section + ('Réorganisation de la liste' if fr else 'Reordered the list'))
+		instances.first.locator(':scope > .pf-instance-actions > .pf-instance-down').click()
+		expect_summary('')
+		instances.nth(1).locator(':scope > .pf-instance-actions > .removeButton').click()
+		expect_summary(section + ('Suppression de « Second »' if fr else 'Removed “Second”'))
+		page.locator('#pfForm .pf-instance-undo button').click()
+		expect_summary('')
+		# A true modification of the row body should not claim a replacement.
+		body = instances.first.locator('[name$="[Text]"]')
+		body.fill('Corrected text')
+		expect_summary(section + ('Modification de « First »' if fr else 'Modified “First”'))
+		body.fill('First text')
+		expect_summary('')
+		# Preserve a contributor's comment across automatic recalculation.
+		name = instances.first.locator('[name$="[Name]"]')
+		name.fill('Replacement')
+		expect_summary(replacement('Replacement'))
+		summary.fill(replacement('Replacement') + ' + Manual note')
+		name.fill('Published replacement')
+		expected = replacement('Published replacement') + ' + Manual note'
+		expect_summary(expected)
+		with page.expect_navigation(wait_until='load', timeout=30000):
+			page.locator('#pfForm [name="wpSave"]').click()
+		result = context.request.get(api, params={'action': 'query', 'prop': 'revisions',
+			'titles': target, 'rvprop': 'comment|content', 'rvslots': 'main', 'formatversion': '2', 'format': 'json'}).json()
+		revision = result['query']['pages'][0]['revisions'][0]
+		assert revision['comment'] == expected, revision
+		assert 'Published replacement' in revision['slots']['main']['content'], revision
+		assert not errors, errors
+		print(json.dumps({'skin': skin, 'language': lang, 'summary_publication': 'pass',
+			'cancelled_edits': 'pass', 'reorder_undo': 'pass', 'remove_undo': 'pass', 'manual_preserved': 'pass'}))
+	except Exception:
+		page.screenshot(path=str(artifacts / (label + '-failure.png')), full_page=True, animations='disabled')
+		(artifacts / (label + '-failure.html')).write_text(page.content(), encoding='utf-8')
+		raise
+	finally:
+		context.close()
+
+
 with sync_playwright() as playwright:
 	engine = os.environ.get('PF_BROWSER', 'chromium')
 	if engine == 'firefox':
@@ -569,5 +654,6 @@ with sync_playwright() as playwright:
 		for mobile in (False, True):
 			run_case(browser, mobile)
 			run_draft_case(browser, mobile)
+			run_summary_case(browser, mobile)
 	finally:
 		browser.close()

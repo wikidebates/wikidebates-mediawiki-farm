@@ -74,7 +74,7 @@ async function setup( config = {} ) {
 		requests.push( { options, deferred, xhr } );
 		return xhr;
 	} );
-	for ( const module of [ 'PF_lazyWidgets', 'PF_dependentFields', 'PF_formErrors', 'PF_instances', 'PF_editState', 'PF_drafts' ] ) {
+	for ( const module of [ 'PF_lazyWidgets', 'PF_dependentFields', 'PF_formErrors', 'PF_instances', 'PF_editState', 'PF_summaryDiff', 'PF_summaryFormat', 'PF_summarySnapshots', 'PF_editSummary', 'PF_drafts' ] ) {
 		require( '../../../libs/' + module + '.js' );
 	}
 	require( '../../../libs/PF_formSubmission.js' );

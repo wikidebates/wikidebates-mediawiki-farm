@@ -117,6 +117,7 @@
 	edits.ticket = function ( $form ) {
 		return {
 			snapshot: edits.capture( $form ),
+			summary: mw.pageFormsSummary ? mw.pageFormsSummary.ticket( $form ) : null,
 			removed: mw.pageFormsInstances ? mw.pageFormsInstances.pendingRemovals( $form ) : []
 		};
 	};
@@ -125,6 +126,18 @@
 		const state = $form.data( 'pfEditState' );
 		if ( state ) {
 			state.baseline = ticket.snapshot;
+			const summaryBaseline = mw.pageFormsSummary && mw.pageFormsSummary.saved( $form, ticket.summary );
+			if ( typeof summaryBaseline === 'string' ) {
+				// The acknowledged automatic comment is cleared for the next
+				// edit. A newer manual comment must remain dirty.
+				const baseline = JSON.parse( state.baseline );
+				baseline.fields.forEach( ( field ) => {
+					if ( field.name === 'wpSummary' ) {
+						field.value = summaryBaseline;
+					}
+				} );
+				state.baseline = JSON.stringify( baseline );
+			}
 			state.savedAt = new Date();
 			edits.refresh( $form );
 		}
@@ -137,6 +150,13 @@
 			return;
 		}
 		$form.data( 'pfEditState', { baseline: edits.capture( $form ), version: 0 } );
+		if ( mw.pageFormsSummary ) {
+			if ( mw.pageFormsSummary.bind( $form ) ) {
+				// Binding may initialize the section-only comment. This is
+				// initial presentation, not an unsaved contribution.
+				$form.data( 'pfEditState' ).baseline = edits.capture( $form );
+			}
+		}
 		$form.on( 'input.pfEditState change.pfEditState', 'input, select, textarea', function () {
 			if ( edits.isField( this ) ) {
 				edits.touch( $form );

@@ -341,7 +341,10 @@ class PFFormPrinter {
 		// multiple template form's HTML into the main form's HTML.
 		// So, the HTML will be stored in $text.
 		$text = "\t" . '<div class="multipleTemplateWrapper">' . "\n";
-		$attrs = [ 'class' => 'multipleTemplateList' ];
+		$attrs = [
+			'class' => 'multipleTemplateList',
+			'data-pf-template' => $tif->getTemplateName()
+		];
 		if ( $tif->getMinInstancesAllowed() !== null ) {
 			$attrs['minimumInstances'] = $tif->getMinInstancesAllowed();
 		}
