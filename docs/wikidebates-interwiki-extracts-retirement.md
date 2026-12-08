@@ -70,16 +70,19 @@ done
   propriétaire du wiki) :
 
 ```wikitext
-{{Voir aussi Wikipédia|https://fr.wikipedia.org/wiki/Revenu_de_base|Revenu de base}}}}
+{{Exemple|{{Voir aussi Wikipédia|https://fr.wikipedia.org/wiki/Revenu_de_base|Revenu de base}}}}
 ```
 
   par :
 
 ```wikitext
-<div class="bandeau-section wk-icon-before wk-icon-wikipedia hover-top navigation-not-searchable">Voir aussi <span class="hover-wikipedia">[https://fr.wikipedia.org/wiki/Revenu_de_base Revenu de base]</span> sur Wikipédia</div>}}
+{{Exemple|1=<div class="bandeau-section wk-icon-before wk-icon-wikipedia hover-top navigation-not-searchable">Voir aussi <span class="hover-wikipedia">[https://fr.wikipedia.org/wiki/Revenu_de_base Revenu de base]</span> sur Wikipédia</div>}}
 ```
 
-  Les deux dernières accolades ferment le modèle contenant l'exemple.
+  Le paramètre positionnel explicite `1=` est indispensable : les
+  attributs HTML contiennent des signes `=` qui, sinon, font interpréter
+  la valeur comme un paramètre nommé du modèle Exemple. Vérifier le
+  rendu effectif du lien après correction.
   Conserver tous les champs du formulaire et vérifier son affichage.
   Core #382 complète l'audit #379 avec les noms français, les variantes
   longues des modèles dans les deux langues, leurs transclusions SQL et
@@ -90,6 +93,18 @@ done
   historique. Ne pas écraser une archive déjà existante. Utiliser cet
   audit bilingue enrichi (et non la première version de #379) pour
   vérifier le retrait sur les six éditions.
+
+- Le rapport bilingue du 8 décembre (42 861 pages, six éditions,
+  identités stables, aucune erreur, aucune dépendance SQL) confirme
+  que les seuls anciens modèles encore actifs identifiés sont
+  `Modèle:Voir aussi Wikipédia` (FR), `Template:See also Wikipedia`
+  et `Template:Wikipedia link hover` (EN). Après validation du rendu
+  des deux formulaires, déplacer aussi le modèle FR vers
+  `Archive:Modèle:Voir aussi Wikipédia`, sans redirection et en
+  préservant toutes ses révisions. Vérifier que la destination est libre.
+  Ce rapport atteste les SHA du checkout Ferme et Core, mais pas le
+  fonctionnement PHP-FPM ni l'absence de références externes. Le lien
+  d'exemple français doit être testé après la correction `1=`.
 
 - Désactiver `wfLoadExtension( 'InterwikiExtracts' )` et ses éventuels
   équivalents dans les configurations réellement utilisées, après
