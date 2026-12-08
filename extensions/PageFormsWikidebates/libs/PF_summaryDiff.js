@@ -106,7 +106,7 @@
 			}
 		}
 
-		function uniquePairs( property, exactOnly ) {
+		function uniquePairs( property ) {
 			// Count keys over the original snapshots, not the remaining
 			// subset: matching an identical duplicate must not make another
 			// originally ambiguous key appear unique.
@@ -120,16 +120,16 @@
 				}
 				const i = indices[ 0 ];
 				const j = other[ 0 ];
-				if ( left.has( i ) && right.has( j ) && ( !exactOnly || oldSignatures[ i ] === newSignatures[ j ] ) ) {
+				if ( left.has( i ) && right.has( j ) ) {
 					pair( i, j, true );
 				}
 			}
 		}
 
-		// Prefer a known identity for identical duplicates. Then match exact
-		// content even if the instance was removed and recreated with a new
-		// DOM id. Remaining changed records need an unambiguous identity.
-		uniquePairs( 'id', true );
+		// Identical content is indistinguishable in the saved form, even when
+		// its DOM identities changed. Match identical occurrences in order.
+		// When multiplicities differ, do not assert which duplicate survived.
+		// Remaining changed records need an unambiguous identity.
 		const oldBuckets = bucket( before, left, ( record, i ) => oldSignatures[ i ] );
 		const newBuckets = bucket( after, right, ( record, i ) => newSignatures[ i ] );
 		for ( const [ value, indices ] of oldBuckets ) {
@@ -140,8 +140,8 @@
 				pair( indices[ n ], other[ n ], indices.length === other.length );
 			}
 		}
-		uniquePairs( 'id', false );
-		uniquePairs( 'key', false );
+		uniquePairs( 'id' );
+		uniquePairs( 'key' );
 
 		const ordered = options.ordered !== false;
 		if ( ordered ) {
