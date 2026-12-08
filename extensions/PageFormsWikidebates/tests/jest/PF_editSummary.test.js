@@ -1,6 +1,6 @@
 'use strict';
 
-const { $, setup } = require( './helpers/form' );
+const { $, setup, settle, loadSave } = require( './helpers/form' );
 const fr = require( '../../i18n/fr.json' );
 const config = {
 	section: 'Présentation',
@@ -160,4 +160,41 @@ test( 'a rejected submission leaves the original baseline and manual comment int
 	jest.spyOn( window, 'validateAll' ).mockResolvedValue( false );
 	expect( await mw.pageFormsSubmission.prepare( context.$form ) ).toBe( false );
 	expect( change( 'Retry' ) ).toBe( replace( 'Original', 'Retry' ) + ' + A & B + C' );
+} );
+
+test( 'save-and-continue cannot acknowledge a response without a confirmed revision', async () => {
+	await start();
+	const $button = await loadSave();
+	jest.spyOn( window, 'validateAll' ).mockResolvedValue( true );
+	change( 'Attempted' );
+	$button.trigger( 'click' );
+	await settle();
+	expect( context.requests ).toHaveLength( 1 );
+	const response = { status: 200, target: 'Original page', form: { title: 'Item' } };
+	context.requests[ 0 ].deferred.resolve( response );
+	await settle();
+	expect( change( 'Retry' ) ).toBe( replace( 'Original', 'Retry' ) + ' + A & B + C' );
+	$button.trigger( 'click' );
+	await settle();
+	context.requests[ 1 ].deferred.resolve( { ...response, revision: 42 } );
+	await settle();
+	expect( $( '#wpSummary' ).val() ).toBe( '' );
+	expect( change( 'Next' ) ).toBe( replace( 'Retry', 'Next' ) );
+} );
+
+test( 'the save-and-continue suffix cannot truncate the manual comment', async () => {
+	await start();
+	const $button = await loadSave();
+	jest.spyOn( window, 'validateAll' ).mockResolvedValue( true );
+	$( '#wpSummary' ).attr( 'maxlength', 50 );
+	// The HTML limit is read at bind. Here the manual override deliberately
+	// uses all 50 characters; the submission must not append a suffix.
+	const manual = 'x'.repeat( 50 );
+	change( 'Attempted' );
+	$( '#wpSummary' ).val( manual ).trigger( 'input' );
+	$button.trigger( 'click' );
+	await settle();
+	expect( new URLSearchParams( context.requests[ 0 ].options.data.query ).get( 'wpSummary' ) ).toBe( manual );
+	context.requests[ 0 ].deferred.resolve( { status: 200, target: 'Original page', form: { title: 'Item' }, revision: 42 } );
+	await settle();
 } );
