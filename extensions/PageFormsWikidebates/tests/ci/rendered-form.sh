@@ -39,6 +39,28 @@ $wgGroupPermissions['*']['edit'] = true;
 wfLoadExtension( 'VisualEditor' );
 wfLoadExtension( 'VEForAll' );
 wfLoadExtension( 'PageFormsWikidebates' );
+// Test the real opt-in server configuration, scoped to the disposable form.
+$wgHooks['BeforePageDisplay'][] = static function ( $out ) {
+	if ( $out->getTitle()->isSpecial( 'FormEdit' ) && $out->getRequest()->getText( 'form' ) === 'PFNetSummary' ) {
+		$fr = $out->getRequest()->getText( 'uselang' ) === 'fr';
+		$out->addJsConfigVars( 'wgPageFormsNetSummary', [
+			'section' => $fr ? 'Éléments' : 'Items',
+			'rules' => [
+				[
+					'id' => 'items',
+					'kind' => 'instances',
+					'selector' => '.multipleTemplateList',
+					'label' => $fr ? 'la liste' : 'the list',
+					'keySelector' => '[name$="[Name]"]',
+					'labelSelector' => '[name$="[Name]"]',
+					'showValues' => true,
+					'replaceKey' => true,
+					'replaceSingle' => true
+				]
+			]
+		] );
+	}
+};
 PHP
 case "${PF_TEST_SKIN:-vector-2022}" in
 	vector-2022)
@@ -94,6 +116,29 @@ WIKI
 for target in PFDraftTargetDesktop PFDraftTargetMobile; do
 	printf '%s\n' '{{PFLayoutItem|Name=Draft fixture|Text=Published text}}' |
 		php maintenance/run.php edit "$target"
+done
+
+# An independent real form and persisted pages for generated edit summaries.
+cat <<'WIKI' | php maintenance/run.php edit 'Form:PFNetSummary'
+{{{for template|PFLayoutItem|multiple}}}
+{| class="formtable"
+! Name
+| {{{field|Name|input type=text}}}
+|-
+! Text
+| {{{field|Text|input type=textarea|rows=3}}}
+|}
+{{{end template}}}
+{{{standard input|summary}}}
+{{{standard input|save}}}
+{{{standard input|preview}}}
+WIKI
+for target in PFSummaryTargetDesktop PFSummaryTargetMobile; do
+	cat <<'WIKI' | php maintenance/run.php edit "$target"
+{{PFLayoutItem|Name=First|Text=First text}}
+{{PFLayoutItem|Name=Second|Text=Second text}}
+{{PFLayoutItem|Name=Third|Text=Third text}}
+WIKI
 done
 
 # Keep the server bound to loopback; no deployment or production access.
