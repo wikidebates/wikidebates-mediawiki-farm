@@ -60,7 +60,13 @@ trait CacheView {
 		if (!\MobileContext::singleton()->shouldDisplayMobileView()) {
 			return parent::tryFileCache();
 		}
-		try { return $this->tryMobileFileCache(); }
+		try {
+			if (class_exists(\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::class) && \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::enabled()) {
+				return class_exists(\MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::class) &&
+					\MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::tryView($this, fn () => $this->otherExtensionsAllowCache());
+			}
+			return $this->tryMobileFileCache();
+		}
 		catch (\Throwable $e) {
 			Hooks::logFailure('read', $e);
 			return $this->bypass('storage-error');

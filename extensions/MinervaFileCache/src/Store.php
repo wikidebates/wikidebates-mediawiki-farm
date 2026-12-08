@@ -4,6 +4,7 @@ namespace MediaWiki\Extension\MinervaFileCache;
 
 /** Private local disk store. A page lock serializes publication and invalidation. */
 class Store {
+	public const REVIEWED_PROOF_VERSION = 1;
 	private string $root;
 	private int $ttl;
 	private int $maxBytes;
@@ -44,6 +45,14 @@ class Store {
 
 	/** Validate entries consistently for ordinary reads and fragment fallback. */
 	private function validEntry(?array $entry, string $generation, array $identity): bool {
+		if (($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1') {
+			if (!is_array($entry['reviewed_proof'] ?? null) ||
+				!is_int($entry['expires'] ?? null) || $entry['expires'] <= time()) {
+				return false;
+			}
+		} elseif (array_key_exists('reviewed_proof', $entry ?? [])) {
+			return false;
+		}
 		return $entry !== null &&
 			($entry['generation'] ?? null) === $generation &&
 			($entry['identity'] ?? null) === $identity &&
@@ -154,15 +163,21 @@ class Store {
 	}
 
 	public function publish(string $page, string $variant, array $identity, string $generation,
-		string $body, array $headers, int $expires = PHP_INT_MAX, bool $initialize = false): bool {
+		string $body, array $headers, int $expires = PHP_INT_MAX, bool $initialize = false,
+		?array $reviewedProof = null): bool {
+		$reviewed = ($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1';
+		if ($reviewed !== ($reviewedProof !== null)) { return false; }
 		if (strlen($body) > $this->maxBytes) { return false; }
 		$dir = $this->pageDirectory($page);
 		$created = time();
 		// Parser expiry is only an eligibility check, never a maximum file age.
 		if ($expires <= $created) { return false; }
-		$expires = $this->expiresAt($created);
+		// Reviewed HTML has a real parser/proof deadline; preserve the
+		// historical configured-lifetime behavior for every legacy file.
+		$expires = $reviewed ? min($expires, $this->expiresAt($created)) : $this->expiresAt($created);
 		$entry = ['generation' => $generation, 'identity' => $identity, 'created' => $created,
 			'expires' => $expires, 'variant' => $variant, 'body' => $body, 'headers' => $headers];
+		if ($reviewed) { $entry['reviewed_proof'] = $reviewedProof; }
 		$json = json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 		if ($json === false || strlen($json) > $this->maxBytes * 2) { return false; }
 		// Prepare and compress outside the exclusive page lock.

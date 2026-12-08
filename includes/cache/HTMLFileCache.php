@@ -94,6 +94,13 @@ class HTMLFileCache extends FileCacheBase {
 		$services = MediaWikiServices::getInstance();
 		$config = $services->getMainConfig();
 
+		// Outage mode cannot validate a reviewed graph witness; do not
+		// bypass the ordinary Article eligibility hook with legacy HTML.
+		if ( $mode === self::MODE_OUTAGE && class_exists( \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::class ) &&
+			\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::enabled() ) {
+			return false;
+		}
+
 		if ( !$config->get( MainConfigNames::UseFileCache ) && $mode !== self::MODE_REBUILD ) {
 			return false;
 		}
