@@ -11,7 +11,6 @@ on:
       - 'composer.json'
       - 'composer.lock'
       - 'extensions/Wikidebates'
-      - 'extensions/VEForAll'
       - 'extensions/VisualEditor'
       - 'extensions/Echo'
       - 'extensions/AbuseFilter'
@@ -32,7 +31,6 @@ on:
       - 'composer.json'
       - 'composer.lock'
       - 'extensions/Wikidebates'
-      - 'extensions/VEForAll'
       - 'extensions/VisualEditor'
       - 'extensions/Echo'
       - 'extensions/AbuseFilter'
@@ -64,7 +62,6 @@ jobs:
           git -c 'url.https://github.com/.insteadOf=git@github.com:' \
             submodule update --init --depth 1 -- \
             extensions/Wikidebates \
-            extensions/VEForAll \
             extensions/VisualEditor \
             extensions/Echo \
             extensions/AbuseFilter

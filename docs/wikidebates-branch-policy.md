@@ -25,7 +25,7 @@ Les checks suivants sont actuellement imposes aux PR par les rulesets `protect-m
 
 - Ferme : `farm-baseline` (workflow `main-required-baseline.yml`, sans filtre de chemins sur les PR).
 - Wikidebates Core : `php (8.4)`, `mediawiki-143 (8.4)`, `javascript` et `browser` (workflow `native-html.yml`, execute sur toutes les PR).
-- VEForAll : `jest` (workflow `veforall-lazy-checks.yml`, execute sur toutes les PR).
+- L'ancien depot VEForAll conserve son historique ; les tests de l'editeur integre sont desormais dans les workflows PageForms de la ferme.
 
 Ne pas rendre obligatoires les jobs des workflows dont l'evenement `pull_request` utilise `paths` : ils ne se lancent pas sur toutes les PR et pourraient empecher des fusions sans rapport. Les tests specialises sont conserves et leurs resultats doivent etre examines avant les fusions concernees. Modifier les rulesets dans `Settings > Rules > Rulesets > protect-main` (et non par PR), puis verifier les checks sur une PR representative. Les depots principaux suppriment automatiquement les branches apres fusion ; les branches anciennes encore presentes sont a evaluer individuellement.
 
@@ -34,7 +34,7 @@ Ne pas rendre obligatoires les jobs des workflows dont l'evenement `pull_request
 
 - Le depot de la ferme contient 53 gitlinks enregistres au 23 novembre 2026, dont un sous-module d'outillage Docker facultatif sous `extensions/CrawlerProtection/build`.
 - Les gitlinks epinglent les commits deployables ; la valeur `branch` de `.gitmodules` n'actualise pas ces commits.
-- `extensions/VEForAll` et `extensions/Wikidebates` sont epingles a leurs commits dans le git tree de la ferme, avec `branch = main` dans `.gitmodules`. Lire les SHA reels avec `git ls-tree HEAD extensions/VEForAll extensions/Wikidebates` ; ne pas se fier a une valeur recopiee dans cette documentation, qui peut devenir perimee.
+- `extensions/Wikidebates` est epingle a son commit dans le git tree de la ferme, avec `branch = main` dans `.gitmodules`. Lire le SHA reel avec `git ls-tree HEAD extensions/Wikidebates`. VEForAll est integre dans PageFormsWikidebates et ne possede plus de gitlink dans la ferme.
 - Ne jamais executer `git submodule update --remote` lors d'un deploiement. Les changements de SHA passent par des PR explicites et des tests.
 - Ne pas retirer un sous-module ou modifier son URL sans avoir etabli ses usages en production et dans les scripts.
 

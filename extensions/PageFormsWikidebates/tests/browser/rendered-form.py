@@ -713,7 +713,7 @@ def run_visual_editor_case(browser, mobile):
 	page = context.new_page()
 	label = 'visual-editor-' + ('mobile' if mobile else 'desktop')
 	target = 'PFVisualTargetMobile' if mobile else 'PFVisualTargetDesktop'
-	provider = os.environ.get('PF_VE_PROVIDER', 'internal')
+	provider = 'internal'
 	api = origin + '/api.php'
 	errors = []
 	page.on('pageerror', lambda error: errors.append(str(error)))
@@ -727,7 +727,7 @@ def run_visual_editor_case(browser, mobile):
 		}).json()
 		names = {extension['name'] for extension in site['query']['extensions']}
 		assert 'VisualEditor' in names and 'PageForms Wikidebates' in names, names
-		assert ('VEForAll' in names) == (provider == 'standalone'), names
+		assert 'VEForAll' not in names, names
 
 		# Check the conversion endpoint independently of the editor runtime.
 		conversion = context.request.post(api, form={

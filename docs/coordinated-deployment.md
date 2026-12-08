@@ -109,10 +109,10 @@ workflow permissions, draft creation, check-status selection and merge behavior.
 
 ## Additional public components (opt-in)
 
-The central registry explicitly identifies eight additional public gitlinks and their
+The central registry explicitly identifies seven additional public gitlinks and their
 applicable Farm workflows. Core remains active without any new variable. Set the
 Farm repository variable `DEPLOYMENT_COMPONENTS` to a JSON object such as
-`{"veforall":"pilot"}` only after installing the App on that repository and
+`{"wikiseo":"pilot"}` only after installing the App on that repository and
 merging its trusted notification workflow. The same main-only protected environment
 and App are used in each source. A source notifier dispatches on the request and
 completion of its always-on regression workflow; no candidate checkout or secret
@@ -131,10 +131,12 @@ after verification. The global Farm rule remains unchanged. Ordinary Farm PRs mu
 not introduce an unmerged pin of any enabled component. Never treat a reserved
 candidate branch as an ordinary Farm PR. Cross-repository races can require retests.
 
-Supported slugs: veforall, wikiseo, interlanguage, vector, replacetext, thanks,
+Supported slugs: wikiseo, interlanguage, vector, replacetext, thanks,
 contactpage, hitcounters. Private repositories MinervaNeue, CrawlerBurstProtection
 and wikidebates-exercises are intentionally excluded: public Farm CI must never be
 provided private source or credentials. Other upstream/external pins are not managed.
+
+The former `veforall` component is integrated into PageFormsWikidebates and is no longer coordinated as a gitlink. Remove its key from `DEPLOYMENT_COMPONENTS`, preserving other entries. Valid legacy `pilot`/`active` values for this retired key are ignored with a warning during migration; invalid values still fail validation.
 
 ## API pressure and reconciliation
 

@@ -3,7 +3,6 @@
 	"on": {
 		"pull_request": {
 			"paths": [
-				"extensions/VEForAll",
 				"extensions/WikiSEO",
 				"extensions/Interlanguage",
 				"skins/Vector",
@@ -19,7 +18,6 @@
 				"main"
 			],
 			"paths": [
-				"extensions/VEForAll",
 				"extensions/WikiSEO",
 				"extensions/Interlanguage",
 				"skins/Vector",
@@ -57,7 +55,7 @@
 				{
 					"name": "Lint the exact changed public gitlinks",
 					"shell": "bash",
-					"run": "set -euo pipefail\ngit diff --name-only HEAD^1 HEAD > \"$RUNNER_TEMP/changed-pins\"\nfor path in extensions/VEForAll extensions/WikiSEO extensions/Interlanguage skins/Vector extensions/ReplaceText extensions/Thanks extensions/ContactPage extensions/HitCounters; do\n\tif ! grep -Fxq \"$path\" \"$RUNNER_TEMP/changed-pins\" && ! grep -Fxq '.github/workflows/public-component-smoke.yml' \"$RUNNER_TEMP/changed-pins\"; then\n\t\tcontinue\n\tfi\n\texpected=$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\n\ttest -n \"$expected\"\n\tgit -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- \"$path\"\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$expected\"\n\t(\n\t\tcd \"$path\"\n\t\tgit ls-files -z '*.php' | xargs -0 -r -n1 php -l >/dev/null\n\t\tfor manifest in extension.json skin.json; do\n\t\t\tif test -f \"$manifest\"; then\n\t\t\t\tphp -r 'json_decode(file_get_contents($argv[1]), true, 512, JSON_THROW_ON_ERROR);' \"$manifest\"\n\t\t\tfi\n\t\tdone\n\t)\n\techo \"$path: exact pin $expected syntax OK\"\ndone"
+					"run": "set -euo pipefail\ngit diff --name-only HEAD^1 HEAD > \"$RUNNER_TEMP/changed-pins\"\nfor path in extensions/WikiSEO extensions/Interlanguage skins/Vector extensions/ReplaceText extensions/Thanks extensions/ContactPage extensions/HitCounters; do\n\tif ! grep -Fxq \"$path\" \"$RUNNER_TEMP/changed-pins\" && ! grep -Fxq '.github/workflows/public-component-smoke.yml' \"$RUNNER_TEMP/changed-pins\"; then\n\t\tcontinue\n\tfi\n\texpected=$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\n\ttest -n \"$expected\"\n\tgit -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- \"$path\"\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$expected\"\n\t(\n\t\tcd \"$path\"\n\t\tgit ls-files -z '*.php' | xargs -0 -r -n1 php -l >/dev/null\n\t\tfor manifest in extension.json skin.json; do\n\t\t\tif test -f \"$manifest\"; then\n\t\t\t\tphp -r 'json_decode(file_get_contents($argv[1]), true, 512, JSON_THROW_ON_ERROR);' \"$manifest\"\n\t\t\tfi\n\t\tdone\n\t)\n\techo \"$path: exact pin $expected syntax OK\"\ndone"
 				}
 			]
 		}
