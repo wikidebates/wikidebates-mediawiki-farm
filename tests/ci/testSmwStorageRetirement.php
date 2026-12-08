@@ -111,4 +111,43 @@ $check( hash_file( 'sha256', $archivePath ) === $jobReceipt['archive_sha256'] &&
 $check( array_column( $query( 'SELECT job_cmd FROM job ORDER BY job_id' ), 'job_cmd' ) ===
 	[ 'refreshLinks', 'smw.other' ], 'Unrelated jobs were modified' );
 $check( $storage->retireUpdateJobs( $directory, $atomic )['removed'] === 0, 'Job retirement retry must be harmless' );
+// Separate legacy-cache scope: exact names, exact column order, no jobs.
+$cacheDirectory = $directory . '/legacy-cache';
+mkdir( $cacheDirectory, 0700 );
+$cache = new WikidebatesSmwStorage( $query, 'wd_retirement_fixture', str_repeat( 'a', 64 ), true );
+$query( 'CREATE TABLE wd_smw_entity_revisions (entity_id INT UNSIGNED PRIMARY KEY, revision BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB' );
+$query( 'CREATE TABLE wd_smw_purge_state (page_id INT UNSIGNED PRIMARY KEY, fingerprint VARBINARY(64) NOT NULL, generation VARBINARY(32) NOT NULL) ENGINE=InnoDB' );
+$query( 'INSERT INTO wd_smw_entity_revisions VALUES (1,18446744073709551615)' );
+$query( 'INSERT INTO wd_smw_purge_state VALUES (1,0x0001FF,0x00FF)' );
+$cacheNames = [ 'wd_smw_entity_revisions', 'wd_smw_purge_state' ];
+$check( array_keys( $cache->inventory()['tables'] ) === $cacheNames &&
+	array_keys( $storage->inventory()['tables'] ) === $names, 'Storage scopes mixed' );
+$query( 'CREATE TABLE wd_smw_unknown (id INT PRIMARY KEY) ENGINE=InnoDB' );
+$refused( fn () => $cache->backup( $cacheDirectory, 'root', '', $socket ) );
+$query( 'DROP TABLE wd_smw_unknown' );
+$query( 'CREATE VIEW retained_cache_view AS SELECT * FROM wd_smw_purge_state' );
+$refused( fn () => $cache->backup( $cacheDirectory, 'root', '', $socket ) );
+$query( 'DROP VIEW retained_cache_view' );
+$refused( fn () => $cache->retireUpdateJobs( $cacheDirectory, $atomic ) );
+$cacheReceipt = $cache->backup( $cacheDirectory, 'root', '', $socket );
+$check( $cacheReceipt['scope'] === 'legacy-wikidebates-cache' && array_keys( $cacheReceipt['tables'] ) === $cacheNames,
+	'Incorrect cache receipt' );
+$refused( fn () => $storage->drop( $cacheDirectory ) );
+$refused( fn () => $cache->drop( $directory ) );
+$check( $cache->drop( $cacheDirectory, false )['verified'] === $cacheNames, 'Cache verification failed' );
+$query( 'UPDATE wd_smw_entity_revisions SET revision=1' );
+$refused( fn () => $cache->drop( $cacheDirectory ) );
+$query( 'UPDATE wd_smw_entity_revisions SET revision=18446744073709551615' );
+$check( $cache->drop( $cacheDirectory )['dropped'] === $cacheNames, 'Wrong legacy tables dropped' );
+$check( $cache->drop( $cacheDirectory )['already_absent'] === $cacheNames, 'Cache retry must preserve receipt' );
+$check( array_keys( $storage->inventory()['tables'] ) === $names && count( $query( 'SELECT job_id FROM job' ) ) === 2,
+	'Legacy scope changed SQLStore or jobs' );
+$proc = proc_open( [ $client, '--no-defaults', '--protocol=socket', '--socket=' . $socket,
+	'-uroot', 'wd_retirement_fixture' ], [ 0 => [ 'file', $cacheDirectory . '/wd_retirement_fixture.sql', 'r' ],
+	1 => STDOUT, 2 => STDERR ], $pipes );
+$check( is_resource( $proc ) && proc_close( $proc ) === 0, 'Legacy cache dump could not be restored' );
+$check( $query( 'SELECT HEX(fingerprint) AS data FROM wd_smw_purge_state' )[0]['data'] === '0001FF' &&
+	(string)$query( 'SELECT revision FROM wd_smw_entity_revisions' )[0]['revision'] === '18446744073709551615',
+	'Legacy binary or unsigned counter not restored' );
+$check( $cache->drop( $cacheDirectory, false )['verified'] === $cacheNames, 'Restored cache fingerprint differs' );
 echo "SMW_SQL_RETIREMENT_PASS\n";

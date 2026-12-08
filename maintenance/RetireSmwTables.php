@@ -18,12 +18,17 @@ final class RetireSmwTables extends Maintenance {
 		$this->addOption( 'phase', 'inventory, retire-jobs, backup, verify or drop', true, true );
 		$this->addOption( 'directory', 'Private backup directory', false, true );
 		$this->addOption( 'confirm', 'Explicit backup/drop authorization', false, true );
+		$this->addOption( 'legacy-cache', 'Only the retired Wikidebates cache tables; never delete jobs' );
 	}
 
 	public function execute() {
 		umask( 0077 );
 		$lang = $this->getOption( 'language' );
 		$phase = $this->getOption( 'phase' );
+		$legacyCache = $this->hasOption( 'legacy-cache' );
+		if ( $legacyCache && $phase === 'retire-jobs' ) {
+			throw new RuntimeException( 'Legacy cache retirement never deletes jobs' );
+		}
 		$services = MediaWikiServices::getInstance();
 		$config = $services->getMainConfig();
 		$dbName = $lang . 'wikidebates';
@@ -60,7 +65,7 @@ final class RetireSmwTables extends Maintenance {
 			throw new RuntimeException( 'Connected database differs' );
 		}
 		$identity = hash( 'sha256', json_encode( $server, JSON_THROW_ON_ERROR ) );
-		$storage = new WikidebatesSmwStorage( $query, $dbName, $identity );
+		$storage = new WikidebatesSmwStorage( $query, $dbName, $identity, $legacyCache );
 		$inventory = $storage->inventory();
 		$registry = \ExtensionRegistry::getInstance();
 		$loaded = [];
@@ -102,6 +107,9 @@ final class RetireSmwTables extends Maintenance {
 			'backup' => 'backup-disabled-smw-storage',
 			default => 'drop-backed-up-smw-storage',
 		};
+		if ( $legacyCache ) {
+			$expectedConfirmation .= '-legacy-cache';
+		}
 		$blockingJobs = $phase === 'retire-jobs' ? array_diff_key( $jobs, [ 'smw.update' => true ] ) : $jobs;
 		if ( $loaded || $blockingJobs || !$native || !$nativeTables || $inventory['unknown'] ||
 			getenv( 'WD_FARM_DEPLOY_LOCK_MODE' ) !== 'exclusive' ||
