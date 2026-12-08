@@ -65,6 +65,29 @@ done
   subsister. Les dépendances SQL sont un indice, pas une preuve
   exhaustive. Le formulaire doit rester fonctionnel.
 
+- Dans le formulaire français `Formulaire:Voir aussi sur Wikipédia`,
+  remplacer aussi l'appel obsolète de l'exemple (signalé par le
+  propriétaire du wiki) :
+
+```wikitext
+{{Voir aussi Wikipédia|https://fr.wikipedia.org/wiki/Revenu_de_base|Revenu de base}}}}
+```
+
+  par :
+
+```wikitext
+<div class="bandeau-section wk-icon-before wk-icon-wikipedia hover-top navigation-not-searchable">Voir aussi <span class="hover-wikipedia">[https://fr.wikipedia.org/wiki/Revenu_de_base Revenu de base]</span> sur Wikipédia</div>}}
+```
+
+  Les deux dernières accolades ferment le modèle contenant l'exemple.
+  Conserver tous les champs du formulaire et vérifier son affichage.
+  L'audit #379 cible le nom anglais de l'ancien bandeau, mais pas le
+  nom français `Voir aussi Wikipédia` : compléter l'inventaire par
+  une recherche de ce nom dans le wikicode courant et les liens de
+  transclusion. Si le modèle français est encore actif, ne l'archiver
+  qu'après vérification de ses autres consommateurs ; ne jamais
+  supprimer son historique.
+
 - Désactiver `wfLoadExtension( 'InterwikiExtracts' )` et ses éventuels
   équivalents dans les configurations réellement utilisées, après
   sauvegarde privée. Ne pas supprimer le dossier à ce stade. Vérifier
