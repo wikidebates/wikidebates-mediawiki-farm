@@ -5,6 +5,7 @@
 	const summaries = mw.pageFormsSummary = {};
 	const states = new WeakMap();
 	const selector = 'input[name="wpSummary"], textarea[name="wpSummary"]';
+	const sectionMarker = /^\/\* ([^*]+) \*\/\s*$/;
 
 	function stateFor( $form ) {
 		return $form.length ? states.get( $form[ 0 ] ) : undefined;
@@ -114,7 +115,7 @@
 			const rules = JSON.parse( JSON.stringify( config.rules ) );
 			const field = $field[ 0 ];
 			const initial = field.value;
-			const marker = /^\/\* ([^*]+) \*\/\s*$/.exec( initial );
+			const marker = sectionMarker.exec( initial );
 			const state = {
 				field,
 				rules,
@@ -136,6 +137,52 @@
 		} catch ( error ) {
 			warning();
 			return false;
+		}
+	};
+
+	/**
+	 * Persist ownership, not the initial comparison snapshot. This metadata
+	 * accompanies the existing local draft and is never sent to the server.
+	 * A stale automatic substring can be recalculated against a fresh baseline.
+	 */
+	summaries.draftState = function ( $form ) {
+		const state = stateFor( $form );
+		if ( !state ) {
+			return undefined;
+		}
+		observeManual( state );
+		return {
+			version: 1,
+			automatic: state.override ? '' : state.automatic,
+			manual: state.manual,
+			override: state.override,
+			separator: state.separator
+		};
+	};
+
+	summaries.restoreDraft = function ( $form, ownership ) {
+		const state = stateFor( $form );
+		if ( !state ) {
+			return;
+		}
+		const text = state.field.value;
+		// Treat unknown/legacy ownership conservatively. Never strip text
+		// just because it looks like a translated automatic summary.
+		const valid = ownership && ownership.version === 1 &&
+			typeof ownership.automatic === 'string' && typeof ownership.manual === 'string' &&
+			typeof ownership.override === 'boolean' &&
+			typeof ownership.separator === 'string' && ownership.separator !== '' &&
+			( !ownership.override || ownership.automatic === '' ) &&
+			( text === mw.pageFormsSummaryFormat.join( ownership.automatic, ownership.manual, ownership.separator ) ||
+				( !ownership.override && !ownership.automatic && !ownership.manual && sectionMarker.test( text ) ) );
+		const markerOnly = text === '' || text === state.prefix;
+		state.manual = valid ? ownership.manual : ( markerOnly ? '' : text );
+		state.override = valid ? ownership.override : !markerOnly;
+		state.manualVersion++;
+		state.automatic = '';
+		state.lastText = text;
+		if ( !state.override ) {
+			render( $form, state );
 		}
 	};
 
