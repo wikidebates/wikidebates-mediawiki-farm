@@ -75,7 +75,9 @@
 						continue;
 					}
 				}
-				const key = messages[ type ] || defaults[ type ];
+				const fallback = type === 'replace' && !group.showValues ? defaults.modify :
+					( group.showValues && type !== 'reorder' ? defaults[ type ] + '-value' : defaults[ type ] );
+				const key = messages[ type ] || fallback;
 				if ( !key ) {
 					continue;
 				}
