@@ -1,0 +1,102 @@
+"""Actual Git archive and passive maintenance receipt fixtures."""
+import datetime
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+
+M = runpy.run_path(str(Path(__file__).resolve().parents[2] / "maintenance/inspectGraphRelease.py"))
+
+
+class InspectionTests(unittest.TestCase):
+	def setUp(self):
+		self.temp = tempfile.TemporaryDirectory()
+		self.addCleanup(self.temp.cleanup)
+		self.root = Path(self.temp.name)
+		self.repo = self.root / "repo"
+		self.repo.mkdir()
+		self.git("init", "-q")
+		self.git("config", "user.name", "Graph test")
+		self.git("config", "user.email", "graph@example.invalid")
+
+	def git(self, *args):
+		return subprocess.check_output(["git", "-C", str(self.repo), *args])
+
+	def commit(self):
+		self.git("add", "-A")
+		self.git("commit", "-qm", "test")
+
+	def archive(self):
+		path = self.root / "core.tar"
+		path.write_bytes(self.git("archive", "--format=tar", "HEAD"))
+		return path
+
+	def test_exact_archive_and_source_unchanged(self):
+		(self.repo / "a b.php").write_text("<?php return 1;\n")
+		self.commit()
+		expected = M["tree_files"](self.git("ls-tree", "-r", "-z", "HEAD"))
+		(self.repo / "a b.php").write_text("<?php return 2;\n")
+		stage = self.root / "stage"
+		stage.mkdir()
+		M["extract_candidate"](self.archive(), stage, expected)
+		self.assertEqual((stage / "a b.php").read_text(), "<?php return 1;\n")
+		self.assertEqual((self.repo / "a b.php").read_text(), "<?php return 2;\n")
+		with self.assertRaises(RuntimeError):
+			M["extract_candidate"](self.archive(), stage, {"a b.php": "0" * 40})
+
+	def test_link_and_export_ignore_fail(self):
+		(self.repo / "a").write_text("data")
+		(self.repo / ".gitattributes").write_text("a export-ignore\n")
+		self.commit()
+		expected = M["tree_files"](self.git("ls-tree", "-r", "-z", "HEAD"))
+		stage = self.root / "stage"
+		stage.mkdir()
+		with self.assertRaises(RuntimeError):
+			M["extract_candidate"](self.archive(), stage, expected)
+		(self.repo / "link").symlink_to("a")
+		self.commit()
+		with self.assertRaises(RuntimeError):
+			M["tree_files"](self.git("ls-tree", "-r", "-z", "HEAD"))
+
+	def test_stable_target_not_approval(self):
+		row = {"runtime_sha256": "a" * 64, "maintenance_compatibility_sha256": "b" * 64,
+			"runtime_parts": {"hook_descriptions_sha256": "c" * 64},
+			"hook_fingerprint_profile": "wikidebates-graph-hook-descriptions-v2",
+			"unavailable_hook_descriptions": 0}
+		result = M["stable_pair"](row, row.copy())
+		self.assertNotIn("review_sha256", result)
+		for change in ({"runtime_sha256": "d" * 64}, {"unavailable_hook_descriptions": 1}):
+			with self.assertRaises(RuntimeError):
+				M["stable_pair"](row, row | change)
+		with self.assertRaises(RuntimeError):
+			M["stable_pair"](row | {"unavailable_hook_descriptions": 1},
+				row | {"unavailable_hook_descriptions": 1})
+
+	def test_periodic_fresh_distinct_leases(self):
+		def row(start, expiry):
+			return {"started": start, "expiry": {"fr": expiry, "en": expiry}}
+		rows = [row(100, 400), row(160, 460), row(220, 520)]
+		self.assertEqual(M["successive_samples"](rows, 300), rows)
+		self.assertIsNone(M["successive_samples"](rows, 520))
+		self.assertIsNone(M["successive_samples"]([rows[0], row(110, 410), rows[2]], 300))
+		self.assertIsNone(M["successive_samples"]([rows[0], row(160, 400), rows[2]], 300))
+
+	def test_cron_runner_private_and_exact(self):
+		state = self.root
+		path = state / "reviewed.sh"
+		path.write_text("runArgumentGraphCampaign.py --mode maintain-reviewed\n")
+		path.chmod(0o600)
+		line = ("* * * * * /bin/sh " + str(path) + "\n").encode()
+		self.assertEqual(M["cron_runner"](line, state)[0], path)
+		with self.assertRaises(RuntimeError):
+			M["cron_runner"](line + line, state)
+		path.chmod(0o644)
+		with self.assertRaises(RuntimeError):
+			M["cron_runner"](line, state)
+
+
+if __name__ == "__main__":
+	unittest.main()
