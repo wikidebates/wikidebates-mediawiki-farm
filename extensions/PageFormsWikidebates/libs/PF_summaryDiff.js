@@ -132,12 +132,30 @@
 		// Remaining changed records need an unambiguous identity.
 		const oldBuckets = bucket( before, left, ( record, i ) => oldSignatures[ i ] );
 		const newBuckets = bucket( after, right, ( record, i ) => newSignatures[ i ] );
+		const oldIds = bucket( before, before.keys(), ( record ) => recordKey( record, 'id' ) );
+		const newIds = bucket( after, after.keys(), ( record ) => recordKey( record, 'id' ) );
 		for ( const [ value, indices ] of oldBuckets ) {
 			const other = newBuckets.get( value ) || [];
-			for ( let n = 0; n < Math.min( indices.length, other.length ); n++ ) {
+			const balanced = indices.length === other.length;
+			if ( !balanced ) {
+				// Preserve a known surviving identity before matching the
+				// remaining indistinguishable duplicates by occurrence.
+				for ( const i of indices ) {
+					const id = recordKey( before[ i ], 'id' );
+					const a = oldIds.get( id );
+					const b = newIds.get( id );
+					if ( a && a.length === 1 && b && b.length === 1 && right.has( b[ 0 ] ) &&
+						newSignatures[ b[ 0 ] ] === value ) {
+						pair( i, b[ 0 ], false );
+					}
+				}
+			}
+			const remainingOld = indices.filter( ( i ) => left.has( i ) );
+			const remainingNew = other.filter( ( j ) => right.has( j ) );
+			for ( let n = 0; n < Math.min( remainingOld.length, remainingNew.length ); n++ ) {
 				// If multiplicities differ, which identical occurrence
-				// survived is unknowable without a stable identity.
-				pair( indices[ n ], other[ n ], indices.length === other.length );
+				// survived may be ambiguous. Do not assert a reorder.
+				pair( remainingOld[ n ], remainingNew[ n ], balanced );
 			}
 		}
 		uniquePairs( 'id' );
