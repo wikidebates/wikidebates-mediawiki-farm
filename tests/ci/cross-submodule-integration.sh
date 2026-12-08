@@ -86,7 +86,6 @@ $wgJobRunRate = 0;
 wfLoadExtension( 'SemanticMediaWiki' );
 enableSemantics( 'example.test' );
 wfLoadExtension( 'VisualEditor' );
-wfLoadExtension( 'VEForAll' );
 wfLoadExtension( 'PageFormsWikidebates' );
 wfLoadExtension( 'Flow' );
 wfLoadExtension( 'Wikidebates' );

@@ -64,6 +64,10 @@
 					"run": "find extensions/PageFormsWikidebates/includes -name '*.php' -print0 | xargs -0 -n 1 php -l"
 				},
 				{
+					"name": "Lint and smoke-test the internal visual editor provider",
+					"run": "find extensions/PageFormsWikidebates/veforall/includes -name '*.php' -print0 | xargs -0 -n 1 php -l\nfor test in extensions/PageFormsWikidebates/veforall/tests/php/*.php; do\n\tphp \"$test\"\ndone"
+				},
+				{
 					"name": "Validate benchmark shell and PHP entrypoint",
 					"run": "sh -n extensions/PageFormsWikidebates/tests/benchmarks/autocomplete.sh\nphp -l extensions/PageFormsWikidebates/tests/benchmarks/autocomplete.php"
 				},
@@ -151,6 +155,10 @@
 					"browser": [
 						"chromium",
 						"firefox"
+					],
+					"provider": [
+						"internal",
+						"standalone"
 					]
 				}
 			},
@@ -164,7 +172,7 @@
 				},
 				{
 					"name": "Checkout actual pinned public skin and editor forks",
-					"run": "git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- skins/Vector extensions/VisualEditor extensions/VEForAll\nfor path in skins/Vector extensions/VisualEditor extensions/VEForAll; do\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\"\ndone\n# MinervaNeue is private: never substitute upstream and call it the Wikidebates fork.\necho 'Private MinervaNeue skin not exercised by this public CI job.'"
+					"run": "git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- skins/Vector extensions/VisualEditor extensions/VEForAll\nfor path in skins/Vector extensions/VisualEditor extensions/VEForAll; do\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\"\ndone\n# VisualEditor itself contains a nested, pinned editor library. An empty\n# lib/ve leaves ResourceLoader unable to initialize the rich editor.\ngit -C extensions/VisualEditor -c 'url.https://github.com/wikimedia/VisualEditor.git.insteadOf=https://gerrit.wikimedia.org/r/VisualEditor/VisualEditor.git' submodule update --init --depth 1 -- lib/ve\ntest \"$(git -C extensions/VisualEditor/lib/ve rev-parse HEAD)\" = \"$(git -C extensions/VisualEditor ls-files --stage -- lib/ve | awk '$1 == \"160000\" {print $2}')\"\ntest -f extensions/VisualEditor/lib/ve/package.json\n# MinervaNeue is private: never substitute upstream and call it the Wikidebates fork.\necho 'Private MinervaNeue skin not exercised by this public CI job.'"
 				},
 				{
 					"uses": "shivammathur/setup-php@v2",
@@ -188,7 +196,8 @@
 					"env": {
 						"PF_BROWSER": "${{ matrix.browser }}",
 						"PF_BROWSER_PYTHON": "/tmp/pf-browser/bin/python",
-						"PF_ARTIFACT_DIR": "${{ runner.temp }}/pf-rendered-form"
+						"PF_ARTIFACT_DIR": "${{ runner.temp }}/pf-rendered-form",
+						"PF_VE_PROVIDER": "${{ matrix.provider }}"
 					}
 				},
 				{
@@ -196,7 +205,7 @@
 					"if": "always()",
 					"uses": "actions/upload-artifact@v7.0.2",
 					"with": {
-						"name": "pageforms-rendered-${{ matrix.browser }}",
+						"name": "pageforms-rendered-${{ matrix.browser }}-${{ matrix.provider }}",
 						"path": "${{ runner.temp }}/pf-rendered-form",
 						"if-no-files-found": "warn",
 						"retention-days": 7
