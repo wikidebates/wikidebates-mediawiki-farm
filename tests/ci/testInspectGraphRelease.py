@@ -84,6 +84,44 @@ class InspectionTests(unittest.TestCase):
 		self.assertIsNone(M["successive_samples"]([rows[0], row(110, 410), rows[2]], 300))
 		self.assertIsNone(M["successive_samples"]([rows[0], row(160, 400), rows[2]], 300))
 
+	def test_real_private_renewal_report_structure(self):
+		folder = self.root / "20261208T215101Z-f89c43"
+		folder.mkdir(mode=0o700)
+		stamp = datetime.datetime(2026, 12, 8, 21, 51, 1, tzinfo=datetime.timezone.utc).timestamp()
+		reviews = {lang: {"database_sha256": lang} for lang in ("fr", "en")}
+		paths = {lang: self.root / (lang + "-review.json") for lang in reviews}
+		launcher = {
+			"reviewed_runtime_matches": lambda review, row: row["runtime_match"],
+			"shared_review_matches": lambda path, review, row: row["shared_match"],
+		}
+		def write(name, row):
+			path = folder / name
+			path.write_text(json.dumps(row) + "\n")
+			path.chmod(0o600)
+		summary = {"mode": "maintain-reviewed", "status": "complete",
+			"wikis": {lang: {"reviewed_maintenance_checkpoint_status": "checkpoint-written"} for lang in reviews}}
+		write("summary.json", summary)
+		for lang in reviews:
+			write(lang + "-preflight.jsonl", {"event": "preflight", "ready": True,
+				"database_sha256": lang, "runtime_match": True, "shared_match": True})
+			write(lang + "-maintain-reviewed.jsonl", {"event": "maintained", "status": "idle",
+				"pending_count_after_observed": 0, "reviewed_maintenance_checkpoint": {
+					"status": "checkpoint-written", "checkpoint_written": True,
+					"potential_valid_until": int(stamp) + 300}})
+		load = lambda path: json.loads(path.read_text())
+		sample = M["renewal_sample"]
+		self.assertEqual(sample(folder, load, reviews, paths, launcher, stamp - 1)["started"], stamp)
+		self.assertIsNone(sample(folder, load, reviews, paths, launcher, stamp))
+		write("summary.json", summary | {"handoff": "completed"})
+		self.assertIsNone(sample(folder, load, reviews, paths, launcher, stamp - 1))
+		write("summary.json", summary)
+		write("fr-preflight.jsonl", {"event": "preflight", "ready": True,
+			"database_sha256": "fr", "runtime_match": True, "shared_match": False})
+		self.assertIsNone(sample(folder, load, reviews, paths, launcher, stamp - 1))
+		(folder / "fr-preflight.jsonl").chmod(0o644)
+		with self.assertRaises(RuntimeError):
+			sample(folder, load, reviews, paths, launcher, stamp - 1)
+
 	def test_cron_runner_private_and_exact(self):
 		state = self.root
 		path = state / "reviewed.sh"

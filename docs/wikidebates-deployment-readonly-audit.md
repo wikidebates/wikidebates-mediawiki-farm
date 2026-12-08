@@ -280,7 +280,7 @@ python3 maintenance/inspectGraphRelease.py --verify-cron
 ```
 
 Le controle verifie un unique runner prive de minute, son contenu et
-son crontab inchanges, les descripteurs et la livraison inchanges,
+son entree cron inchanges, les descripteurs et la livraison inchanges,
 trois nouvelles executions ordinaires FR/EN completes, les delais de
 renouvellement croissants et un certificat encore frais. Il ne lance
 lui-meme aucune maintenance. L'operateur doit exclure les invocations

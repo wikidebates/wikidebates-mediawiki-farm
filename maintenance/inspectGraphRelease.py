@@ -231,8 +231,8 @@ def main():
 			"Do not hold the deployment lock while observing cron")
 		pair = installed()
 		unchanged(pair)
-		cron = subprocess.check_output(["crontab", "-l"])
-		runner = cron_runner(cron, state)
+		subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True)
+		runner = cron_runner(subprocess.check_output(["crontab", "-l"]), state)
 		since = time.time()
 		deadline = time.monotonic() + args.wait
 		print("CRON_OBSERVATION=PASSIVE; do not invoke maintenance manually during this check", flush=True)
@@ -248,8 +248,9 @@ def main():
 					continue
 			group = successive_samples(samples, time.time())
 			if group is not None:
-				require(subprocess.check_output(["crontab", "-l"]) == cron and cron_runner(cron, state) == runner,
-					"Cron runner changed during observation")
+				require(cron_runner(subprocess.check_output(["crontab", "-l"]), state) == runner,
+					"Reviewed cron runner changed during observation")
+				subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True)
 				unchanged(pair)
 				print(json.dumps({"periodic_renewal_evidence": group, "requires_no_simultaneous_manual_invocations": True}))
 				print("CRON=THREE_FRESH_ORDINARY_RENEWALS", flush=True)
