@@ -15,7 +15,8 @@
 				"extensions/MobileFrontend",
 				"skins/Vector",
 				"skins/MinervaNeue",
-				"ops/interlanguage/**"
+				"ops/interlanguage/**",
+				"includes/Defines.php"
 			]
 		},
 		"pull_request": {
@@ -29,7 +30,8 @@
 				"extensions/MobileFrontend",
 				"skins/Vector",
 				"skins/MinervaNeue",
-				"ops/interlanguage/**"
+				"ops/interlanguage/**",
+				"includes/Defines.php"
 			]
 		},
 		"workflow_dispatch": null

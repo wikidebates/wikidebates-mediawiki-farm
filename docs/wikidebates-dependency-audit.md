@@ -34,3 +34,33 @@ Le gitlink facultatif extensions/CrawlerProtection/build est de l'outillage Dock
 Pour une extension Wikimedia officielle suivie sur REL1_43, une comparaison complète fast-forward classée security produit une proposition de patch gitlink dans upstream-security-proposals/ (manifest.json et un fichier .patch par extension). Le patch est vérifié par git apply --cached --check sur l'index courant, sans application. Avant toute PR, vérifier l'avis, l'origine Gerrit et le SHA épinglé actuel, puis appliquer le patch dans une branche de travail isolée, jamais en production. Aucune PR, fusion ou mise à jour n'est exécutée par l'audit. Les forks, branches master/main, divergences et changements non classés security ne sont pas éligibles. Les marqueurs dans les commits restent heuristiques, pas une preuve de vulnérabilité.
 
 Les tests hors réseau vérifient aussi la proposition de patch sur un index Git temporaire (contrôle sans modification, application dans le dépôt de test et refus après changement du SHA) ainsi que la construction du commentaire et sa déduplication. Les push pertinents sur main permettent un signalement immédiat après une fusion, sans nouveau workflow périodique.
+
+
+## Versions correctives stables de MediaWiki
+
+La série supportée est **1.43**, pas une version corrective fixe. Le workflow
+`mediawiki-patch-release.yml` détecte toutes les quatre heures et sur les push
+de main le plus grand tag officiel stable `1.43.x` (comparaison numérique).
+Il ouvre automatiquement une PR à partir du main exact : delta officiel
+appliqué en trois voies, paquets Composer officiels exacts et gitlinks officiels
+REL1_43 uniquement en avance rapide. Les forks personnalisés et les composants
+non installés restent inchangés. Un conflit, une divergence de dépendance,
+une version hors série ou une vérification impossible bloque la publication.
+Les tags alpha, bêta, RC et les autres séries ne sont jamais candidats.
+
+La PR est créée avec le GitHub App existant, pour déclencher réellement les
+workflows de PR. Le coordinateur en mode active vérifie son auteur App, son
+identité immuable (version, base et arbre), ses contrôles exacts et les
+protections habituelles avant fusion. Les tests de livraison se déclenchent
+également quand includes/Defines.php change. Un ticket dédié, assigné à
+wikinuma et mentionnant ce compte, reste ouvert jusqu'à l'intégration dans
+main ; les changements d'état et les échecs sont signalés sans commentaires
+répétés. La réception des notifications dépend aussi des réglages GitHub du
+compte. L'ancien audit #78 reste consultatif pour les autres dépendances.
+
+**La fusion automatique dans main n'est pas une installation sur le serveur.**
+Les forks privés, le runtime PHP et les preuves de fraîcheur du graphe
+nécessitent toujours leur validation séparée et le déploiement sous verrou ;
+aucun script ne modifie la production. Les références précises dans les
+expériences historiques restent reproductibles. Ne pas suivre REL1_43 HEAD
+directement ni installer une version majeure différente.

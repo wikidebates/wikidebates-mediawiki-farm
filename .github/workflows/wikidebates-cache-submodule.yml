@@ -8,6 +8,7 @@ concurrency:
 on:
   pull_request:
     paths:
+      - 'includes/Defines.php'
       - 'extensions/Wikidebates'
       - 'extensions/MinervaFileCache/**'
       - '.github/workflows/wikidebates-cache-submodule.yml'
@@ -15,6 +16,7 @@ on:
     branches:
       - main
     paths:
+      - 'includes/Defines.php'
       - 'extensions/Wikidebates'
       - 'extensions/MinervaFileCache/**'
       - '.github/workflows/wikidebates-cache-submodule.yml'

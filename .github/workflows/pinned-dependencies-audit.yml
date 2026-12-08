@@ -17,7 +17,8 @@
 				".github/workflows/pinned-dependencies-audit.yml",
 				"extensions/*",
 				"skins/*",
-				"extensions/CrawlerProtection/build"
+				"extensions/CrawlerProtection/build",
+				"includes/Defines.php"
 			]
 		},
 		"push": {
@@ -33,7 +34,8 @@
 				".github/workflows/pinned-dependencies-audit.yml",
 				"extensions/*",
 				"skins/*",
-				"extensions/CrawlerProtection/build"
+				"extensions/CrawlerProtection/build",
+				"includes/Defines.php"
 			]
 		}
 	},

@@ -11,7 +11,8 @@
 			"paths": [
 				"composer.json",
 				"composer.lock",
-				".github/workflows/composer-security-audit.yml"
+				".github/workflows/composer-security-audit.yml",
+				"includes/Defines.php"
 			]
 		},
 		"push": {
@@ -21,7 +22,8 @@
 			"paths": [
 				"composer.json",
 				"composer.lock",
-				".github/workflows/composer-security-audit.yml"
+				".github/workflows/composer-security-audit.yml",
+				"includes/Defines.php"
 			]
 		}
 	},

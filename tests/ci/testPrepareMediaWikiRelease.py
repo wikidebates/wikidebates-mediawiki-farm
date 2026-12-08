@@ -1,0 +1,92 @@
+import copy
+import unittest
+from pathlib import Path
+import subprocess
+import tempfile
+
+import prepareMediaWikiRelease as release
+
+
+class ReleaseTests(unittest.TestCase):
+	def test_stable_series_only_and_numeric_order(self):
+		sha = "a" * 40
+		refs = "\n".join(sha + "\trefs/tags/" + tag for tag in
+			("1.43.9", "1.43.12", "1.43.13-rc.1", "1.44.0", "1.43.100", "1.43.01"))
+		self.assertEqual(max(release.stable_tags(refs), key=release.patch_number), "1.43.100")
+		with self.assertRaises(RuntimeError):
+			release.version("define( 'MW_VERSION', '1.47.0' );")
+		with self.assertRaises(RuntimeError):
+			release.stable_tags(sha + "\trefs/tags/1.43.13-rc.1")
+
+	def test_exact_lock_update_preserves_farm_packages_and_development(self):
+		old = {"packages": [{"name": "a", "version": "1"}, {"name": "b", "version": "1"}]}
+		new = {"packages": [{"name": "a", "version": "2"}, {"name": "b", "version": "2"}]}
+		farm = {"packages": [copy.deepcopy(old["packages"][0]), copy.deepcopy(new["packages"][1]),
+			{"name": "custom", "version": "7"}], "packages-dev": [{"name": "dev", "version": "3"}],
+			"content-hash": "old"}
+		self.assertEqual(release.merge_lock(farm, old, new, "new"), ["a"])
+		self.assertEqual(farm["packages"], new["packages"] + [{"name": "custom", "version": "7"}])
+		self.assertEqual(farm["packages-dev"], [{"name": "dev", "version": "3"}])
+		self.assertEqual(farm["content-hash"], "new")
+		farm["packages"][0] = {"name": "a", "version": "3"}
+		with self.assertRaisesRegex(RuntimeError, "Independent Composer"):
+			release.merge_lock(farm, old, new, "new")
+		with self.assertRaisesRegex(RuntimeError, "addition/removal"):
+			release.merge_lock(farm, old, {"packages": []}, "new")
+
+	def test_custom_and_removed_dependencies_never_replaced(self):
+		self.assertTrue(release.official_url("extensions/Cite",
+			"https://github.com/wikimedia/mediawiki-extensions-Cite.git", "REL1_43"))
+		self.assertFalse(release.official_url("skins/MinervaNeue",
+			"https://github.com/wikidebates/MinervaNeue.git", "REL1_43"))
+		self.assertFalse(release.official_url("extensions/Cite",
+			"https://github.com/wikimedia/mediawiki-extensions-Cite.git", "REL1_44"))
+		self.assertEqual(release.regular_paths([("extensions/Cite", "160000", "160000", "a", "b"),
+			("includes/Defines.php", "100644", "100644", "a", "b")]), ["includes/Defines.php"])
+		for path in (".github/workflows/evil.yml", "tests/ci/deploymentCoordinator.py", ".gitmodules",
+				"extensions/Flow/extension.json"):
+			with self.assertRaises(RuntimeError):
+				release.regular_paths([(path, "100644", "100644", "a", "b")])
+
+	def test_identity(self):
+		base, tree = "a" * 40, "b" * 40
+		self.assertEqual(release.identity(f"auto-mediawiki/1.43.99-{base}-{tree}"), ("1.43.99", base, tree))
+		self.assertIsNone(release.identity(f"auto-mediawiki/1.44.0-{base}-{tree}"))
+		self.assertIsNone(release.identity(f"auto-mediawiki/1.43.99-{base}-{tree[:-1]}"))
+
+	def test_real_git_three_way_preserves_farm_changes_and_refuses_conflict(self):
+		import os
+		cwd = os.getcwd()
+		with tempfile.TemporaryDirectory() as temp:
+			try:
+				os.chdir(temp)
+				release.git("init", "-q")
+				release.git("config", "user.name", "Test")
+				release.git("config", "user.email", "test@example.invalid")
+				p = Path("includes/Defines.php")
+				p.parent.mkdir()
+				original = "define( 'MW_VERSION', '1.43.12' );\n" + "\n".join(str(i) for i in range(20)) + "\n"
+				p.write_text(original)
+				release.git("add", ".")
+				release.git("commit", "-qm", "old")
+				old = release.string("rev-parse", "HEAD")
+				p.write_text(original.replace("1.43.12", "1.43.13"))
+				release.git("commit", "-qam", "new")
+				new = release.string("rev-parse", "HEAD")
+				release.git("checkout", "-q", "--detach", old)
+				p.write_text(original + "farm customization\n")
+				release.git("commit", "-qam", "farm")
+				release.apply_core(old, new, list(release.changes(old, new)))
+				self.assertIn("1.43.13", p.read_text())
+				self.assertTrue(p.read_text().endswith("farm customization\n"))
+				release.git("reset", "--hard", old)
+				p.write_text(original.replace("1.43.12", "1.43.88"))
+				release.git("commit", "-qam", "conflict")
+				with self.assertRaises(subprocess.CalledProcessError):
+					release.apply_core(old, new, list(release.changes(old, new)))
+			finally:
+				os.chdir(cwd)
+
+
+if __name__ == "__main__":
+	unittest.main()

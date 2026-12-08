@@ -7,7 +7,8 @@
 				"resources/src/startup/mediawiki.loader.js",
 				"skins/Vector",
 				".github/workflows/loader-http-bundles.yml",
-				"tests/ci/loaderHttpBundles.cjs"
+				"tests/ci/loaderHttpBundles.cjs",
+				"includes/Defines.php"
 			]
 		},
 		"workflow_dispatch": {}
@@ -30,7 +31,7 @@
 				{
 					"name": "Read exact Vector pin",
 					"id": "pins",
-					"run": "set -euo pipefail\nvector=$(git ls-tree HEAD skins/Vector | awk '$1 == \"160000\" {print $3}')\n[[ \"$vector\" =~ ^[0-9a-f]{40}$ ]]\necho \"vector=$vector\" >> \"$GITHUB_OUTPUT\"\necho \"FARM $(git rev-parse HEAD); VECTOR $vector\""
+					"run": "set -euo pipefail\nvector=$(git ls-tree HEAD skins/Vector | awk '$1 == \"160000\" {print $3}')\n[[ \"$vector\" =~ ^[0-9a-f]{40}$ ]]\necho \"vector=$vector\" >> \"$GITHUB_OUTPUT\"\necho \"FARM $(git rev-parse HEAD); VECTOR $vector\"\nversion=$(python3 -c 'import re; from pathlib import Path; print(re.search(r\"1\\.43\\.[0-9]+\", Path(\"includes/Defines.php\").read_text())[0])')\n[[ \"$version\" =~ ^1\\.43\\.[0-9]+$ ]]\necho \"version=$version\" >> \"$GITHUB_OUTPUT\""
 				},
 				{
 					"uses": "actions/checkout@v7.0.1",
@@ -45,7 +46,7 @@
 					"uses": "actions/checkout@v7.0.1",
 					"with": {
 						"repository": "wikimedia/mediawiki",
-						"ref": "1.43.12",
+						"ref": "${{ steps.pins.outputs.version }}",
 						"path": ".loader-lab/mediawiki",
 						"persist-credentials": false
 					}
