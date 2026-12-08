@@ -557,6 +557,289 @@ def run_draft_case(browser, mobile):
 		context.close()
 
 
+def run_summary_case(browser, mobile):
+	# A fresh disposable revision and a real generated FormEdit, not mock DOM.
+	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
+	context.route('**/*', lambda route: route.continue_()
+		if urlparse(route.request.url).hostname in ('127.0.0.1', 'localhost', None)
+		else route.abort())
+	fr = mobile
+	lang = 'fr' if fr else 'en'
+	label = skin + '-summary-' + lang
+	target = 'PFSummaryTargetMobile' if mobile else 'PFSummaryTargetDesktop'
+	api = origin + '/api.php'
+	page = context.new_page()
+	errors = []
+	page.on('pageerror', lambda error: errors.append(str(error)))
+	url = origin + '/index.php?' + urlencode({
+		'title': 'Special:FormEdit', 'form': 'PFNetSummary', 'target': target,
+		'useskin': skin, 'uselang': lang
+	})
+	section = '/* Éléments */ ' if fr else '/* Items */ '
+	def replacement(value):
+		return section + ('Remplacement de « First » par « ' + value + ' »' if fr else 'Replaced “First” with “' + value + '”')
+	try:
+		token = context.request.get(api, params={'action': 'query', 'meta': 'tokens', 'type': 'login', 'format': 'json'}).json()['query']['tokens']['logintoken']
+		login = context.request.post(api, form={'action': 'clientlogin', 'username': 'Admin',
+			'password': 'Disposable-CI-Password-2026', 'logintoken': token,
+			'loginreturnurl': origin + '/', 'format': 'json'}).json()
+		assert login.get('clientlogin', {}).get('status') == 'PASS', login
+		response = page.goto(url, wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && mw.loader.getState('ext.pageforms.main') === 'ready' && !!mw.pageFormsSummary.ticket(jQuery('#pfForm'))")
+		page.wait_for_function("document.querySelectorAll('#pfForm .multipleTemplateInstance > .pf-instance-actions').length === 3")
+		instances = page.locator('#pfForm .multipleTemplateList > .multipleTemplateInstance')
+		summary = page.locator('#pfForm [name="wpSummary"]')
+		def expect_summary(expected):
+			page.wait_for_function("(expected) => document.querySelector('#pfForm [name=wpSummary]').value === expected", arg=expected)
+		expect_summary('')
+		# Two replacements and a return to the original must not accumulate.
+		name = instances.first.locator('[name$="[Name]"]')
+		name.fill('Intermediate')
+		expect_summary(replacement('Intermediate'))
+		name.fill('Final')
+		expect_summary(replacement('Final'))
+		name.fill('First')
+		expect_summary('')
+		# Keyboard/mouse reorder, then reverse; removal and undo.
+		instances.nth(1).locator(':scope > .pf-instance-actions > .pf-instance-up').click()
+		expect_summary(section + ('Réorganisation de la liste' if fr else 'Reordered the list'))
+		instances.first.locator(':scope > .pf-instance-actions > .pf-instance-down').click()
+		expect_summary('')
+		instances.nth(1).locator(':scope > .pf-instance-actions > .removeButton').click()
+		expect_summary(section + ('Suppression de « Second »' if fr else 'Removed “Second”'))
+		page.locator('#pfForm .pf-instance-undo button').click()
+		expect_summary('')
+		# A true modification of the row body should not claim a replacement.
+		body = instances.first.locator('[name$="[Text]"]')
+		body.fill('Corrected text')
+		expect_summary(section + ('Modification de « First »' if fr else 'Modified “First”'))
+		body.fill('First text')
+		expect_summary('')
+		# Preserve a contributor's comment across automatic recalculation.
+		name = instances.first.locator('[name$="[Name]"]')
+		name.fill('Replacement')
+		expect_summary(replacement('Replacement'))
+		summary.fill(replacement('Replacement') + ' + Manual note')
+		name.fill('Published replacement')
+		expected = replacement('Published replacement') + ' + Manual note'
+		expect_summary(expected)
+		with page.expect_navigation(wait_until='load', timeout=30000):
+			page.locator('#pfForm [name="wpSave"]').click()
+		result = context.request.get(api, params={'action': 'query', 'prop': 'revisions',
+			'titles': target, 'rvprop': 'comment|content', 'rvslots': 'main', 'formatversion': '2', 'format': 'json'}).json()
+		revision = result['query']['pages'][0]['revisions'][0]
+		assert revision['comment'] == expected, revision
+		assert 'Published replacement' in revision['slots']['main']['content'], revision
+		assert not errors, errors
+		print(json.dumps({'skin': skin, 'language': lang, 'summary_publication': 'pass',
+			'cancelled_edits': 'pass', 'reorder_undo': 'pass', 'remove_undo': 'pass', 'manual_preserved': 'pass'}))
+	except Exception:
+		page.screenshot(path=str(artifacts / (label + '-failure.png')), full_page=True, animations='disabled')
+		(artifacts / (label + '-failure.html')).write_text(page.content(), encoding='utf-8')
+		raise
+	finally:
+		context.close()
+
+
+
+def run_native_info_case(browser, mobile):
+	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
+	context.route('**/*', lambda route: route.continue_()
+		if urlparse(route.request.url).hostname in ('127.0.0.1', 'localhost', None)
+		else route.abort())
+	page = context.new_page()
+	url = origin + '/index.php?' + urlencode({
+		'title': 'Special:FormEdit', 'form': 'PFNativeInfo', 'target': 'PFLayoutTarget',
+		'useskin': skin, 'uselang': 'fr'
+	})
+	try:
+		response = page.goto(url, wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && mw.loader.getState('ext.pageforms.main') === 'ready'")
+		instances = page.locator('#pfForm .multipleTemplateList > .multipleTemplateInstance')
+		assert instances.count() == 3
+		def check_pairs(count):
+			pairs = instances.locator('button.pf-native-info-trigger').evaluate_all("""buttons => buttons.map(button => {
+				const id = button.getAttribute('popovertarget');
+				const panel = document.getElementById(id);
+				return { id, matches: document.querySelectorAll('[id="' + id + '"]').length,
+					local: panel?.parentElement === button.parentElement,
+					type: button.type, label: button.getAttribute('aria-label') };
+			})""")
+			assert len(pairs) == count * 2, pairs
+			assert len({p['id'] for p in pairs}) == len(pairs), pairs
+			assert all(p['matches'] == 1 and p['local'] and p['type'] == 'button' and p['label'] for p in pairs), pairs
+		check_pairs(3)
+		trigger = instances.first.locator('button.pf-native-info-trigger').first
+		panel = page.locator('[id="' + trigger.get_attribute('popovertarget') + '"]')
+		supported = page.evaluate("CSS.supports('selector(:popover-open)')")
+		if supported:
+			if mobile:
+				trigger.tap()
+			else:
+				trigger.focus()
+				trigger.press('Enter')
+			assert panel.evaluate("el => el.matches(':popover-open')")
+			assert panel.locator('a').count() == 1 and 'the guide' in panel.inner_text()
+			page.keyboard.press('Escape')
+			assert not panel.evaluate("el => el.matches(':popover-open')")
+		else:
+			assert panel.is_visible(), 'Older browser must retain readable help'
+		instances.nth(1).locator(':scope > .pf-instance-actions > .addAboveButton').click()
+		assert instances.count() == 4
+		check_pairs(4)
+		clone_trigger = instances.nth(1).locator('button.pf-native-info-trigger').first
+		clone_panel = page.locator('[id="' + clone_trigger.get_attribute('popovertarget') + '"]')
+		if supported:
+			clone_trigger.click()
+			assert clone_panel.evaluate("el => el.matches(':popover-open')")
+			assert not panel.evaluate("el => el.matches(':popover-open')")
+			page.keyboard.press('Escape')
+		assert 'smw-highlighter' not in page.locator('#pfForm').inner_html()
+		assert page.evaluate("mw.loader.getState('ext.smw.tooltip')") is None
+		print(json.dumps({'skin': skin, 'mobile': mobile, 'native_info': 'pass',
+			'popover_supported': supported, 'initial_and_cloned_pairs': 'pass'}))
+	finally:
+		context.close()
+
+
+def run_visual_editor_case(browser, mobile):
+	# A real textarea, real ResourceLoader modules, Parsoid round-trip and save.
+	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
+	context.route('**/*', lambda route: route.continue_()
+		if urlparse(route.request.url).hostname in ('127.0.0.1', 'localhost', None)
+		else route.abort())
+	page = context.new_page()
+	label = 'visual-editor-' + ('mobile' if mobile else 'desktop')
+	target = 'PFVisualTargetMobile' if mobile else 'PFVisualTargetDesktop'
+	provider = 'internal'
+	api = origin + '/api.php'
+	errors = []
+	page.on('pageerror', lambda error: errors.append(str(error)))
+	console = []
+	page.on('console', lambda message: console.append({
+		'type': message.type, 'text': message.text
+	}) if message.type in ('warning', 'error') else None)
+	try:
+		site = context.request.get(api, params={
+			'action': 'query', 'meta': 'siteinfo', 'siprop': 'extensions', 'format': 'json'
+		}).json()
+		names = {extension['name'] for extension in site['query']['extensions']}
+		assert 'VisualEditor' in names and 'PageForms Wikidebates' in names, names
+		assert 'VEForAll' not in names, names
+
+		# Check the conversion endpoint independently of the editor runtime.
+		conversion = context.request.post(api, form={
+			'action': 'veforall-parsoid-utils', 'from': 'wikitext', 'to': 'html',
+			'title': target, 'content': "''Migration fixture''", 'format': 'json'
+		}).json()
+		assert 'veforall-parsoid-utils' in conversion, conversion
+		html = conversion['veforall-parsoid-utils']['content']
+		assert 'Migration fixture' in html and '<i' in html, conversion
+		conversion = context.request.post(api, form={
+			'action': 'veforall-parsoid-utils', 'from': 'html', 'to': 'wikitext',
+			'title': target, 'content': html, 'format': 'json'
+		}).json()
+		assert "''Migration fixture''" in conversion['veforall-parsoid-utils']['content'], conversion
+
+		response = page.goto(origin + '/index.php?' + urlencode({
+			'title': target, 'useskin': skin
+		}), wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && typeof mw.loader.getState === 'function'")
+		assert page.evaluate("mw.loader.getState('ext.veforall.main')") != 'ready'
+
+		response = page.goto(origin + '/index.php?' + urlencode({
+			'title': 'Special:FormEdit', 'form': 'PFVisualEditor', 'target': target,
+			'useskin': skin, 'uselang': 'fr'
+		}), wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && mw.loader.getState('ext.veforall.main') === 'ready'", timeout=60000)
+		field = page.locator('#pfForm textarea.visualeditor')
+		assert field.count() == 1
+		page.wait_for_function("""() => {
+			const field = jQuery('#pfForm textarea.visualeditor');
+			const target = field.data('veForAllTarget');
+			return target && !field.data('veForAllInitializing') &&
+				target.getSurface() && target.getSurface().getHtml().includes('Initial editor text');
+		}""", timeout=60000)
+		# Click the actual paragraph, not the center of the outer editable
+		# wrapper (which can land on an empty part of the row in Chromium).
+		paragraph = page.locator('#pfForm .ve-ce-paragraphNode').first
+		paragraph.click(position={'x': 4, 'y': 8})
+		# Set the caret using VE's own selection API, without modifying content.
+		# This makes the end-of-field position independent of native End-key
+		# behavior in nested contenteditable roots across browser engines.
+		page.evaluate("""() => {
+			const target = jQuery('#pfForm textarea.visualeditor').data('veForAllTarget');
+			const surface = target.getSurface();
+			const model = surface.getModel();
+			const documentModel = model.getDocument();
+			const offset = documentModel.data.getNearestContentOffset(
+				documentModel.getDocumentRange().end, -1
+			);
+			model.setSelection(new ve.dm.LinearSelection(new ve.Range(offset)));
+			surface.getView().focus();
+		}""")
+		page.wait_for_function("""() => {
+			const paragraph = document.querySelector('#pfForm .ve-ce-paragraphNode');
+			const selection = window.getSelection();
+			return paragraph && selection && selection.isCollapsed &&
+				paragraph.contains(selection.anchorNode) &&
+				document.activeElement.closest('#pfForm .ve-ce-documentNode');
+		}""")
+		# Send text through the browser's real editing input pipeline, not by
+		# assigning innerHTML, a textarea value or the VE model directly.
+		page.keyboard.insert_text(' migration verified')
+		page.wait_for_function("""() => {
+			const target = jQuery('#pfForm textarea.visualeditor').data('veForAllTarget');
+			return target.getSurface().getHtml().includes('migration verified');
+		}""")
+		page.screenshot(path=str(artifacts / (label + '.png')), full_page=True, animations='disabled')
+		with page.expect_navigation(wait_until='load', timeout=60000):
+			page.locator('#pfForm [name="wpSave"]').click()
+		result = context.request.get(api, params={
+			'action': 'query', 'prop': 'revisions', 'titles': target,
+			'rvprop': 'content', 'rvslots': 'main', 'formatversion': '2', 'format': 'json'
+		}).json()
+		content = result['query']['pages'][0]['revisions'][0]['slots']['main']['content']
+		assert 'Initial editor text' in content and 'migration verified' in content, content
+		assert not errors, errors
+		print(json.dumps({'provider': provider, 'skin': skin, 'mobile': mobile,
+			'visual_editor_registration_and_publication': 'pass'}))
+	except Exception:
+		page.screenshot(path=str(artifacts / (label + '-failure.png')), full_page=True, animations='disabled')
+		(artifacts / (label + '-failure.html')).write_text(page.content(), encoding='utf-8')
+		(artifacts / (label + '-errors.json')).write_text(json.dumps(errors), encoding='utf-8')
+		diagnostics = {'console': console}
+		if page.evaluate("!!window.mw && !!mw.loader"):
+			diagnostics['modules'] = page.evaluate("""() => Object.fromEntries(
+				mw.loader.getModuleNames().filter(name => /^ext\\.(veforall|visualEditor)\\./.test(name))
+					.map(name => [name, mw.loader.getState(name)])
+			)""")
+			diagnostics['field'] = page.evaluate("""() => {
+				const field = jQuery('#pfForm textarea.visualeditor');
+				const target = field.data('veForAllTarget');
+				const surface = target && target.getSurface();
+				const selection = window.getSelection();
+				return { count: field.length, initializing: !!field.data('veForAllInitializing'),
+					target: !!target, apply: typeof jQuery.fn.applyVisualEditor,
+					active: document.activeElement && document.activeElement.outerHTML.slice(0, 500),
+					anchor: selection && selection.anchorNode && selection.anchorNode.nodeName,
+					anchorOffset: selection && selection.anchorOffset,
+					anchorText: selection && selection.anchorNode && selection.anchorNode.textContent.slice(0, 300),
+					modelHtml: surface && surface.getHtml(),
+					editableText: document.querySelector('#pfForm .ve-ce-documentNode')?.textContent,
+					textarea: field.val() };
+			}""")
+		print(json.dumps(diagnostics), flush=True)
+		(artifacts / (label + '-diagnostics.json')).write_text(json.dumps(diagnostics), encoding='utf-8')
+		raise
+	finally:
+		context.close()
+
+
 with sync_playwright() as playwright:
 	engine = os.environ.get('PF_BROWSER', 'chromium')
 	if engine == 'firefox':
@@ -569,5 +852,8 @@ with sync_playwright() as playwright:
 		for mobile in (False, True):
 			run_case(browser, mobile)
 			run_draft_case(browser, mobile)
+			run_summary_case(browser, mobile)
+			run_native_info_case(browser, mobile)
+			run_visual_editor_case(browser, mobile)
 	finally:
 		browser.close()

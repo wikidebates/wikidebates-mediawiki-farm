@@ -1551,6 +1551,28 @@ $.fn.addInstance = function( addAboveCurInstance ) {
 	});
 	$new_div.find('div[id!=""], span[id!=""]').removeAttr('id');
 
+	// Native #pfinfo panels are cloned along with their trigger. Re-scope
+	// only these ID/target pairs before insertion. Opening and dismissal
+	// are browser-native; no tooltip runtime or global scan is necessary.
+	$new_div.find('[data-pf-info-popover][data-origID]').each( function( index ) {
+		const panel = this;
+		const oldID = panel.getAttribute( 'data-origID' );
+		const wrapper = panel.parentElement;
+		const trigger = wrapper && Array.from( wrapper.children ).find( child =>
+			child.matches( 'button.pf-native-info-trigger[popovertarget]' ) &&
+			child.getAttribute( 'popovertarget' ) === oldID
+		);
+		if ( !trigger || !oldID ) {
+			return;
+		}
+		let nextID = oldID + '-instance-' + num_elements + '-' + index;
+		while ( document.getElementById( nextID ) ) {
+			nextID += '-next';
+		}
+		panel.id = nextID;
+		trigger.setAttribute( 'popovertarget', nextID );
+	} );
+
 	$new_div.find('.hiddenByPF')
 		.removeClass('hiddenByPF')
 		.find('.disabledByPF')

@@ -173,9 +173,40 @@
 		"PFCreatePageJob": "includes/PF_CreatePageJob.php",
 		"PFDateInputWidget": "includes/widgets/PFDateInputWidget.php",
 		"PFAutocompleteSearch": "includes/PF_AutocompleteSearch.php",
-		"PFCategoryAutocomplete": "includes/PF_CategoryAutocomplete.php"
+		"PFCategoryAutocomplete": "includes/PF_CategoryAutocomplete.php",
+		"PFNativeInfo": "includes/parserfunctions/PF_NativeInfo.php",
+		"PFNativeInfoIndex": "includes/parserfunctions/PF_NativeInfo.php",
+		"PFVisualEditorIntegration": "includes/PF_VisualEditorIntegration.php"
 	},
 	"ResourceModules": {
+		"ext.pageforms.summary": {
+			"scripts": [
+				"libs/PF_summaryDiff.js",
+				"libs/PF_summaryFormat.js",
+				"libs/PF_summarySnapshots.js",
+				"libs/PF_editSummary.js"
+			],
+			"dependencies": [
+				"ext.pageforms.editstate"
+			],
+			"messages": [
+				"pf-summary-net-add",
+				"pf-summary-net-remove",
+				"pf-summary-net-modify",
+				"pf-summary-net-replace",
+				"pf-summary-net-reorder",
+				"pf-summary-net-omitted",
+				"pf-summary-net-add-value",
+				"pf-summary-net-remove-value",
+				"pf-summary-net-modify-value",
+				"pf-summary-net-replace-value",
+				"pf-summary-net-move"
+			],
+			"targets": [
+				"desktop",
+				"mobile"
+			]
+		},
 		"ext.pageforms.editstate": {
 			"scripts": "libs/PF_editState.js",
 			"dependencies": [
@@ -203,6 +234,7 @@
 			],
 			"dependencies": [
 				"ext.pageforms.editstate",
+				"ext.pageforms.summary",
 				"mediawiki.util",
 				"mediawiki.api",
 				"mediawiki.action.edit"
@@ -752,6 +784,11 @@
 				"desktop",
 				"mobile"
 			]
+		},
+		"ext.pageforms.nativeInfo.styles": {
+			"styles": [
+				"skins/PF_nativeInfo.css"
+			]
 		}
 	},
 	"ResourceFileModulePaths": {
@@ -769,7 +806,10 @@
 		],
 		"ArticlePurge": "PFFormUtils::purgeCache",
 		"ParserFirstCallInit": "PFHooks::registerFunctions",
-		"MakeGlobalVariablesScript": "PFHooks::setGlobalJSVariables",
+		"MakeGlobalVariablesScript": [
+			"PFHooks::setGlobalJSVariables",
+			"PFVisualEditorIntegration::onMakeGlobalVariablesScript"
+		],
 		"PageSchemasRegisterHandlers": "PFHooks::registerPageSchemasClass",
 		"EditPage::importFormData": "PFHooks::showFormPreview",
 		"PageSaveComplete": "PFHooks::setPostEditCookie",
@@ -780,8 +820,15 @@
 		"CargoTablesSetAllowedActions": "PFHooks::addToCargoTablesColumns",
 		"CargoTablesSetActionLinks": "PFHooks::addToCargoTablesRow",
 		"CanonicalNamespaces": "PFHooks::registerNamespaces",
-		"ResourceLoaderRegisterModules": "PFHooks::registerModules",
-		"BeforePageDisplay": "PFHooks::handleForceReload"
+		"ResourceLoaderRegisterModules": [
+			"PFHooks::registerModules",
+			"PFVisualEditorIntegration::registerModules"
+		],
+		"BeforePageDisplay": [
+			"PFHooks::handleForceReload",
+			"PFNativeInfo::onBeforePageDisplay",
+			"PFVisualEditorIntegration::onBeforePageDisplay"
+		]
 	},
 	"config": {
 		"PageFormsDefaultDateFormat": "YYYY-MM-DD;YYYY-MM;YYYY",

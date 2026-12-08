@@ -358,9 +358,12 @@ const Sortable = require( 'ext.pageforms.sortable' );
 		}
 		opts.multiple = true;
 		opts.width = '100%';
-		// A single canonical page title can contain the form delimiter.
-		opts.tokenSeparators = this.usesCanonicalCategoryValues() && Number( $( input_id ).attr( 'maxvalues' ) ) === 1
-			? [] : this.getDelimiter($(input_id));
+		// Single native metadata values and single canonical page titles may
+		// contain the form delimiter.
+		const singleCanonicalTitle = this.usesCanonicalCategoryValues() &&
+			Number( $( input_id ).attr( 'maxvalues' ) ) === 1;
+		opts.tokenSeparators = $( input_id ).attr( 'data-wd-metadata-scalar' ) === '1' || singleCanonicalTitle ?
+			[] : this.getDelimiter( $( input_id ) );
 		const maxvalues = $(input_id).attr( "maxvalues" );
 		if ( maxvalues !== undefined ) {
 			opts.maximumSelectionLength = maxvalues;

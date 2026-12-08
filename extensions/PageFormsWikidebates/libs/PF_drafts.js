@@ -372,13 +372,16 @@
 		} );
 	}
 
-	drafts.restore = function ( $form, saved ) {
+	drafts.restore = function ( $form, saved, summaryOwnership ) {
 		drafts.validate( $form, saved );
 		const changedFields = [];
 		$form.data( 'pfRestoringDraft', true );
 		try {
 			applyScope( $form, saved, changedFields );
 			changedFields.forEach( ( element ) => $( element ).trigger( 'change' ) );
+			if ( mw.pageFormsSummary ) {
+				mw.pageFormsSummary.restoreDraft( $form, summaryOwnership );
+			}
 		} finally {
 			$form.removeData( 'pfRestoringDraft' );
 			mw.pageFormsInstances.update( $form );
@@ -532,8 +535,13 @@
 					( target && target.pendingUpdatePromise );
 			} );
 		}
+		function summaryOwnership() {
+			return mw.pageFormsSummary ? mw.pageFormsSummary.draftState( $form ) : undefined;
+		}
+
 		function put( data, receipt ) {
-			const payload = JSON.stringify( { context: contextKey, baseRevision, formRevision: context.formRevision, data } );
+			const summary = summaryOwnership();
+			const payload = JSON.stringify( { context: contextKey, baseRevision, formRevision: context.formRevision, data, summary } );
 			if ( !receipt && payload === lastPayload && localStorage.getItem( key ) !== null ) {
 				if ( adopted ) {
 					removeSnapshot( adopted );
@@ -544,7 +552,7 @@
 			}
 			const value = JSON.stringify( {
 				version: 1, identity, context: contextKey, time: Date.now(),
-				baseRevision, formRevision: context.formRevision, data, receipt
+				baseRevision, formRevision: context.formRevision, data, receipt, summary
 			} );
 			if ( value.length * 2 > maxBytes ) {
 				throw new Error( 'Draft size limit' );
@@ -680,10 +688,10 @@
 					// initializer throws after schema preflight. Fail closed on quota.
 					const backupKey = key + '-before-restore-' + Date.now();
 					const backup = JSON.stringify( { version: 1, identity, context: contextKey, time: Date.now(),
-						baseRevision, formRevision: context.formRevision, data: drafts.capture( $form ) } );
+						baseRevision, formRevision: context.formRevision, data: drafts.capture( $form ), summary: summaryOwnership() } );
 					if ( backup.length * 2 > maxBytes ) { throw new Error( 'Recovery backup too large' ); }
 					localStorage.setItem( backupKey, backup );
-					drafts.restore( $form, candidate.data );
+					drafts.restore( $form, candidate.data, candidate.summary );
 					// Preserve the previous unsaved entries after a successful
 					// restore. A clean baseline needs no extra recovery copy.
 					if ( !hadEdits ) {

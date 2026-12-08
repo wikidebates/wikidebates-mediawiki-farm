@@ -43,6 +43,8 @@ class PFHooks {
 
 		define( 'PF_VERSION', '6.0.5' );
 
+		PFVisualEditorIntegration::register();
+
 		$GLOBALS['wgPageFormsIP'] = dirname( __DIR__ ) . '/../';
 
 		/**
@@ -136,6 +138,7 @@ class PFHooks {
 	 * @param Parser $parser
 	 */
 	static function registerFunctions( Parser $parser ) {
+		PFNativeInfo::register( $parser );
 		$parser->setFunctionHook( 'default_form', [ 'PFDefaultForm', 'run' ] );
 		$parser->setFunctionHook( 'forminput', [ 'PFFormInputParserFunction', 'run' ] );
 		$parser->setFunctionHook( 'formlink', [ 'PFFormLink', 'run' ] );

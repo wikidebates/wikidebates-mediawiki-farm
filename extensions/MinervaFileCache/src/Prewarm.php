@@ -82,13 +82,14 @@ class Prewarm {
 	/** A checkpoint is bound to a wiki, origin, language, device and namespace filter. */
 	public static function checkpointPath(
 		string $directory, string $wiki, string $origin, string $language, string $device, ?int $namespace,
-		?string $category = null, bool $recursive = false
+		?string $category = null, bool $recursive = false, ?string $domain = null
 	): string {
 		$identity = [$wiki, $origin, $language, $device, $namespace];
 		if ($category !== null) {
 			$identity[] = $category;
 			$identity[] = $recursive;
 		}
+		if ($domain !== null) { $identity[] = ['domain' => $domain]; }
 		$key = hash('sha256', json_encode($identity));
 		return rtrim($directory, '/') . '/prewarm-' . $key . '.checkpoint';
 	}

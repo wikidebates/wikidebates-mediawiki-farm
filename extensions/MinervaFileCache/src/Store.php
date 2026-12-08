@@ -4,6 +4,7 @@ namespace MediaWiki\Extension\MinervaFileCache;
 
 /** Private local disk store. A page lock serializes publication and invalidation. */
 class Store {
+	public const REVIEWED_PROOF_VERSION = 1;
 	private string $root;
 	private int $ttl;
 	private int $maxBytes;
@@ -33,6 +34,12 @@ class Store {
 		return $dir;
 	}
 
+	/** Separate reviewed payload names without separating the page generation lock. */
+	private static function variantPath(string $dir, string $variant, array $identity): string {
+		return $dir . '/' . hash('sha256', $variant) .
+			(($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' ? '.reviewed.cache' : '.cache');
+	}
+
 	private function lock(string $dir, string $name, int $mode) {
 		$handle = @fopen($dir . '/' . $name, 'c');
 		if (!$handle || !@flock($handle, $mode)) {
@@ -43,7 +50,22 @@ class Store {
 	}
 
 	/** Validate entries consistently for ordinary reads and fragment fallback. */
+	private static function proofMatches(?array $proof, mixed $body): bool {
+		return is_string($body) && is_array($proof) && count($proof) === 2 &&
+			is_array($proof['stamp'] ?? null) && is_string($proof['body_sha256'] ?? null) &&
+			hash_equals($proof['body_sha256'], hash('sha256', $body));
+	}
+
 	private function validEntry(?array $entry, string $generation, array $identity): bool {
+		if (($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1') {
+			if (!is_array($entry['reviewed_proof'] ?? null) ||
+				!self::proofMatches($entry['reviewed_proof'], $entry['body'] ?? null) ||
+				!is_int($entry['expires'] ?? null) || $entry['expires'] <= time()) {
+				return false;
+			}
+		} elseif (array_key_exists('reviewed_proof', $entry ?? [])) {
+			return false;
+		}
 		return $entry !== null &&
 			($entry['generation'] ?? null) === $generation &&
 			($entry['identity'] ?? null) === $identity &&
@@ -95,7 +117,7 @@ class Store {
 					}
 				}
 			}
-			$path = $dir . '/' . hash('sha256', $variant) . '.cache';
+			$path = self::variantPath($dir, $variant, $identity);
 			$entry = $this->decode($path);
 			return ['generation' => $generation,
 				'entry' => $this->validEntry($entry, $generation, $identity) ? $entry : null];
@@ -154,15 +176,21 @@ class Store {
 	}
 
 	public function publish(string $page, string $variant, array $identity, string $generation,
-		string $body, array $headers, int $expires = PHP_INT_MAX, bool $initialize = false): bool {
+		string $body, array $headers, int $expires = PHP_INT_MAX, bool $initialize = false,
+		?array $reviewedProof = null): bool {
+		$reviewed = ($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1';
+		if ($reviewed !== ($reviewedProof !== null) || ($reviewed && !self::proofMatches($reviewedProof, $body))) { return false; }
 		if (strlen($body) > $this->maxBytes) { return false; }
 		$dir = $this->pageDirectory($page);
 		$created = time();
 		// Parser expiry is only an eligibility check, never a maximum file age.
 		if ($expires <= $created) { return false; }
-		$expires = $this->expiresAt($created);
+		// Reviewed HTML has a real parser/proof deadline; preserve the
+		// historical configured-lifetime behavior for every legacy file.
+		$expires = $reviewed ? min($expires, $this->expiresAt($created)) : $this->expiresAt($created);
 		$entry = ['generation' => $generation, 'identity' => $identity, 'created' => $created,
 			'expires' => $expires, 'variant' => $variant, 'body' => $body, 'headers' => $headers];
+		if ($reviewed) { $entry['reviewed_proof'] = $reviewedProof; }
 		$json = json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 		if ($json === false || strlen($json) > $this->maxBytes * 2) { return false; }
 		// Prepare and compress outside the exclusive page lock.
@@ -176,7 +204,7 @@ class Store {
 			}
 			// mtime is the expiry of new cache files. Older files are migrated by prune().
 			// This is only a cleaning hint: read() always validates the stored expiry.
-			if ($this->ttl > 0 && $expires !== PHP_INT_MAX) { @touch($temp, $expires); }
+			if (($reviewed || $this->ttl > 0) && $expires !== PHP_INT_MAX) { @touch($temp, $expires); }
 			$lock = $this->lock($dir, 'page.lock', LOCK_EX);
 			if (!$lock) { return false; }
 			try {
@@ -203,7 +231,7 @@ class Store {
 				if (@file_get_contents($generationPath) !== $generation || $expires <= time()) {
 					return false;
 				}
-				return @rename($temp, $dir . '/' . hash('sha256', $variant) . '.cache');
+				return @rename($temp, self::variantPath($dir, $variant, $identity));
 			} finally { fclose($lock); }
 		} finally {
 			if (is_file($temp)) { @unlink($temp); }
@@ -242,9 +270,9 @@ class Store {
 		}
 	}
 
-	public function prune(): int {
-		// No age-driven cleanup when files do not expire.
-		if ($this->ttl === 0) { return 0; }
+	public function prune(bool $reviewedWhenUnlimited = false): int {
+		// Keep the legacy TTL=0 no-op unless the reviewed domain is requested.
+		if ($this->ttl === 0 && !$reviewedWhenUnlimited) { return 0; }
 		$count = 0;
 		$now = time();
 		foreach ($this->cachedPageDirectories() as $dir) {
@@ -253,19 +281,32 @@ class Store {
 			try {
 				// Iterating over files is bounded-memory even for high variant counts.
 				foreach (new \FilesystemIterator($dir, \FilesystemIterator::SKIP_DOTS) as $file) {
-					if (!$file->isFile() || $file->getExtension() !== 'cache') { continue; }
+					if (!$file->isFile() || $file->isLink() || $file->getExtension() !== 'cache') { continue; }
 					$path = $file->getPathname();
+					$reviewed = str_ends_with($path, '.reviewed.cache');
+					if ($this->ttl === 0 && !$reviewed) { continue; }
 					clearstatcache(true, $path);
 					$modified = @filemtime($path);
 					// New files carry the expiry in mtime, so most live files
 					// need no decompression. Reject implausibly future timestamps.
-					if ($modified !== false && $modified > $now && $modified <= $this->expiresAt($now)) {
+					if (!$reviewed && $modified !== false && $modified > $now && $modified <= $this->expiresAt($now)) {
 						continue;
 					}
 					// Legacy files and expired candidates still receive full validation.
 					$entry = $this->decode($path);
 					$expires = is_int($entry['expires'] ?? null) && is_int($entry['created'] ?? null)
 						? $this->expiresAt($entry['created']) : 0;
+					if ($reviewed) {
+						// Never trust mtime alone for a proof-bearing payload.
+						$expires = is_int($entry['expires'] ?? null) &&
+							($entry['identity']['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' &&
+							is_array($entry['reviewed_proof'] ?? null) &&
+							self::proofMatches($entry['reviewed_proof'], $entry['body'] ?? null)
+							? min($expires, $entry['expires']) : 0;
+					} elseif (is_array($entry['reviewed_proof'] ?? null)) {
+						// An earlier draft used the legacy filename for reviewed payloads.
+						$expires = min($expires, (int)($entry['expires'] ?? 0));
+					}
 					if ($expires <= $now) {
 						$count += (int)@unlink($path);
 					} else {

@@ -1,4 +1,6 @@
 import io
+import json
+from pathlib import Path
 import unittest
 import urllib.error
 from unittest.mock import Mock, patch
@@ -144,17 +146,25 @@ class PolicyTests(unittest.TestCase):
 				{"context": dc.CORE_GATE, "state": "success", "description": "verified"})
 
 	def test_component_registry_and_modes_are_allowlisted(self):
-		self.assertEqual(len(dc.COMPONENTS), 9)
+		self.assertEqual(len(dc.COMPONENTS), 8)
 		self.assertEqual(dc.component_modes(""), {})
-		self.assertEqual(dc.additional_repositories('{"veforall":"pilot","vector":"active"}'),
-			"wikidebates-mediawiki-vector,wikidebates-veforall")
+		self.assertEqual(dc.additional_repositories('{"wikiseo":"pilot","vector":"active"}'),
+			"wikidebates-mediawiki-vector,WikiSEO")
 		for raw in ('[]', '{"core":"pilot"}', '{"MinervaNeue":"pilot"}', '{"vector":"disabled"}'):
 			with self.assertRaises(ValueError):
 				dc.component_modes(raw)
 
+	def test_retired_editor_cannot_be_coordinated(self):
+		self.assertNotIn("veforall", dc.COMPONENTS)
+		self.assertEqual(dc.component_modes('{"veforall":"active"}'), {})
+		self.assertEqual(dc.component_modes('{"veforall":"pilot","vector":"active"}'), {"vector": "active"})
+		self.assertEqual(dc.additional_repositories('{"veforall":"active"}'), "")
+		with self.assertRaises(ValueError):
+			dc.component_modes('{"veforall":"invalid"}')
+
 	def test_component_candidate_namespaces_do_not_collide(self):
-		branch = dc.candidate_branch(12, H, F, "veforall")
-		self.assertEqual(dc.candidate_identity(pr(ref=branch), "veforall"), (12, H, F))
+		branch = dc.candidate_branch(12, H, F, "wikiseo")
+		self.assertEqual(dc.candidate_identity(pr(ref=branch), "wikiseo"), (12, H, F))
 		self.assertIsNone(dc.candidate_identity(pr(ref=branch)))
 		self.assertIsNone(dc.candidate_identity(pr(ref=branch), "vector"))
 		self.assertEqual(dc.candidate_branch(12, H, F), f"deploy-coordinated/core-12-{H}-{F}")
@@ -172,10 +182,62 @@ class PolicyTests(unittest.TestCase):
 		self.assertEqual(dc.COMPONENTS["core"].checks, dc.CHECKS)
 		self.assertIn("seo-release", dc.COMPONENTS["wikiseo"].checks)
 		self.assertIn("interlanguage", dc.COMPONENTS["vector"].checks)
-		self.assertIn("php", dc.COMPONENTS["veforall"].checks)
+		self.assertIn("php", dc.COMPONENTS["vector"].checks)
 		for slug, component in dc.COMPONENTS.items():
 			if slug != "core":
 				self.assertTrue(set(dc.PUBLIC_CHECKS) <= set(component.checks))
+
+	def test_reviewed_http_inventory_matches_real_workflows(self):
+		root = Path(__file__).resolve().parents[2]
+		workflows = root / ".github" / "workflows"
+		path = "reviewed-graph-html-http.yml"
+		workflow = json.loads((workflows / path).read_text(encoding="utf-8"))
+		coordinator = json.loads((workflows / "deployment-coordinator.yml").read_text(encoding="utf-8"))
+		job = workflow["jobs"]["http"]
+		names = {job["name"].replace("${{ matrix.language }}", lang): path
+			for lang in job["strategy"]["matrix"]["language"]}
+		self.assertEqual(names, {
+			"reviewed-graph-html-http (fr)": path,
+			"reviewed-graph-html-http (en)": path,
+		})
+		self.assertEqual(dc.REVIEWED_HTTP_CHECKS, names)
+		self.assertEqual(len(dc.CHECKS), 7)
+		for slug in ("core", "vector"):
+			component = dc.COMPONENTS[slug]
+			self.assertIn(component.pin, workflow["on"]["pull_request"]["paths"])
+			self.assertEqual({name: component.checks[name] for name in names}, names)
+		self.assertIn(workflow["name"], coordinator["on"]["workflow_run"]["workflows"])
+		self.assertFalse((root / "tests" / "ci" / "reviewed-graph-html-core.txt").exists())
+
+	def test_reviewed_http_missing_or_failed_language_blocks_core_and_vector(self):
+		for slug in ("core", "vector"):
+			component = dc.COMPONENTS[slug]
+			c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42, component)
+			farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A, slug))
+			now = datetime.now(timezone.utc).isoformat()
+			checks = []
+			runs = {}
+			for i, (name, filename) in enumerate(component.checks.items(), 1):
+				checks.append({"id": i, "name": name, "app": {"id": 15368}, "head_sha": F,
+					"status": "completed", "conclusion": "success", "completed_at": now,
+					"details_url": f"https://github.com/{dc.FARM}/actions/runs/{i}/job/{i}"})
+				runs["/actions/runs/" + str(i)] = {"event": "pull_request", "head_sha": F,
+					"head_branch": farm["head"]["ref"], "head_repository": {"full_name": dc.FARM},
+					"path": ".github/workflows/" + filename, "status": "completed", "conclusion": "success"}
+			c.api.pages.side_effect = lambda repo, path, key: iter(checks if F in path else [])
+			with patch.object(c, "get", side_effect=lambda repo, path, **kwargs: runs[path]):
+				c.farm_tests(farm, M)
+				for name in dc.REVIEWED_HTTP_CHECKS:
+					check = next(item for item in checks if item["name"] == name)
+					checks.remove(check)
+					with self.assertRaisesRegex(dc.Blocked, "Waiting for Farm"):
+						c.farm_tests(farm, M)
+					checks.append(check)
+					check["conclusion"] = "failure"
+					with self.assertRaisesRegex(dc.Blocked, "did not succeed"):
+						c.farm_tests(farm, M)
+					check["conclusion"] = "success"
+				c.farm_tests(farm, M)
 
 	def test_ordinary_farm_rejects_reserved_branch(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
@@ -188,7 +250,7 @@ class PolicyTests(unittest.TestCase):
 
 	def test_ordinary_farm_rejects_unmerged_enabled_component(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
-		v = dc.Coordinator(c.api, c.bot, "pilot", 42, dc.COMPONENTS["veforall"])
+		v = dc.Coordinator(c.api, c.bot, "pilot", 42, dc.COMPONENTS["wikiseo"])
 		farm = pr(dc.FARM)
 		with patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
 				patch.object(c, "gate") as gate, patch.object(c, "pin", return_value=A), \

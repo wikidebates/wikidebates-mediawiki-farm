@@ -1,0 +1,26 @@
+{
+	"name": "PageForms public form schema audit",
+	"on": {
+		"workflow_dispatch": {},
+		"pull_request": {
+			"paths": [
+				".github/workflows/pageforms-net-summary-schema-audit.yml"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"inventory": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 8,
+			"steps": [
+				{
+					"name": "Read public FR and EN form schema without credentials",
+					"run": "python3 - <<'PY'\nimport json\nimport re\nfrom urllib.parse import urlencode\nfrom urllib.request import Request, urlopen\n\n# Only public Form namespace definitions, no page edits or credentials.\nfor language in ('fr', 'en'):\n\torigin = 'https://' + language + '.wikidebates.org/w/api.php'\n\tparams = {\n\t\t'action': 'query', 'generator': 'allpages', 'gapnamespace': 106,\n\t\t'gaplimit': 50, 'prop': 'revisions', 'rvprop': 'ids|content',\n\t\t'rvslots': 'main', 'formatversion': 2, 'format': 'json',\n\t\t'maxlag': 5,\n\t}\n\tcontinuation = {}\n\tcount = 0\n\tfor batch in range(12):\n\t\trequest = Request(origin + '?' + urlencode({**params, **continuation}), headers={\n\t\t\t'User-Agent': 'Wikidebates public read-only form schema audit (GitHub Actions)',\n\t\t\t'Accept': 'application/json',\n\t\t})\n\t\twith urlopen(request, timeout=25) as response:\n\t\t\tdata = response.read(4_000_001)\n\t\tif len(data) > 4_000_000:\n\t\t\traise ValueError('Form inventory response too large')\n\t\tdocument = json.loads(data)\n\t\tif document.get('error'):\n\t\t\traise RuntimeError(str(document['error']))\n\t\tfor page in document.get('query', {}).get('pages', []):\n\t\t\trevisions = page.get('revisions') or []\n\t\t\tif not revisions or 'content' not in revisions[0].get('slots', {}).get('main', {}):\n\t\t\t\traise RuntimeError('No public source for ' + page['title'])\n\t\t\trevision = revisions[0]\n\t\t\tcontent = revision['slots']['main']['content']\n\t\t\t# Log only structural declarations (not example values or full source).\n\t\t\tzones = sorted(set(re.findall(r'\\bzone-[\\w-]+', content)))\n\t\t\ttags = []\n\t\t\tfor match in re.finditer(r'\\{\\{\\{\\s*(for template|field|section|standard input|end template)\\s*(?:\\|\\s*([^|{}\\r\\n]+))?', content, re.I):\n\t\t\t\ttags.append([match.group(1).lower(), (match.group(2) or '').strip()])\n\t\t\tprint('FORM_SCHEMA ' + json.dumps({\n\t\t\t\t'language': language, 'title': page['title'],\n\t\t\t\t'revision': revision['revid'], 'zones': zones, 'tags': tags,\n\t\t\t}, ensure_ascii=False))\n\t\t\tcount += 1\n\t\tcontinuation = document.get('continue')\n\t\tif not continuation:\n\t\t\tbreak\n\telse:\n\t\traise RuntimeError('Form inventory exceeded request budget')\n\tif not count:\n\t\traise RuntimeError('No forms returned for ' + language)\n\tprint('FORM_INVENTORY ' + json.dumps({'language': language, 'count': count}))\nPY\n"
+				}
+			]
+		}
+	}
+}

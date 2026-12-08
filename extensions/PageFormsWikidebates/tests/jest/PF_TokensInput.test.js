@@ -339,3 +339,60 @@ describe( 'token request lifecycle', () => {
 		expect( element.val() ).toEqual( [ 'Kept' ] );
 	} );
 } );
+
+test( 'native topic source uses the existing remote transport and preserves literal suggestions', () => {
+	const token = element.data( 'pfTokensInstance' );
+	token.autocompletedatatype = 'debate_topics';
+	token.autocompletesettings = '1,list,,';
+	expect( token.buildAjaxRequestData( { term: 'Éth' } ) ).toEqual( {
+		format: 'json', action: 'pfautocomplete', limit: 10, substr: 'Éth', debate_topics: '1'
+	} );
+	expect( token.normalizeRemoteResults( { pfautocomplete: [
+		{ title: 'Éthique & société' }, { title: '0' }
+	] } ) ).toEqual( [
+		{ id: 'Éthique & société', text: 'Éthique & société', title: 'Éthique & société' },
+		{ id: '0', text: '0', title: '0' }
+	] );
+} );
+
+test( 'native argument title source sends the literal type and preserves canonical values', () => {
+	const token = element.data( 'pfTokensInstance' );
+	token.autocompletedatatype = 'page_titles';
+	token.autocompletesettings = 'arguments,list,@@@';
+	expect( token.buildAjaxRequestData( { term: 'Éth' } ) ).toEqual( {
+		format: 'json', action: 'pfautocomplete', limit: 10, substr: 'Éth', page_titles: 'arguments'
+	} );
+	expect( token.normalizeRemoteResults( { pfautocomplete: [
+		{ title: 'Éthique & société' }
+	] } ) ).toEqual( [
+		{ id: 'Éthique & société', text: 'Éthique & société', title: 'Éthique & société' }
+	] );
+} );
+
+test( 'native metadata uses the normal transport without changing literal values', () => {
+	const token = element.data( 'pfTokensInstance' );
+	token.autocompletedatatype = 'page_metadata';
+	token.autocompletesettings = 'publisher,list,,';
+	expect( token.buildAjaxRequestData( { term: 'Lit' } ) ).toEqual( {
+		format: 'json', action: 'pfautocomplete', limit: 10, substr: 'Lit', page_metadata: 'publisher'
+	} );
+	expect( token.normalizeRemoteResults( { pfautocomplete: [ { title: 'Little, Brown' } ] } ) ).toEqual( [
+		{ id: 'Little, Brown', text: 'Little, Brown', title: 'Little, Brown' }
+	] );
+} );
+
+test( 'scalar metadata does not tokenize commas or the former list delimiter', () => {
+	element.select2( 'destroy' );
+	element.attr( {
+		autocompletedatatype: 'page_metadata',
+		autocompletesettings: 'publisher,list,,',
+		'data-wd-metadata-scalar': '1',
+		maxvalues: '1'
+	} );
+	new pageforms.select2.tokens().apply( element );
+	widget = element.data( 'select2' );
+	expect( widget.options.get( 'tokenSeparators' ) ).toEqual( [] );
+	expect( String( widget.options.get( 'maximumSelectionLength' ) ) ).toBe( '1' );
+	const token = element.data( 'pfTokensInstance' );
+	expect( token.buildAjaxRequestData( { term: 'Little, Brown' } ).substr ).toBe( 'Little, Brown' );
+} );

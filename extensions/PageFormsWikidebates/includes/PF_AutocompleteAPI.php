@@ -25,6 +25,9 @@ class PFAutocompleteAPI extends ApiBase {
 		$substr = $params['substr'];
 		$namespace = $params['namespace'];
 		$property = $params['property'];
+		$debateTopics = $params['debate_topics'];
+		$pageTitles = $params['page_titles'];
+		$pageMetadata = $params['page_metadata'];
 		$category = $params['category'];
 		$wikidata = $params['wikidata'];
 		$concept = $params['concept'];
@@ -45,9 +48,54 @@ class PFAutocompleteAPI extends ApiBase {
 
 		global $wgPageFormsUseDisplayTitle;
 		$map = false;
+		$nativeMore = false;
 		if ( $baseprop !== null ) {
 			if ( $property !== null ) {
 				$data = $this->getAllValuesForProperty( $property, null, $baseprop, $basevalue );
+			}
+		} elseif ( $pageMetadata !== null ) {
+			$this->getMain()->setCacheMode( 'private' );
+			$provider = \MediaWiki\Extension\Wikidebates\Search\MetadataIndex::class;
+			if ( !is_callable( [ $provider, 'suggest' ] ) ) {
+				$this->dieWithError( 'apierror-pf-page-metadata-unavailable', 'page-metadata-unavailable' );
+			}
+			try {
+				$window = min( 500, max( 20, $limit ) );
+				$data = $provider::suggest( $this->getContext(), $pageMetadata, (string)$substr, $window + 1 );
+				$nativeMore = count( $data ) > $window;
+				$data = array_slice( $data, 0, $window );
+			} catch ( \RuntimeException | \InvalidArgumentException $e ) {
+				wfDebugLog( 'PageForms', 'Native page metadata unavailable: ' . get_class( $e ) );
+				$this->dieWithError( 'apierror-pf-page-metadata-unavailable', 'page-metadata-unavailable' );
+			}
+		} elseif ( $pageTitles !== null ) {
+			$this->getMain()->setCacheMode( 'private' );
+			$provider = \MediaWiki\Extension\Wikidebates\Search\PageTitleSuggestions::class;
+			if ( !is_callable( [ $provider, 'find' ] ) ) {
+				$this->dieWithError( 'apierror-pf-page-titles-unavailable', 'page-titles-unavailable' );
+			}
+			try {
+				// Preserve the legacy 20-candidate ranking window for ordinary
+				// token requests, but request one extra to report truncation.
+				$window = min( 500, max( 20, $limit ) );
+				$data = $provider::find( $this->getContext(), $pageTitles, (string)$substr, $window + 1 );
+				$nativeMore = count( $data ) > $window;
+				// The sentinel is for truncation only, never for ranking.
+				$data = array_slice( $data, 0, $window );
+			} catch ( \RuntimeException | \InvalidArgumentException $e ) {
+				wfDebugLog( 'PageForms', 'Native page titles unavailable: ' . get_class( $e ) );
+				$this->dieWithError( 'apierror-pf-page-titles-unavailable', 'page-titles-unavailable' );
+			}
+		} elseif ( $debateTopics !== null ) {
+			$provider = \MediaWiki\Extension\Wikidebates\DebatePortal::class;
+			if ( !is_callable( [ $provider, 'nativeTopicSuggestions' ] ) ) {
+				$this->dieWithError( 'apierror-pf-debate-topics-unavailable', 'debate-topics-unavailable' );
+			}
+			try {
+				$data = $provider::nativeTopicSuggestions( (string)$substr );
+			} catch ( \RuntimeException $e ) {
+				wfDebugLog( 'PageForms', 'Native debate topics unavailable: ' . get_class( $e ) );
+				$this->dieWithError( 'apierror-pf-debate-topics-unavailable', 'debate-topics-unavailable' );
 			}
 		} elseif ( $property !== null ) {
 			$data = $this->getAllValuesForProperty( $property, $substr );
@@ -106,7 +154,9 @@ class PFAutocompleteAPI extends ApiBase {
 		// Exact and prefix matches outrank shorter, less relevant labels.
 		$data = $substr !== null && $substr !== '' ?
 			PFAutocompleteSearch::rank( $data, $substr, $map ) : self::sortValuesByLength( $data );
-		$hasMore = count( $data ) > $limit || count( $data ) >= PFValuesUtils::getMaxValuesToRetrieve( $baseprop !== null || $base_cargo_table !== null ? null : $substr );
+		$hasMore = $nativeMore || count( $data ) > $limit ||
+			( $debateTopics === null && $pageTitles === null && $pageMetadata === null && count( $data ) >= PFValuesUtils::getMaxValuesToRetrieve(
+				$baseprop !== null || $base_cargo_table !== null ? null : $substr ) );
 		if ( $limit > 0 ) {
 			$data = array_slice( $data, 0, $limit, true );
 		}
@@ -150,6 +200,9 @@ class PFAutocompleteAPI extends ApiBase {
 			],
 			'substr' => null,
 			'property' => null,
+			'debate_topics' => [ ApiBase::PARAM_TYPE => [ '1' ] ],
+			'page_titles' => [ ApiBase::PARAM_TYPE => [ 'arguments', 'debates' ] ],
+			'page_metadata' => [ ApiBase::PARAM_TYPE => [ 'keywords', 'authors', 'work', 'article', 'publisher', 'place', 'site' ] ],
 			'category' => null,
 			'concept' => null,
 			'wikidata' => null,
@@ -170,6 +223,9 @@ class PFAutocompleteAPI extends ApiBase {
 		return [
 			'substr' => 'Search substring',
 			'property' => 'Semantic property for which to search values',
+			'debate_topics' => 'Search native Wikidebates topic values',
+			'page_titles' => 'Search native Wikidebates argument or debate titles',
+			'page_metadata' => 'Search native Wikidebates page metadata values',
 			'category' => 'Category for which to search values',
 			'concept' => 'Concept for which to search values',
 			'wikidata' => 'Search string for getting values from wikidata',

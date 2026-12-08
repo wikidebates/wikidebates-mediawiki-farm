@@ -620,7 +620,17 @@ SERVICE wikibase:label { bd:serviceParam wikibase:language \"" . $wgLanguageCode
 	public static function getAutocompletionTypeAndSource( &$field_args ) {
 		global $wgCapitalLinks;
 
-		if ( array_key_exists( 'values from property', $field_args ) ) {
+		if ( in_array( $field_args['values from page metadata'] ?? null,
+			[ 'keywords', 'authors', 'work', 'article', 'publisher', 'place', 'site' ], true ) ) {
+			$autocompleteFieldType = 'page_metadata';
+			$autocompletionSource = $field_args['values from page metadata'];
+		} elseif ( in_array( $field_args['values from page titles'] ?? null, [ 'arguments', 'debates' ], true ) ) {
+			$autocompleteFieldType = 'page_titles';
+			$autocompletionSource = $field_args['values from page titles'];
+		} elseif ( ( $field_args['values from debate topics'] ?? false ) === true ) {
+			$autocompleteFieldType = 'debate_topics';
+			$autocompletionSource = '1';
+		} elseif ( array_key_exists( 'values from property', $field_args ) ) {
 			$autocompletionSource = $field_args['values from property'];
 			$autocompleteFieldType = 'property';
 		} elseif ( array_key_exists( 'values from category', $field_args ) ) {
@@ -680,6 +690,12 @@ SERVICE wikibase:label { bd:serviceParam wikibase:language \"" . $wgLanguageCode
 
 	public static function getRemoteDataTypeAndPossiblySetAutocompleteValues( $autocompleteFieldType, $autocompletionSource, $field_args, $autocompleteSettings ) {
 		global $wgPageFormsMaxLocalAutocompleteValues, $wgPageFormsAutocompleteValues;
+
+		// Literal native topic suggestions are always remote. Do not fetch a
+		// catalogue when constructing the form, or map topics to page titles.
+		if ( in_array( $autocompleteFieldType, [ 'debate_topics', 'page_titles', 'page_metadata' ], true ) ) {
+			return $autocompleteFieldType;
+		}
 
 		if ( $autocompleteFieldType == 'external_url'
 			|| $autocompleteFieldType == 'wikidata'

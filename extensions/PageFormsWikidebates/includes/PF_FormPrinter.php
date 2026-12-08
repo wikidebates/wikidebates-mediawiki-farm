@@ -341,7 +341,10 @@ class PFFormPrinter {
 		// multiple template form's HTML into the main form's HTML.
 		// So, the HTML will be stored in $text.
 		$text = "\t" . '<div class="multipleTemplateWrapper">' . "\n";
-		$attrs = [ 'class' => 'multipleTemplateList' ];
+		$attrs = [
+			'class' => 'multipleTemplateList',
+			'data-pf-template' => $tif->getTemplateName()
+		];
 		if ( $tif->getMinInstancesAllowed() !== null ) {
 			$attrs['minimumInstances'] = $tif->getMinInstancesAllowed();
 		}
@@ -1252,7 +1255,10 @@ END;
 					$tif->checkIfAllInstancesPrinted( $form_submitted, $source_is_page, $is_autoedit );
 
 					if ( !$tif->allInstancesPrinted() ) {
-						$wiki_page->addTemplate( $tif );
+						$submittedValues = $tif->getValuesFromSubmit();
+						$normalize = $form_submitted && !$is_query && !$is_autoedit && !$is_autocreate &&
+							!$form_is_disabled && $tif->allowsMultiple() && is_array( $submittedValues );
+						$wiki_page->addTemplate( $tif, $normalize ? $submittedValues : null );
 					}
 
 				// =====================================================
@@ -1581,7 +1587,8 @@ END;
 								self::isArgumentPageTitleTooLong( $tif->getTemplateName(), $field_name, $cur_value_in_template ) ) {
 								throw new MWException( wfMessage( 'pf_argument_page_title_too_long' )->text() );
 							}
-							$wiki_page->addTemplateParam( $template_name, $tif->getInstanceNum(), $field_name, $cur_value_in_template );
+							$wiki_page->addTemplateParam( $template_name, $tif->getInstanceNum(), $field_name,
+								$cur_value_in_template, $form_field );
 							$section = substr_replace( $section, $new_text, $brackets_loc, $brackets_end_loc + 3 - $brackets_loc );
 							$start_position = $brackets_loc + strlen( $new_text );
 						} else {

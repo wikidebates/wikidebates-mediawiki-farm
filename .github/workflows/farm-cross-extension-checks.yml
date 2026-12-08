@@ -11,13 +11,14 @@ on:
       - 'composer.json'
       - 'composer.lock'
       - 'extensions/Wikidebates'
-      - 'extensions/VEForAll'
       - 'extensions/VisualEditor'
       - 'extensions/Echo'
       - 'extensions/AbuseFilter'
       - 'skins/MinervaNeue'
       - 'extensions/PageFormsWikidebates/**'
       - 'extensions/Flow/**'
+      - 'includes/Output/OutputPage.php'
+      - 'tests/phpunit/includes/Output/OutputPageTest.php'
       - 'tests/phpunit/integration/WikidebatesFarmCombinedExtensionTest.php'
       - 'tests/ci/cross-submodule-integration.sh'
       - 'tests/ci/nativeArgumentMap.php'
@@ -30,13 +31,14 @@ on:
       - 'composer.json'
       - 'composer.lock'
       - 'extensions/Wikidebates'
-      - 'extensions/VEForAll'
       - 'extensions/VisualEditor'
       - 'extensions/Echo'
       - 'extensions/AbuseFilter'
       - 'skins/MinervaNeue'
       - 'extensions/PageFormsWikidebates/**'
       - 'extensions/Flow/**'
+      - 'includes/Output/OutputPage.php'
+      - 'tests/phpunit/includes/Output/OutputPageTest.php'
       - 'tests/phpunit/integration/WikidebatesFarmCombinedExtensionTest.php'
       - 'tests/ci/cross-submodule-integration.sh'
       - 'tests/ci/nativeArgumentMap.php'
@@ -60,7 +62,6 @@ jobs:
           git -c 'url.https://github.com/.insteadOf=git@github.com:' \
             submodule update --init --depth 1 -- \
             extensions/Wikidebates \
-            extensions/VEForAll \
             extensions/VisualEditor \
             extensions/Echo \
             extensions/AbuseFilter

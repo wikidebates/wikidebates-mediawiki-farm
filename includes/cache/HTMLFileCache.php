@@ -94,6 +94,19 @@ class HTMLFileCache extends FileCacheBase {
 		$services = MediaWikiServices::getInstance();
 		$config = $services->getMainConfig();
 
+		// The early ActionEntryPoint cache shortcut precedes ordinary
+		// Article authorization. In reviewed mode only the exact scoped
+		// Article eligibility check may enter this legacy predicate; no
+		// early view/history, outage or rebuild path may replay old files.
+		if ( class_exists( \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::class ) &&
+			\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::enabled() ) {
+			if ( $mode !== self::MODE_NORMAL ||
+				!method_exists( \MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::class, 'checkingContext' ) ||
+				!\MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::checkingContext( $context ) ) {
+				return false;
+			}
+		}
+
 		if ( !$config->get( MainConfigNames::UseFileCache ) && $mode !== self::MODE_REBUILD ) {
 			return false;
 		}

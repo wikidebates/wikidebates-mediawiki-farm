@@ -676,3 +676,29 @@ test( 'does not accept an extra list suffix on a single select', () => {
 	expect( () => mw.pageFormsDrafts.restore( context.$form, draft ) ).toThrow( 'Form field schema changed' );
 	expect( $select.val() ).toBe( 'one' );
 } );
+
+test( 'stores summary ownership with local recovery data and recomputes on recovery', async () => {
+	mw.pageFormsSummary.bind( context.$form, {
+		rules: [ { id: 'name', kind: 'scalar', selector: '#unique', label: 'name', replace: true, showValues: true } ]
+	} );
+	bind();
+	$( '#unique' ).val( 'Draft title' );
+	mw.pageFormsSummary.refresh( context.$form, true );
+	await controller.save();
+	const saved = JSON.parse( localStorage.getItem( controller.key ) );
+	expect( saved.summary ).toEqual( {
+		version: 1, automatic: 'pf-summary-net-replace-value:Original:Draft title:name',
+		manual: 'A & B + C', override: false, separator: ' + '
+	} );
+	expect( saved.data.fields.find( ( item ) => item.name === 'wpSummary' ).value ).toBe(
+		saved.summary.automatic + ' + ' + saved.summary.manual
+	);
+	$( '#unique' ).val( 'Other title' );
+	mw.pageFormsSummary.refresh( context.$form, true );
+	await controller.recover( saved );
+	expect( $( '#unique' ).val() ).toBe( 'Draft title' );
+	expect( $( '#wpSummary' ).val() ).toBe( saved.summary.automatic + ' + A & B + C' );
+	$( '#unique' ).val( 'Original' );
+	mw.pageFormsSummary.refresh( context.$form, true );
+	expect( $( '#wpSummary' ).val() ).toBe( 'A & B + C' );
+} );

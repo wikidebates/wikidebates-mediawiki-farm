@@ -1965,6 +1965,12 @@ class Article implements Page {
 		}
 
 		$called = true;
+		// The reviewed graph path owns its complete body/proof snapshot.
+		// Never fall through to an unmarked native file on refusal.
+		if ( class_exists( \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::class ) && \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::enabled() ) {
+			return class_exists( \MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::class ) &&
+				\MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::tryView( $this, fn () => $this->isFileCacheable() );
+		}
 		if ( $this->isFileCacheable() ) {
 			$cache = new HTMLFileCache( $this->getTitle(), 'view' );
 			if ( $cache->isCacheGood( $this->mPage->getTouched() ) ) {

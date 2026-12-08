@@ -10,8 +10,11 @@ gitlinks. No server changes, moving submodule references, or CI bypasses.
 - Farm creates a **draft** PR with a single gitlink change. Its reserved branch
   encodes the Core PR number, full candidate SHA, and full Farm base SHA.
 - Core must be up to date; both synthetic merge trees must equal their tested
-  heads. Farm checks the exact candidate using its five existing workflows:
-  farm-baseline, integrated, pinned-core, gitlinks, and seo-release.
+  heads. Farm checks the exact candidate with seven required jobs across six workflows:
+  farm-baseline, integrated, pinned-core, gitlinks, seo-release, and both
+  reviewed-graph-html-http language jobs (FR and EN). The reviewed HTTP workflow
+  checks out the Core and Vector gitlinks in the tested Farm tree, not a
+  separately maintained test SHA.
 - The coordinator verifies check provenance, exact SHA, workflow path, event,
   branch, successful job and workflow, and a maximum age of seven days.
 - farm-preflight succeeds on Core once Farm is green. deployment-ready remains
@@ -33,8 +36,11 @@ gitlinks. No server changes, moving submodule references, or CI bypasses.
   event occurs.
 - No candidate code, artifact or shell command is executed with either
   installation token. The coordinator loads its own code only from Farm main.
-- Keep the five-check inventory in deploymentCoordinator.py in sync if new Farm
-  workflows begin matching changes to extensions/Wikidebates.
+- Keep the required-check inventories in deploymentCoordinator.py in sync with
+  new Farm workflows matching a managed gitlink. Both reviewed HTTP language
+  jobs are required for Core and Vector. The public workflow uses pinned upstream
+  Minerva; testing the exact private fork remains a separate release prerequisite,
+  without exposing its source or providing private credentials to public CI.
 - Fork PRs are not eligible for automatic coordination: bring reviewed changes
   onto a same-repository branch. Do not select multiple PRs sharing a head.
 - A manually closed matching candidate is not recreated automatically. Inspect
@@ -62,7 +68,7 @@ gitlinks. No server changes, moving submodule references, or CI bypasses.
    not client ID). The workflows are disabled if DEPLOYMENT_MODE is absent.
 5. Create the label deployment-pilot in Core; apply it to one intended Core PR.
    If necessary update that branch from main before applying it. Confirm the
-   matching Farm draft is opened; wait for its five checks; inspect both gate
+   matching Farm draft is opened; wait for its required checks; inspect both gate
    statuses and compare the tree. Before merging Core, verify Farm is still a
    draft and deployment-ready pending. Merge Core with Create a merge commit.
    Confirm the Farm draft remains a draft but deployment-ready turns green.
@@ -103,16 +109,15 @@ workflow permissions, draft creation, check-status selection and merge behavior.
 
 ## Additional public components (opt-in)
 
-The central registry explicitly identifies eight additional public gitlinks and their
+The central registry explicitly identifies seven additional public gitlinks and their
 applicable Farm workflows. Core remains active without any new variable. Set the
 Farm repository variable `DEPLOYMENT_COMPONENTS` to a JSON object such as
-`{"veforall":"pilot"}` only after installing the App on that repository and
+`{"wikiseo":"pilot"}` only after installing the App on that repository and
 merging its trusted notification workflow. The same main-only protected environment
 and App are used in each source. A source notifier dispatches on the request and
 completion of its always-on regression workflow; no candidate checkout or secret
 is used in untrusted CI. The Farm creates a distinct immutable branch per component
-and validates only that registered gitlink. The five original Core checks remain
-unchanged. New public components also run PHP 8.4 syntax/manifest checks against the
+and validates only that registered gitlink. The original five Core checks remain required alongside the two reviewed HTTP jobs. New public components also run PHP 8.4 syntax/manifest checks against the
 exact pinned code, plus the existing relevant Farm workflows (including the entire
 PageForms workflow when applicable).
 
@@ -126,10 +131,12 @@ after verification. The global Farm rule remains unchanged. Ordinary Farm PRs mu
 not introduce an unmerged pin of any enabled component. Never treat a reserved
 candidate branch as an ordinary Farm PR. Cross-repository races can require retests.
 
-Supported slugs: veforall, wikiseo, interlanguage, vector, replacetext, thanks,
+Supported slugs: wikiseo, interlanguage, vector, replacetext, thanks,
 contactpage, hitcounters. Private repositories MinervaNeue, CrawlerBurstProtection
 and wikidebates-exercises are intentionally excluded: public Farm CI must never be
 provided private source or credentials. Other upstream/external pins are not managed.
+
+The former `veforall` component is integrated into PageFormsWikidebates and is no longer coordinated as a gitlink. Remove its key from `DEPLOYMENT_COMPONENTS`, preserving other entries. Valid legacy `pilot`/`active` values for this retired key are ignored with a warning during migration; invalid values still fail validation.
 
 ## API pressure and reconciliation
 

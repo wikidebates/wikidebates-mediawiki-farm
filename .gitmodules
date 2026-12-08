@@ -86,14 +86,6 @@
 	path = extensions/HitCounters
 	url = git@github.com:wikidebates/wikidebates-hitcounters.git
 	branch = main
-[submodule "extensions/InterwikiExtracts"]
-	path = extensions/InterwikiExtracts
-	url = https://github.com/wikimedia/mediawiki-extensions-InterwikiExtracts.git
-	branch = REL1_43
-[submodule "extensions/VEForAll"]
-	path = extensions/VEForAll
-	url = git@github.com:wikidebates/wikidebates-veforall.git
-	branch = main
 [submodule "extensions/Wikidebates"]
 	path = extensions/Wikidebates
 	url = git@github.com:wikidebates/wikidebates-core.git
@@ -125,10 +117,6 @@
 [submodule "extensions/Elastica"]
 	path = extensions/Elastica
 	url = https://gerrit.wikimedia.org/r/mediawiki/extensions/Elastica
-	branch = REL1_43
-[submodule "extensions/HTMLTags"]
-	path = extensions/HTMLTags
-	url = https://gerrit.wikimedia.org/r/mediawiki/extensions/HTMLTags
 	branch = REL1_43
 [submodule "extensions/Loops"]
 	path = extensions/Loops

@@ -162,7 +162,29 @@
 				.then( () => active && mw.pageFormsDrafts && typeof mw.pageFormsDrafts.prepareCategoryFields === 'function' ?
 					mw.pageFormsDrafts.prepareCategoryFields( $form ) : undefined )
 				.then( () => active && mw.pageFormsDependencies ? mw.pageFormsDependencies.settle( $form ) : undefined )
-				.then( () => active ? window.validateAll() : false )
+				.then( () => {
+					if ( !active ) {
+						return false;
+					}
+					// Async extension preparation must finish before validation
+					// captures the form snapshot. A false result refuses this
+					// submission; the existing timeout bounds the whole phase.
+					const pending = [];
+					mw.hook( 'pf.formPreparation' ).fire( $form, pending );
+					return Promise.all( pending ).then( ( results ) => results.every( ( result ) => result !== false ) );
+				} )
+				.then( ( ready ) => {
+					if ( !active || !ready ) {
+						return false;
+					}
+					// Finish the summary after source/editor synchronization
+					// and extension preparation, before validation snapshots
+					// the exact request. Preview uses the same path.
+					if ( mw.pageFormsSummary ) {
+						mw.pageFormsSummary.refresh( $form, true );
+					}
+					return window.validateAll();
+				} )
 				.then( resolve, reject );
 		} );
 		return preparation.then( ( valid ) => {

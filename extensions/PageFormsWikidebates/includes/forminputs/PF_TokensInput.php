@@ -232,17 +232,30 @@ class PFTokensInput extends PFFormInput {
 			$inputAttrs['maxvalues'] = $other_args['max values'];
 		}
 
+		// Metadata titles, publishers, places and sites are scalars.
+		// Keep an existing comma (or legacy delimiter) inside the single
+		// token, and disable automatic client tokenization for this field.
+		$metadataScalar = $remoteDataType === 'page_metadata' &&
+			(int)( $other_args['max values'] ?? 0 ) === 1 &&
+			in_array( $other_args['values from page metadata'] ?? null,
+				[ 'work', 'article', 'publisher', 'place', 'site' ], true );
+		if ( $metadataScalar ) {
+			$inputAttrs['data-wd-metadata-scalar'] = '1';
+		}
+
 		// This code adds predefined tokens in the form of <options>
 
-		// The legacy getValuesArray() maps page titles to labels globally.
-		// In canonical mode keep the original titles in the option values.
-		$cur_values = !empty( $other_args['wd canonical category'] )
-			? ( (int)( $other_args['max values'] ?? 0 ) === 1
-				? [ trim( (string)$cur_value ) ]
-				: array_map( 'trim', explode( $delimiter, (string)$cur_value ) ) )
-			: PFValuesUtils::getValuesArray( $cur_value, $delimiter );
-		$wdLabels = !empty( $other_args['wd canonical category'] )
-			? self::wdSelectedCategoryLabels( $cur_values, $other_args ) : [];
+		// Preserve literal native metadata and page-title values as well as
+		// canonical category values; legacy widgets still use label mapping.
+		$canonicalCategory = !empty( $other_args['wd canonical category'] );
+		if ( $metadataScalar || ( $canonicalCategory && (int)( $other_args['max values'] ?? 0 ) === 1 ) ) {
+			$cur_values = [ trim( (string)$cur_value ) ];
+		} elseif ( $canonicalCategory || in_array( $remoteDataType, [ 'page_titles', 'page_metadata' ], true ) ) {
+			$cur_values = array_map( 'trim', explode( $delimiter, (string)$cur_value ) );
+		} else {
+			$cur_values = PFValuesUtils::getValuesArray( $cur_value, $delimiter );
+		}
+		$wdLabels = $canonicalCategory ? self::wdSelectedCategoryLabels( $cur_values, $other_args ) : [];
 		$optionsText = '';
 
 		foreach ( $cur_values as $current_value ) {
