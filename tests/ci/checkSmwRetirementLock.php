@@ -16,10 +16,17 @@ $check = static function ( bool $condition, string $message ): void {
 $packages = [
 	'SemanticMediaWiki' => 'mediawiki/semantic-media-wiki',
 	'SemanticResultFormats' => 'mediawiki/semantic-result-formats',
-	'SemanticExtraSpecialProperties' => 'mediawiki/semantic-extra-special-properties'
+	'SemanticExtraSpecialProperties' => 'mediawiki/semantic-extra-special-properties',
+	'Maps' => 'mediawiki/maps'
 ];
 $expectedRemoved = array_merge( array_values( $packages ), [
-	'jeroen/message-reporter', 'nicmart/tree', 'serialization/serialization'
+	'composer/installers',
+	'data-values/common', 'data-values/data-values', 'data-values/geo',
+	'data-values/interfaces', 'data-values/validators',
+	'jeroen/file-fetcher', 'jeroen/file-fetcher-cache', 'jeroen/message-reporter',
+	'jeroen/simple-cache', 'jeroen/simple-geocoder', 'jmikola/geojson',
+	'mediawiki/parser-hooks', 'nicmart/tree', 'param-processor/param-processor',
+	'psr/simple-cache', 'serialization/serialization', 'willdurand/geocoder'
 ] );
 sort( $expectedRemoved, SORT_STRING );
 $manifest = $read( $root . '/composer.json' );
@@ -32,8 +39,8 @@ foreach ( $expectedRemoved as $name ) {
 	$check( !isset( $manifest['require'][$name] ) && !isset( $locked[$name] ),
 		'Retired package is still required or locked: ' . $name );
 }
-$check( isset( $locked['mediawiki/maps'], $locked['param-processor/param-processor'],
-	$locked['data-values/geo'], $locked['jeroen/file-fetcher'] ), 'Maps dependencies must remain' );
+$check( isset( $locked['wikimedia/equivset'], $locked['wikimedia/parsoid'],
+	$locked['pimple/pimple'], $locked['wikimedia/composer-merge-plugin'] ), 'Unrelated shared packages must remain' );
 
 if ( $argc === 2 && $argv[1] === '--installed' ) {
 	require $root . '/vendor/autoload.php';
@@ -44,7 +51,7 @@ if ( $argc === 2 && $argv[1] === '--installed' ) {
 		$path = $root . '/extensions/' . $directory;
 		$check( !file_exists( $path ) && !is_link( $path ), 'Retired extension directory remains: ' . $directory );
 	}
-	foreach ( [ 'wikimedia/textcat', 'mediawiki/maps', 'param-processor/param-processor' ] as $name ) {
+	foreach ( [ 'wikimedia/textcat', 'wikimedia/equivset', 'wikimedia/parsoid', 'pimple/pimple' ] as $name ) {
 		$check( \Composer\InstalledVersions::isInstalled( $name ), 'Shared package is missing: ' . $name );
 	}
 	$check( !class_exists( \SMW\Services\ServicesFactory::class ), 'SMW still autoloads' );

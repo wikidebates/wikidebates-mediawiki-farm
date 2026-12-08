@@ -1,5 +1,5 @@
 {
-	"name": "SMW retirement rehearsal (Composer removal / FR EN native SQL HTTP)",
+	"name": "SMW and Maps retirement rehearsal (Composer removal / FR EN native SQL HTTP)",
 	"on": {
 		"workflow_dispatch": null,
 		"pull_request": {

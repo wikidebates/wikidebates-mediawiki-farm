@@ -17,10 +17,11 @@ cp composer.lock "$out/before-composer.lock"
 # in a fresh checkout. The installer and dependency autoload must both adapt.
 composer install --no-interaction --prefer-dist --no-progress
 test -f extensions/SemanticMediaWiki/extension.json
+test -d extensions/Maps
 # CirrusSearch's exact current pin requires TextCat independently of SMW.
 composer require wikimedia/textcat:2.0.0 --no-update --no-scripts --no-interaction
 composer remove mediawiki/semantic-media-wiki mediawiki/semantic-result-formats \
-	mediawiki/semantic-extra-special-properties \
+	mediawiki/semantic-extra-special-properties mediawiki/maps \
 	--no-install --no-scripts --minimal-changes --no-interaction
 composer validate --no-check-all --no-check-publish
 php tests/ci/checkSmwRetirementLock.php "$out/before-composer.json" "$out/before-composer.lock" \

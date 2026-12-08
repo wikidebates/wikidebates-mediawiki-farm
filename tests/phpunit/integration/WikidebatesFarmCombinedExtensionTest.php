@@ -18,7 +18,7 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		}
 	}
 
-	public function testNativeOnlyRehearsalHasNoSemanticExtension(): void {
+	public function testNativeOnlyRehearsalHasNoRetiredExtension(): void {
 		if ( getenv( 'WD_FARM_NATIVE_ONLY' ) !== '1' ) {
 			$this->markTestSkipped( 'Only the native-only retirement rehearsal' );
 		}
@@ -26,11 +26,12 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		foreach ( [
 			'SemanticMediaWiki' => 'mediawiki/semantic-media-wiki',
 			'SemanticResultFormats' => 'mediawiki/semantic-result-formats',
-			'SemanticExtraSpecialProperties' => 'mediawiki/semantic-extra-special-properties'
+			'SemanticExtraSpecialProperties' => 'mediawiki/semantic-extra-special-properties',
+			'Maps' => 'mediawiki/maps'
 		] as $extension => $package ) {
 			$this->assertFalse( $registry->isLoaded( $extension ) );
 			$this->assertFalse( \Composer\InstalledVersions::isInstalled( $package ) );
-			$this->assertFileDoesNotExist( MW_INSTALL_PATH . '/extensions/' . $extension . '/extension.json' );
+			$this->assertDirectoryDoesNotExist( MW_INSTALL_PATH . '/extensions/' . $extension );
 		}
 		$this->assertFalse( defined( 'SMW_VERSION' ) );
 		$this->assertFalse( class_exists( \SMW\Services\ServicesFactory::class ) );
