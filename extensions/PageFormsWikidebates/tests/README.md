@@ -322,3 +322,55 @@ It stays at the removed block's location until undone or acknowledged by a
 save. The live status is separate from the undo button. Real rendered browser
 tests cover light/dark contrast, compact height, touch targets, separation
 from neighboring floating toolbars, focus, and restoration of field values.
+
+
+## Native help (replacement for SMW #info)
+
+Use {{#pfinfo:Help with [[a link]]|note}} (also #wkinfo) in either wiki language.
+The function accepts historical message, icon (info, note, warning, error),
+max-width (positive numeric pixel width or px/em/rem/%) and theme
+(square-border, square-border-light) parameters. After SMW is unloaded, the
+old #info and French #infos aliases use the same PageForms-owned function.
+If SMW is present, its old handler is untouched, and #pfinfo works alongside it.
+
+The message is parsed/sanitized by the normal MediaWiki parser. The final
+HTML presentation pass is restricted to pending native help markers. It
+creates a native button and popover with a unique ID per occurrence,
+including repeated instances and old sanitized parser output; no new
+semantic query, cache policy, parser invocation or save hook. Unsupported
+or malformed markup retains readable help. No tooltip JavaScript module is
+needed. PageForms' existing instance-clone path only reassigns the IDs and
+target attributes of new help pairs before insertion.
+
+The help panel also exposes the existing Wikidebates reader data-wk-popover
+contract, without depending on Core. The reader can call PFNativeInfo::enhance
+on its cached fragments; this is a separate Core integration. Native
+click/touch, keyboard, Escape and outside dismissal replace scripted hover.
+The popup is the native centered popover rather than a pixel-identical
+Tippy/SMW hover tooltip. Verify real FR/EN form/template source and old
+cached HTML before unloading SMW or deleting the old Core SMW loader.
+No live wiki edits or purge are part of this change.
+
+PHP integration checks run the real parser with and without SMW. The
+rendered-form browser lab exercises actual FormEdit output, repeated help
+panels, real clone/add operations, pointer/touch and keyboard in Chromium
+and Firefox. The private Minerva lab can run the same fixture.
+
+The public technical source inventory (tests/ci/publicNativeHelpAudit.py)
+reports literal #info/#infos/#pfinfo/#wkinfo calls and legacy/native help
+markers by public Form and Template title and revision, in both languages.
+It does not print source or help text. The namespace walk is capped at eight
+50-page batches per namespace and language, with a byte cap and maxlag.
+An incomplete inventory fails explicitly. This is a lexical audit, not a
+proof of runtime behavior: dynamic expansion, content outside these
+namespaces, and historical ParserOutput/full HTML caches are not covered.
+Do not use the report to edit or purge production automatically.
+
+The audit also makes one public siteinfo request per wiki and reports only
+SMW presence/absence/unknown and PageForms identity, never the full registry.
+Incomplete or unexpected extension metadata cannot establish absence.
+The ordinary PR job is observational: a successful lexical inventory does
+not imply SMW is unloaded. For a release check, run the workflow with
+require_smw_disabled enabled (or pass --require-smw-disabled to the script).
+Both registries must report absence; this still does not establish that
+historical caches or all runtime paths are migrated. All requests are GET.

@@ -141,6 +141,20 @@ for target in PFSummaryTargetDesktop PFSummaryTargetMobile; do
 WIKI
 done
 
+# Actual repeated help markup, including the original SMW-compatible call.
+cat <<'WIKI' | php maintenance/run.php edit 'Form:PFNativeInfo'
+{{{for template|PFLayoutItem|multiple}}}
+{| class="formtable"
+! Name {{#pfinfo:Read [[Main Page|the guide]] and ''examples''|note|max-width=280}}
+| {{{field|Name|input type=text}}}
+|-
+! Text {{#info:Legacy help|warning}}
+| {{{field|Text|input type=textarea|rows=3}}}
+|}
+{{{end template}}}
+{{{standard input|save}}}
+WIKI
+
 # Keep the server bound to loopback; no deployment or production access.
 php -S 127.0.0.1:8765 -t "$root" > "$artifacts/server.log" 2>&1 &
 server_pid=$!

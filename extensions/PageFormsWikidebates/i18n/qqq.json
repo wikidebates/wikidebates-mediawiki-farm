@@ -394,5 +394,9 @@
 	"pf-summary-net-remove-value": "Generic automatic edit summary for a removal, quoting the removed value $1.",
 	"pf-summary-net-modify-value": "Generic automatic edit summary for a modification, quoting the new value $1.",
 	"pf-summary-net-replace-value": "Generic automatic edit summary for a replacement, quoting the old value $1 and new value $2.",
-	"pf-summary-net-move": "Summary of an unambiguous move. $1 is the item label, $2 the source collection label and $3 the destination collection label."
+	"pf-summary-net-move": "Summary of an unambiguous move. $1 is the item label, $2 the source collection label and $3 the destination collection label.",
+	"pf-native-info-info": "Accessible label of the native information button.",
+	"pf-native-info-note": "Accessible label of the native note button.",
+	"pf-native-info-warning": "Accessible label of the native warning button.",
+	"pf-native-info-error": "Accessible label of the native error button."
 }

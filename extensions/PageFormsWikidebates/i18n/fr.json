@@ -407,5 +407,9 @@
 	"pf-summary-net-remove-value": "Suppression de « $1 »",
 	"pf-summary-net-modify-value": "Modification de « $1 »",
 	"pf-summary-net-replace-value": "Remplacement de « $1 » par « $2 »",
-	"pf-summary-net-move": "Déplacement de « $1 » de $2 vers $3"
+	"pf-summary-net-move": "Déplacement de « $1 » de $2 vers $3",
+	"pf-native-info-info": "Aide",
+	"pf-native-info-note": "Note",
+	"pf-native-info-warning": "Avertissement",
+	"pf-native-info-error": "Erreur"
 }

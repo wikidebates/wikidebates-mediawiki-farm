@@ -152,3 +152,11 @@ $magicWords['zh-hant'] = [
 	'arraymaptemplate' => [ 0, '陣列地圖模板' ],
 	'autoedit' => [ 0, '自動編輯' ],
 ];
+
+
+/* Wikidebates' explicit replacement and the original FR/EN SMW spelling.
+ * PFNativeInfo registers the old handler only if SMW is not loaded. */
+$magicWords['en']['pfinfo'] = [ 0, 'pfinfo', 'wkinfo' ];
+$magicWords['fr']['pfinfo'] = [ 0, 'pfinfo', 'wkinfo' ];
+$magicWords['en']['info'] = [ 0, 'info' ];
+$magicWords['fr']['info'] = [ 0, 'infos' ];

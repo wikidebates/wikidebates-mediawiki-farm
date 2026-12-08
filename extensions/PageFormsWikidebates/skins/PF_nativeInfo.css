@@ -1,0 +1,62 @@
+/* Native, form-safe help. Unsupported popover browsers retain readable text. */
+.pf-native-info-trigger {
+	display: none;
+	background: transparent;
+	border: 0;
+	padding: 0;
+	font: inherit;
+	color: var(--color-progressive, #36c);
+	cursor: help;
+	line-height: 1;
+	vertical-align: baseline;
+}
+.pf-native-info-trigger:focus-visible {
+	outline: 2px solid currentColor;
+	outline-offset: 2px;
+}
+.pf-info-warning .pf-native-info-trigger {
+	color: var(--color-warning, #886425);
+}
+.pf-info-error .pf-native-info-trigger {
+	color: var(--color-error, #b32424);
+	font-weight: bold;
+}
+@supports selector(:popover-open) {
+	.pf-native-info .pf-native-info-trigger {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 1.25em;
+		min-height: 1.25em;
+	}
+	[data-pf-info-popover]:popover-open {
+		position: fixed;
+		inset: 0;
+		display: block;
+		box-sizing: border-box;
+		width: fit-content;
+		height: fit-content;
+		max-width: min(28rem, calc(100vw - 16px));
+		max-height: calc(100vh - 16px);
+		margin: auto;
+		padding: 0.75em 1em;
+		overflow: auto;
+		overflow-wrap: anywhere;
+		border: 1px solid var(--border-color-base, #a2a9b1);
+		border-radius: 4px;
+		background: var(--background-color-base, #fff);
+		color: var(--color-base, #202122);
+		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+		font-size: initial;
+		font-style: normal;
+		font-weight: normal;
+		text-align: start;
+	}
+	.pf-info-square-border > [data-pf-info-popover],
+	.pf-info-square-border-light > [data-pf-info-popover] {
+		border-radius: 0;
+	}
+	.pf-info-square-border-light > [data-pf-info-popover] {
+		box-shadow: none;
+	}
+}

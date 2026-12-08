@@ -642,6 +642,68 @@ def run_summary_case(browser, mobile):
 		context.close()
 
 
+
+def run_native_info_case(browser, mobile):
+	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
+	context.route('**/*', lambda route: route.continue_()
+		if urlparse(route.request.url).hostname in ('127.0.0.1', 'localhost', None)
+		else route.abort())
+	page = context.new_page()
+	url = origin + '/index.php?' + urlencode({
+		'title': 'Special:FormEdit', 'form': 'PFNativeInfo', 'target': 'PFLayoutTarget',
+		'useskin': skin, 'uselang': 'fr'
+	})
+	try:
+		response = page.goto(url, wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && mw.loader.getState('ext.pageforms.main') === 'ready'")
+		instances = page.locator('#pfForm .multipleTemplateList > .multipleTemplateInstance')
+		assert instances.count() == 3
+		def check_pairs(count):
+			pairs = instances.locator('button.pf-native-info-trigger').evaluate_all("""buttons => buttons.map(button => {
+				const id = button.getAttribute('popovertarget');
+				const panel = document.getElementById(id);
+				return { id, matches: document.querySelectorAll('[id="' + id + '"]').length,
+					local: panel?.parentElement === button.parentElement,
+					type: button.type, label: button.getAttribute('aria-label') };
+			})""")
+			assert len(pairs) == count * 2, pairs
+			assert len({p['id'] for p in pairs}) == len(pairs), pairs
+			assert all(p['matches'] == 1 and p['local'] and p['type'] == 'button' and p['label'] for p in pairs), pairs
+		check_pairs(3)
+		trigger = instances.first.locator('button.pf-native-info-trigger').first
+		panel = page.locator('[id="' + trigger.get_attribute('popovertarget') + '"]')
+		supported = page.evaluate("CSS.supports('selector(:popover-open)')")
+		if supported:
+			if mobile:
+				trigger.tap()
+			else:
+				trigger.focus()
+				trigger.press('Enter')
+			assert panel.evaluate("el => el.matches(':popover-open')")
+			assert panel.locator('a').count() == 1 and 'the guide' in panel.inner_text()
+			page.keyboard.press('Escape')
+			assert not panel.evaluate("el => el.matches(':popover-open')")
+		else:
+			assert panel.is_visible(), 'Older browser must retain readable help'
+		instances.nth(1).locator(':scope > .pf-instance-actions > .addAboveButton').click()
+		assert instances.count() == 4
+		check_pairs(4)
+		clone_trigger = instances.nth(1).locator('button.pf-native-info-trigger').first
+		clone_panel = page.locator('[id="' + clone_trigger.get_attribute('popovertarget') + '"]')
+		if supported:
+			clone_trigger.click()
+			assert clone_panel.evaluate("el => el.matches(':popover-open')")
+			assert not panel.evaluate("el => el.matches(':popover-open')")
+			page.keyboard.press('Escape')
+		assert 'smw-highlighter' not in page.locator('#pfForm').inner_html()
+		assert page.evaluate("mw.loader.getState('ext.smw.tooltip')") is None
+		print(json.dumps({'skin': skin, 'mobile': mobile, 'native_info': 'pass',
+			'popover_supported': supported, 'initial_and_cloned_pairs': 'pass'}))
+	finally:
+		context.close()
+
+
 with sync_playwright() as playwright:
 	engine = os.environ.get('PF_BROWSER', 'chromium')
 	if engine == 'firefox':
@@ -655,5 +717,6 @@ with sync_playwright() as playwright:
 			run_case(browser, mobile)
 			run_draft_case(browser, mobile)
 			run_summary_case(browser, mobile)
+			run_native_info_case(browser, mobile)
 	finally:
 		browser.close()
