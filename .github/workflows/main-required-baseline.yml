@@ -61,7 +61,7 @@
 				},
 				{
 					"name": "Verify reviewed graph deployment policy",
-					"run": "python3 tests/ci/testDeployCompatibleGraphRelease.py"
+					"run": "python3 tests/ci/testDeployCompatibleGraphRelease.py\npython3 tests/ci/testGraphReleaseTransition.py"
 				}
 			]
 		}
