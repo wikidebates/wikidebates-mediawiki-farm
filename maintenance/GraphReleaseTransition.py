@@ -201,8 +201,16 @@ def coordinate(state, manifest, record, load, save, private, operations):
 			record = advance(state, manifest, record, "selected", load, save)
 		if record["phase"] == "selected":
 			operations["accept"](record["hold_id"])
+			operations["verify_completed"]()
 			record = advance(state, manifest, record, "accepted", load, save)
-		operations["verify_completed"]()
+		else:
+			# After a crash following acceptance but before releasing the
+			# hold, the certificate may have expired. Reverify under the
+			# same approval rather than opening cron on stale evidence.
+			operations["verify_completed"]()
+			if exists(state / HOLD):
+				operations["accept"](record["hold_id"])
+				operations["verify_completed"]()
 		finish(state, manifest, record, load, save, private)
 	except BaseException:
 		if held and exists(state / HOLD):
