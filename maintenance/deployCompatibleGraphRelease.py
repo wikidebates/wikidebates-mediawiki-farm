@@ -10,9 +10,7 @@ import os
 from pathlib import Path
 import re
 import runpy
-import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -228,9 +226,9 @@ def main():
 				base.extend(["--" + language + "-" + option, settings[option]])
 				selectors[language].extend(["--" + option, settings[option]])
 
-	def run(label, command, env=None, timeout=None, input_bytes=None):
+	def run(label, command, env=None, timeout=None):
 		with (logs / (label + ".log")).open("xb") as out:
-			result = subprocess.run(command, cwd=mw, env=env, input=input_bytes, stdout=out,
+			result = subprocess.run(command, cwd=mw, env=env, stdout=out,
 				stderr=subprocess.STDOUT, pass_fds=(fd,), timeout=timeout)
 		require(result.returncode == 0, label + " failed; inspect private log")
 		return (logs / (label + ".log")).read_bytes()
@@ -265,15 +263,26 @@ def main():
 	# reader contract remains approved: the eligible diff has no server code
 	# or manifest changes. Keep its seal rather than creating a planned outage.
 	# On failure, cron may renew only that same independently approved runtime.
-	if target != farm_before:
-		run("checkout-farm", ["git", "-c", "submodule.recurse=false", "merge", "--ff-only",
-			"--no-overwrite-ignore", target])
-	if core_target != core_before:
-		run("checkout-core", ["git", "submodule", "update", "--checkout", "--no-fetch", "--", CORE])
-	clean()
-	require(git(mw, "rev-parse", "HEAD").decode().strip() == target and
-		git(core, "rev-parse", "HEAD").decode().strip() == core_target, "Installed tree differs from plan")
-	observe("after")
+	try:
+		if target != farm_before:
+			run("checkout-farm", ["git", "-c", "submodule.recurse=false", "merge", "--ff-only",
+				"--no-overwrite-ignore", target])
+		if core_target != core_before:
+			run("checkout-core", ["git", "submodule", "update", "--checkout", "--no-fetch", "--", CORE])
+		clean()
+		require(git(mw, "rev-parse", "HEAD").decode().strip() == target and
+			git(core, "rev-parse", "HEAD").decode().strip() == core_target, "Installed tree differs from plan")
+		observe("after")
+	except (RuntimeError, ValueError, OSError, KeyError, subprocess.SubprocessError):
+		# An unexpected runtime or mixed checkout must not leave the old
+		# certificate live. Only the deployed exact-owned revocation path
+		# may close it; never rewrite a contract or restore SQL from history.
+		try:
+			run("revoke-after-drift", base + ["--reviewed-checkpoint-seconds", "0", "--confirm", "revoke-reviewed-graph"])
+			print("CHECKPOINTS=REVOKED_AFTER_DRIFT", flush=True)
+		except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+			print("CHECKPOINT_REVOCATION=CHECK_PRIVATE_LOG", file=sys.stderr, flush=True)
+		raise
 	raw = run("renew", base + ["--reviewed-checkpoint-seconds", "300", "--confirm",
 		"maintain-reviewed-graph", *MAINTENANCE_OPTIONS])
 	require(published(raw, int(time.time())), "Both certificates must be renewed")
