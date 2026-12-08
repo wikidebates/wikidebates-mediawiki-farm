@@ -26,6 +26,27 @@ namespace MediaWiki\Extension\MinervaFileCache {
 	}
 }
 
+namespace MediaWiki\Extension\Wikidebates\ArgumentGraph {
+	class GraphReadReview {
+		public static function enabled(): bool { return $GLOBALS['reviewedPrewarm'] ?? false; }
+	}
+	class GraphRenderCache {
+		public static function enabled(): bool { return GraphReadReview::enabled(); }
+	}
+}
+
+namespace MediaWiki\Extension\Wikidebates\Reading {
+	// Integration with the actual SQL proof and disk store is exercised in
+	// Core's disposable MariaDB/HTTP tests. This fixture checks CLI routing.
+	class GraphHtmlCache {
+		public static function prewarmLocalHit($title, int $id, int $revision, string $touched,
+			string $skin, string $url, string $userAgent): bool {
+			$GLOBALS['reviewedLocalChecks'][] = [$id, $revision, $touched, $skin, $url, $userAgent];
+			return $GLOBALS['reviewedLocalHit'] ?? false;
+		}
+	}
+}
+
 namespace {
 	define('SMW_NS_PROPERTY', 102);
 	define('SMW_NS_CONCEPT', 108);
@@ -57,7 +78,10 @@ namespace {
 			return [
 				'Server' => 'https://fr.example.test', 'LanguageCode' => 'fr',
 				'MinervaFileCacheEnabled' => true, 'UseFileCache' => true,
-				'MinervaFileCacheDebugHeaders' => true, 'MinervaFileCacheDirectory' => $this->directory
+				'MinervaFileCacheDebugHeaders' => true, 'MinervaFileCacheDirectory' => $this->directory,
+				'WikidebatesNativeGraphReadReview' => ['fixture' => true],
+				'WikidebatesNativeGraphHtmlCacheReuse' => true,
+				'CacheEpoch' => '20200101000000', 'MinervaFileCacheEpoch' => '1'
 			][$key];
 		}
 	}
@@ -105,7 +129,9 @@ namespace {
 				if (($GLOBALS['prewarmRetryOnceUrl'] ?? null) === $this->url) { return '0'; }
 				if (($GLOBALS['prewarmFailUrl'] ?? null) === $this->url) { return '718'; }
 			}
-			return $name === 'X-Minerva-File-Cache' && $this->status === 200 ? 'MISS' : null;
+			$cacheHeader = ($GLOBALS['reviewedPrewarm'] ?? false) ?
+				'X-Wikidebates-Graph-HTML-Cache' : 'X-Minerva-File-Cache';
+			return $name === $cacheHeader && $this->status === 200 ? 'MISS' : null;
 		}
 	}
 
@@ -146,7 +172,7 @@ namespace {
 			$this->primaryDb->pages[] = (object)[
 				'page_id' => $id, 'page_namespace' => $namespace,
 				'page_title' => $title, 'page_is_redirect' => 0,
-				'page_content_model' => $model
+				'page_content_model' => $model, 'page_latest' => 101, 'page_touched' => '20260101000000'
 			];
 		}
 		public function getMainConfig(): TestPrewarmConfig { return $this->config; }
@@ -366,6 +392,40 @@ namespace {
 			checkPrewarmCli(str_contains($e->getMessage(), '--page-id cannot be combined'),
 				'Per-page mode refuses incompatible global checkpoint');
 		}
+
+		$GLOBALS['prewarmServices']->appendPrimaryPage(12, 0, 'Reviewed_argument', 'wikitext');
+		$GLOBALS['reviewedPrewarm'] = true;
+		$GLOBALS['reviewedLocalHit'] = true;
+		$GLOBALS['reviewedLocalChecks'] = [];
+		$GLOBALS['prewarmRequests'] = [];
+		$GLOBALS['prewarmOutput'] = [];
+		foreach (['android', 'iphone'] as $device) {
+			$runner = new PrewarmMinervaFileCache();
+			$runner->setOptions(['page-id' => '12', 'device' => $device, 'skip-valid' => true, 'delay-ms' => '250']);
+			checkPrewarmCli($runner->execute() === true, 'Reviewed local targeted command completes');
+			checkPrewarmCli(end($GLOBALS['reviewedLocalChecks']) === [
+				12, 101, '20260101000000', 'minerva', 'https://fr.example.test/wiki/Reviewed_argument',
+				Prewarm::userAgent($device)
+			], 'Exact mobile device variant and PRIMARY identity sent to Core');
+		}
+		checkPrewarmCli(count($GLOBALS['prewarmRequests']) === 0 &&
+			count($GLOBALS['reviewedLocalChecks']) === 2 &&
+			str_contains(implode('', $GLOBALS['prewarmOutput']), '"LOCAL_HIT":1'),
+			'Both reviewed local hits avoid HTTP');
+		$GLOBALS['reviewedLocalHit'] = false;
+		$GLOBALS['prewarmOutput'] = [];
+		$runner = new PrewarmMinervaFileCache();
+		$runner->setOptions(['page-id' => '12', 'skip-valid' => true, 'delay-ms' => '250']);
+		checkPrewarmCli($runner->execute() === true && count($GLOBALS['prewarmRequests']) === 1 &&
+			str_contains(implode('', $GLOBALS['prewarmOutput']), '"MISS":1'),
+			'Unadmitted reviewed local snapshot uses the normal HTTP diagnostic');
+		$GLOBALS['reviewedLocalHit'] = true;
+		$runner = new PrewarmMinervaFileCache();
+		$runner->setOptions(['page-id' => '12', 'delay-ms' => '250']);
+		checkPrewarmCli($runner->execute() === true && count($GLOBALS['prewarmRequests']) === 2 &&
+			count($GLOBALS['reviewedLocalChecks']) === 3,
+			'Without explicit skip-valid the command still issues HTTP');
+		unset($GLOBALS['reviewedPrewarm'], $GLOBALS['reviewedLocalHit']);
 
 		echo json_encode(['assertions'=>$GLOBALS['assertions'],'result'=>'PASS']) . "\n";
 	} finally {
