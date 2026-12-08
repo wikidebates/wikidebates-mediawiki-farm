@@ -435,6 +435,6 @@ test.each( [ [ 'arguments', ';' ], [ 'arguments', '@@@' ], [ 'debates', ';' ] ] 
 		element.removeAttr( 'maxvalues' );
 		new pageforms.select2.tokens().apply( element );
 		widget = element.data( 'select2' );
-		expect( widget.options.get( 'tokenSeparators' ) ).toEqual( [ delimiter ] );
+		expect( widget.options.get( 'tokenSeparators' ) ).toBe( delimiter );
 	}
 );
