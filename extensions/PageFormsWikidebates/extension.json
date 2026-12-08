@@ -180,7 +180,8 @@
 			"scripts": [
 				"libs/PF_summaryDiff.js",
 				"libs/PF_summaryFormat.js",
-				"libs/PF_summarySnapshots.js"
+				"libs/PF_summarySnapshots.js",
+				"libs/PF_editSummary.js"
 			],
 			"dependencies": [
 				"ext.pageforms.editstate"
@@ -229,6 +230,7 @@
 			],
 			"dependencies": [
 				"ext.pageforms.editstate",
+				"ext.pageforms.summary",
 				"mediawiki.util",
 				"mediawiki.api",
 				"mediawiki.action.edit"
