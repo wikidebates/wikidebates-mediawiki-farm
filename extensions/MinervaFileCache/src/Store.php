@@ -44,9 +44,16 @@ class Store {
 	}
 
 	/** Validate entries consistently for ordinary reads and fragment fallback. */
+	private static function proofMatches(?array $proof, mixed $body): bool {
+		return is_string($body) && is_array($proof) && count($proof) === 2 &&
+			is_array($proof['stamp'] ?? null) && is_string($proof['body_sha256'] ?? null) &&
+			hash_equals($proof['body_sha256'], hash('sha256', $body));
+	}
+
 	private function validEntry(?array $entry, string $generation, array $identity): bool {
 		if (($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1') {
 			if (!is_array($entry['reviewed_proof'] ?? null) ||
+				!self::proofMatches($entry['reviewed_proof'], $entry['body'] ?? null) ||
 				!is_int($entry['expires'] ?? null) || $entry['expires'] <= time()) {
 				return false;
 			}
@@ -166,7 +173,7 @@ class Store {
 		string $body, array $headers, int $expires = PHP_INT_MAX, bool $initialize = false,
 		?array $reviewedProof = null): bool {
 		$reviewed = ($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1';
-		if ($reviewed !== ($reviewedProof !== null)) { return false; }
+		if ($reviewed !== ($reviewedProof !== null) || ($reviewed && !self::proofMatches($reviewedProof, $body))) { return false; }
 		if (strlen($body) > $this->maxBytes) { return false; }
 		$dir = $this->pageDirectory($page);
 		$created = time();
@@ -281,6 +288,9 @@ class Store {
 					$entry = $this->decode($path);
 					$expires = is_int($entry['expires'] ?? null) && is_int($entry['created'] ?? null)
 						? $this->expiresAt($entry['created']) : 0;
+					if (is_array($entry['reviewed_proof'] ?? null)) {
+						$expires = min($expires, (int)($entry['expires'] ?? 0));
+					}
 					if ($expires <= $now) {
 						$count += (int)@unlink($path);
 					} else {

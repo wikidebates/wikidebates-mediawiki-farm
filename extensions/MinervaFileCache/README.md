@@ -583,3 +583,25 @@ restent utilisables tant que leur identité de page est valide et que le TTL
 n'est pas configuré. Le cache Lecture applique séparément son éventuel TTL.
 Quand Wikidebates est chargé, le lecteur peut réutiliser ces fichiers après le
 cache natif Vector ; l’extension reste installable et utilisable seule.
+
+### Reviewed native graph HTML boundary (disabled by default)
+
+When Wikidebates Core explicitly enables its reviewed native graph
+HTML path, the farm's ordinary Article and Minerva boundaries delegate
+to the same proof-aware adapter. A refusal never falls back to the
+legacy full HTML file. The legacy outage path is refused in reviewed
+graph mode. The shared private Minerva store uses a separate identity
+format and variant domain for reviewed Vector/Minerva entries. Their
+body and SHA-256 proof are published together under the same generation
+lock, and their exact parser deadline remains mandatory even when the
+legacy file TTL is zero. This storage integrity check is not SQL or
+permission authority: Core must validate the full witness on every hit.
+
+HTTP transport is private, no-store and zero age, with early 304
+disabled; this does not remove another extension's local cache veto.
+Legacy Minerva and Vector behavior stays unchanged when the reviewed
+mode is off. Review the paired Core implementation and run actual
+FR/EN HTTP integration before enabling either setting. With TTL zero,
+expired proof-bearing files remain on disk until overwrite or ordinary
+purge; this does not authorize replay. A bounded cleanup policy for that
+case still needs review.

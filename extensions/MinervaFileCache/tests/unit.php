@@ -61,6 +61,63 @@ try {
 		'Pre-existing page remains writable without first-publication mode');
 
 
+	// Reviewed HTML is a separate identity domain with an exact proof
+	// deadline even when ordinary files have no age-driven expiry.
+	$reviewStore = new Store($dir, 'reviewed-wiki', 0, 4096);
+	$reviewIdentity = ['format' => 'WikidebatesReviewedGraphHTML-1', 'revision' => 1,
+		'touched' => '20261022000000', 'skin' => 'vector-2022'];
+	$reviewBody = 'EXACT_REVIEWED_HTML';
+	$proof = ['stamp' => ['epoch' => 7], 'body_sha256' => hash('sha256', $reviewBody)];
+	$reviewSnapshot = $reviewStore->readIfPresent('Reviewed', 'vector', $reviewIdentity);
+	$deadline = time() + 40;
+	check(!$reviewStore->publish('Reviewed', 'vector', $reviewIdentity, $reviewSnapshot['generation'],
+		$reviewBody, [], $deadline, true), 'Reviewed format refuses unproved publication');
+	check(!$reviewStore->publish('Reviewed', 'vector', $identity, $reviewSnapshot['generation'],
+		$reviewBody, [], $deadline, true, $proof), 'Legacy format cannot carry reviewed proof');
+	check(!$reviewStore->publish('Reviewed', 'vector', $reviewIdentity, $reviewSnapshot['generation'],
+		'OTHER_BYTES', [], $deadline, true, $proof), 'Proof cannot be attached to a different body');
+	check($reviewStore->publish('Reviewed', 'vector', $reviewIdentity, $reviewSnapshot['generation'],
+		$reviewBody, [], $deadline, true, $proof), 'Reviewed body and proof published atomically');
+	$reviewHit = $reviewStore->read('Reviewed', 'vector', $reviewIdentity)['entry'];
+	check($reviewHit['body'] === $reviewBody && $reviewHit['reviewed_proof'] === $proof &&
+		$reviewHit['expires'] === $deadline, 'Exact body, proof and deadline round trip');
+	check($reviewStore->read('Reviewed', 'vector', $identity)['entry'] === null,
+		'Legacy read never replays reviewed HTML');
+	check($reviewStore->read('Reviewed', 'minerva', $reviewIdentity)['entry'] === null,
+		'Desktop and mobile variants stay isolated');
+	$reviewPath = glob($dir . '/' . hash('sha256', 'reviewed-wiki') . '/*/*/*.cache')[0];
+	$forged = $reviewHit;
+	$forged['body'] = 'OTHER_BYTES';
+	file_put_contents($reviewPath, gzencode(json_encode($forged), 3));
+	check($reviewStore->read('Reviewed', 'vector', $reviewIdentity)['entry'] === null,
+		'Corrupt stored body fails proof binding');
+	$forged = $reviewHit;
+	$forged['expires'] = time() - 1;
+	file_put_contents($reviewPath, gzencode(json_encode($forged), 3));
+	check($reviewStore->read('Reviewed', 'vector', $reviewIdentity)['entry'] === null,
+		'Reviewed proof deadline remains enforced with TTL zero');
+	$reviewStore->invalidate('Reviewed');
+	check(!$reviewStore->publish('Reviewed', 'vector', $reviewIdentity, $reviewSnapshot['generation'],
+		$reviewBody, [], $deadline, false, $proof), 'Old proof cannot override a page purge');
+
+	$privateHeaders = ['Content-Type: text/html; charset=UTF-8', 'Cache-Control: private, no-store, max-age=0',
+		'Vary: Cookie, User-Agent, Accept-Encoding'];
+	foreach (['vector', 'vector-2022', 'minerva'] as $skin) {
+		$html = '<html><body class="mw-page skin-' . $skin . '">' . str_repeat('x', 600) . '</body></html>';
+		check(is_array(ResponsePolicy::headersForReviewedStorage($html, $privateHeaders, $skin)),
+			'Reviewed exact private transport supports ' . $skin);
+		check(ResponsePolicy::headersForReviewedStorage($html, ['Content-Type: text/html'], $skin) === null,
+			'Reviewed response must explicitly forbid upstream reuse');
+		check(ResponsePolicy::headersForReviewedStorage($html, [...$privateHeaders, 'Set-Cookie: x=1'], $skin) === null,
+			'Reviewed response with cookie must not be stored');
+		check(ResponsePolicy::headersForReviewedStorage($html, [...$privateHeaders, 'Vary: X-Unknown'], $skin) === null,
+			'Unknown variation refuses reviewed storage');
+		check(ResponsePolicy::headersForReviewedStorage(str_replace('<body', '<body nonce="abc"', $html),
+			$privateHeaders, $skin) === null, 'Nonce-bearing reviewed HTML is never stored');
+	}
+	check(ResponsePolicy::headersForStorage('<html><body class="skin-minerva">' . str_repeat('x', 600) .
+		'</body></html>', $privateHeaders) === null, 'Legacy Minerva still refuses no-store responses');
+
 	$first = $store->read('A', 'android', $identity);
 	check($first['entry'] === null, 'Cold read misses');
 	$fill = $store->startFill('A');

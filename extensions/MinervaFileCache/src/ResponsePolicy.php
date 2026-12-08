@@ -18,7 +18,7 @@ class ResponsePolicy {
 	private static function validate(string $html, array $lines, string $skin, bool $reviewed,
 		?string &$reason): ?array {
 		$reject = static function (string $why) use (&$reason) { $reason = $why; return null; };
-		if (strlen($html) < 512 || !preg_match('/<body[^>]*class="[^"]*\bskin-' . preg_quote($skin, '/') . '\b/', $html) ||
+		if (strlen($html) < 512 || !preg_match('/<body[^>]*class="[^"]*\bskin-' . preg_quote($skin, '/') . '(?=[\s"])/', $html) ||
 			!str_contains($html, '</html>')) { return $reject('html'); }
 		if (preg_match('/<[^>]+\bnonce\s*=/i', $html)) { return $reject('nonce'); }
 		$replay = ['content-type', 'content-language', 'vary', 'link', 'x-frame-options',
