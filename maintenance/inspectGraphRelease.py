@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import shlex
 import stat
 import subprocess
 import sys
@@ -93,6 +94,10 @@ def stable_pair(first, second):
 
 
 def read_event(path, kind):
+	info = path.lstat()
+	require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1 and
+		stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4 * 1024 * 1024,
+		"Invalid private event file")
 	rows = D["structured_events"](path.read_bytes(), kind)
 	require(len(rows) == 1, "Missing or ambiguous " + kind + " event")
 	return rows[0]
@@ -106,7 +111,7 @@ def check_installation(launcher, review, path, event):
 	require(launcher["shared_review_matches"](path, review, event), "Shared descriptor differs")
 
 
-def renewal_sample(folder, load, reviews, launcher, since):
+def renewal_sample(folder, load, reviews, paths, launcher, since):
 	"""Return a successful ordinary bilingual pass, not a handoff or revocation."""
 	if not STAMP.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
 		return None
@@ -129,7 +134,8 @@ def renewal_sample(folder, load, reviews, launcher, since):
 			return None
 		preflight = read_event(folder / (lang + "-preflight.jsonl"), "preflight")
 		if preflight.get("ready") is not True or preflight.get("database_sha256") != reviews[lang]["database_sha256"] or \
-			not launcher["reviewed_runtime_matches"](reviews[lang], preflight):
+			not launcher["reviewed_runtime_matches"](reviews[lang], preflight) or \
+			not launcher["shared_review_matches"](paths[lang], reviews[lang], preflight):
 			return None
 		event = read_event(folder / (lang + "-maintain-reviewed.jsonl"), "maintained")
 		seal = event.get("reviewed_maintenance_checkpoint", {})
@@ -165,9 +171,12 @@ def cron_runner(crontab, state):
 		if len(fields) != 6 or fields[:5] != ["*"] * 5:
 			continue
 		command = fields[5]
-		match = re.fullmatch(r"/bin/sh ([A-Za-z0-9_./-]+)", command)
-		if match:
-			path = Path(match[1])
+		try:
+			argv = shlex.split(command)
+		except ValueError:
+			continue
+		if len(argv) == 2 and argv[0] == "/bin/sh":
+			path = Path(argv[1])
 			if path.parent == state and path.name.endswith(".sh"):
 				info = path.lstat()
 				require(path.resolve() == path and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
@@ -232,7 +241,7 @@ def main():
 			samples = []
 			for folder in (state / "maintenance-runs").iterdir():
 				try:
-					sample = renewal_sample(folder, load, reviews, launcher, since)
+					sample = renewal_sample(folder, load, reviews, paths, launcher, since)
 					if sample:
 						samples.append(sample)
 				except (OSError, RuntimeError, ValueError, KeyError):
@@ -242,7 +251,7 @@ def main():
 				require(subprocess.check_output(["crontab", "-l"]) == cron and cron_runner(cron, state) == runner,
 					"Cron runner changed during observation")
 				unchanged(pair)
-				print(json.dumps({"periodic_renewal_evidence": group, "manual_invocations_excluded_by_operator": True}))
+				print(json.dumps({"periodic_renewal_evidence": group, "requires_no_simultaneous_manual_invocations": True}))
 				print("CRON=THREE_FRESH_ORDINARY_RENEWALS", flush=True)
 				return 0
 			time.sleep(min(5, max(0, deadline - time.monotonic())))
