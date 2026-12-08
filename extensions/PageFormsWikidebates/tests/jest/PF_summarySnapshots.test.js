@@ -169,3 +169,73 @@ test( 'nested lists contribute content without duplicating their fields in the p
 	expect( compare( before, rules )[ 0 ].operations.map( ( item ) => item.type ) ).toEqual( [ 'modify' ] );
 	expect( $outer.children() ).toHaveLength( 1 );
 } );
+
+test( 'a derived field is ignored only while its exact value is marked by the declared controller', () => {
+	const $row = row( 'A', '0a' );
+	list( $row );
+	const rules = [ Object.assign( {}, instanceRule, { derivedSelector: 'textarea' } ) ];
+	const before = capture( rules );
+	$row.find( 'textarea' ).val( 'Automatic title' ).attr( 'data-pf-summary-derived', 'Automatic title' );
+	expect( compare( before, rules ) ).toEqual( [] );
+	$row.find( 'textarea' ).val( 'Custom title' );
+	expect( compare( before, rules )[ 0 ].operations.map( ( change ) => change.type ) ).toEqual( [ 'modify' ] );
+	$row.find( 'textarea' ).attr( 'data-pf-summary-derived', 'Custom title' );
+	expect( compare( before, [ instanceRule ] )[ 0 ].operations.map( ( change ) => change.type ) ).toEqual( [ 'modify' ] );
+} );
+
+function moveSetup( ...names ) {
+	const left = list( ...names.map( ( name, index ) => row( name, index + 'a', 'body' ) ) )
+		.attr( 'data-pf-template', 'Item' ).addClass( 'left' );
+	const right = list().attr( 'data-pf-template', 'Other' ).addClass( 'right' );
+	const rules = [
+		Object.assign( {}, instanceRule, { id: 'left', selector: '.left', label: 'left', moveGroup: 'roles' } ),
+		Object.assign( {}, instanceRule, { id: 'right', selector: '.right', label: 'right', moveGroup: 'roles' } )
+	];
+	function destination( name, text = 'body' ) {
+		const $row = row( name, '0b', text );
+		$row.find( '[name]' ).each( function () { this.name = this.name.replace( /^Item/, 'Other' ); } );
+		return $row.appendTo( right );
+	}
+	return { left, right, rules, destination };
+}
+
+test( 'a unique unchanged record moving between declared roles is reported once, before replacement inference', () => {
+	const { left, rules, destination } = moveSetup( 'A', 'B' );
+	const before = capture( rules );
+	left.children().first().remove();
+	destination( 'A' );
+	row( 'C', '9b' ).prependTo( left );
+	const changes = compare( before, rules );
+	expect( changes.map( ( group ) => group.operations.map( ( change ) => change.type ) ) ).toEqual( [ [ 'add' ], [ 'move' ] ] );
+	expect( changes[ 1 ].operations[ 0 ] ).toMatchObject( { from: 'left', to: 'right', after: { key: 'A' } } );
+} );
+
+test( 'a duplicated identity never establishes a cross-role move', () => {
+	const { left, rules, destination } = moveSetup( 'A', 'A' );
+	const before = capture( rules );
+	left.children().first().remove();
+	destination( 'A' );
+	expect( compare( before, rules ).map( ( group ) => group.operations.map( ( change ) => change.type ) ) )
+		.toEqual( [ [ 'remove' ], [ 'add' ] ] );
+} );
+
+test( 'a moved record with a different payload is not silently described as a pure move', () => {
+	const { left, rules, destination } = moveSetup( 'A' );
+	const before = capture( rules );
+	left.children().first().remove();
+	destination( 'A', 'changed' );
+	expect( compare( before, rules ).map( ( group ) => group.operations.map( ( change ) => change.type ) ) )
+		.toEqual( [ [ 'remove' ], [ 'add' ] ] );
+} );
+
+test( 'an empty placeholder and ordered label fallbacks are opt-in', () => {
+	const $list = list( row( '', '0a' ), row( 'A', '1a', 'Book title' ) );
+	const rules = [ Object.assign( {}, instanceRule, {
+		ignoreEmptyInstances: true, labelSelectors: [ '.missing', 'textarea', '.key' ]
+	} ) ];
+	const before = capture( rules );
+	expect( before[ 0 ].value ).toHaveLength( 1 );
+	expect( before[ 0 ].value[ 0 ].label ).toBe( 'Book title' );
+	$list.children().first().remove();
+	expect( compare( before, rules ) ).toEqual( [] );
+} );
