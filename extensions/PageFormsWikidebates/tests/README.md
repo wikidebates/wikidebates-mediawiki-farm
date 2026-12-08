@@ -365,3 +365,12 @@ An incomplete inventory fails explicitly. This is a lexical audit, not a
 proof of runtime behavior: dynamic expansion, content outside these
 namespaces, and historical ParserOutput/full HTML caches are not covered.
 Do not use the report to edit or purge production automatically.
+
+The audit also makes one public siteinfo request per wiki and reports only
+SMW presence/absence/unknown and PageForms identity, never the full registry.
+Incomplete or unexpected extension metadata cannot establish absence.
+The ordinary PR job is observational: a successful lexical inventory does
+not imply SMW is unloaded. For a release check, run the workflow with
+require_smw_disabled enabled (or pass --require-smw-disabled to the script).
+Both registries must report absence; this still does not establish that
+historical caches or all runtime paths are migrated. All requests are GET.

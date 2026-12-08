@@ -1,7 +1,16 @@
 {
 	"name": "Public native form help source inventory",
 	"on": {
-		"workflow_dispatch": {},
+		"workflow_dispatch": {
+			"inputs": {
+				"require_smw_disabled": {
+					"description": "Require SMW absent in both public extension registries (cutover check)",
+					"required": false,
+					"type": "boolean",
+					"default": false
+				}
+			}
+		},
 		"pull_request": {
 			"paths": [
 				".github/workflows/pageforms-native-help-audit.yml",
@@ -28,8 +37,11 @@
 					"run": "python3 tests/ci/publicNativeHelpAudit.py --self-test"
 				},
 				{
-					"name": "Inspect public FR and EN technical sources (GET only)",
-					"run": "python3 tests/ci/publicNativeHelpAudit.py"
+					"name": "Inspect public FR and EN technical sources and extension status (GET only)",
+					"run": "set -euo pipefail\nargs=()\nif [[ \"$REQUIRE_SMW_DISABLED\" == 1 ]]; then args+=(--require-smw-disabled); fi\npython3 tests/ci/publicNativeHelpAudit.py \"${args[@]}\"",
+					"env": {
+						"REQUIRE_SMW_DISABLED": "${{ inputs.require_smw_disabled && '1' || '0' }}"
+					}
 				}
 			]
 		}

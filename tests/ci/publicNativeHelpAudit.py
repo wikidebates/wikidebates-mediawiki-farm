@@ -35,13 +35,11 @@ def inspect(source):
     return dict(sorted(counts.items()))
 
 
-def read_batch(language, namespace, continuation):
-    params = {
-        'action': 'query', 'generator': 'allpages', 'gapnamespace': namespace,
-        'gaplimit': 50, 'prop': 'revisions', 'rvprop': 'ids|content',
-        'rvslots': 'main', 'formatversion': 2, 'format': 'json', 'maxlag': 5,
-        **continuation,
-    }
+def read_api(language, params):
+    if language not in ('fr', 'en'):
+        raise ValueError('Unexpected wiki language')
+    params = {**params, 'formatversion': 2, 'format': 'json', 'maxlag': 5,
+              'maxage': 0, 'smaxage': 0}
     request = Request(
         'https://' + language + '.wikidebates.org/w/api.php?' + urlencode(params),
         headers={
@@ -57,6 +55,39 @@ def read_batch(language, namespace, continuation):
     if 'error' in result:
         raise RuntimeError('API returned ' + str(result['error'].get('code', 'unknown error')))
     return result
+
+
+def read_batch(language, namespace, continuation):
+    return read_api(language, {
+        'action': 'query', 'generator': 'allpages', 'gapnamespace': namespace,
+        'gaplimit': 50, 'prop': 'revisions', 'rvprop': 'ids|content',
+        'rvslots': 'main', **continuation,
+    })
+
+
+def extension_status(language, fetch=read_api):
+    # Public siteinfo is a bounded observation of extension registration,
+    # not proof that all runtime paths or historical caches are migrated.
+    result = fetch(language, {
+        'action': 'query', 'meta': 'siteinfo', 'siprop': 'general|extensions',
+    })
+    query = result.get('query', {})
+    extensions = query.get('extensions')
+    generator = query.get('general', {}).get('generator', '')
+    if ('error' in result or 'warnings' in result or 'continue' in result
+            or not isinstance(generator, str) or not generator.startswith('MediaWiki ')
+            or not isinstance(extensions, list) or not extensions
+            or any(not isinstance(item, dict) or not isinstance(item.get('name'), str)
+                   or not item['name'].strip() for item in extensions)):
+        raise ValueError('Incomplete public extension inventory')
+    names = {re.sub(r'[^a-z0-9]', '', item['name'].lower()) for item in extensions}
+    if not names.intersection({'pageformswikidebates', 'pageforms'}):
+        raise ValueError('Expected PageForms extension missing from inventory')
+    return {
+        'language': language,
+        'smw': 'present' if 'semanticmediawiki' in names else 'absent',
+        'pageforms': 'wikidebates' if 'pageformswikidebates' in names else 'upstream',
+    }
 
 
 def inventory(language, namespace, fetch=read_batch):
@@ -120,17 +151,50 @@ def self_test():
     assert not inventory('en', 10, truncated)['complete']
 
 
+    def siteinfo(names, **extra):
+        return {'query': {'general': {'generator': 'MediaWiki 1.43.12'},
+                          'extensions': [{'name': name} for name in names]}, **extra}
+    for name in ('Semantic MediaWiki', 'SemanticMediaWiki'):
+        assert extension_status('fr', lambda *_: siteinfo(
+            ['PageForms Wikidebates', name]))['smw'] == 'present'
+    assert extension_status('en', lambda *_: siteinfo(
+        ['PageForms Wikidebates', 'MobileFrontend'])) == {
+            'language': 'en', 'smw': 'absent', 'pageforms': 'wikidebates',
+        }
+    for invalid in (siteinfo([]), siteinfo(['MobileFrontend']),
+                    siteinfo(['PageForms'], warnings={'siteinfo': 'partial'}),
+                    siteinfo(['PageForms'], **{'continue': {'continue': '-||'}}),
+                    {'query': {'extensions': [{'name': 'PageForms'}]}}):
+        try:
+            extension_status('fr', lambda *_: invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Incomplete siteinfo cannot establish SMW absence')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--require-smw-disabled', action='store_true',
+                        help='Fail unless both public registries report SMW absent')
     args = parser.parse_args()
     self_test()
     if args.self_test:
         print('Native-help lexical and coverage checks passed')
         return
     incomplete = False
-    # Public technical sources only. At most 32 sequential GET requests.
+    smw_absent = True
+    # Public technical sources and extension registration only.
+    # At most 34 sequential GET requests.
     for language in ('fr', 'en'):
+        try:
+            status = extension_status(language)
+        except Exception as error:
+            status = {'language': language, 'smw': 'unknown',
+                      'error_type': type(error).__name__}
+        smw_absent &= status['smw'] == 'absent'
+        print('SMW_STATUS ' + json.dumps(status, ensure_ascii=False))
         for namespace in (106, 10):
             try:
                 row = inventory(language, namespace)
@@ -141,6 +205,8 @@ def main():
             print('HELP_INVENTORY ' + json.dumps(row, ensure_ascii=False))
     if incomplete:
         raise SystemExit('Incomplete source inventory; do not infer SMW removal readiness')
+    if args.require_smw_disabled and not smw_absent:
+        raise SystemExit('SMW absence not established for both public wikis')
 
 
 if __name__ == '__main__':
