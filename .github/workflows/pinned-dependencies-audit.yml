@@ -17,7 +17,12 @@
 				".github/workflows/pinned-dependencies-audit.yml",
 				"extensions/*",
 				"skins/*",
-				"extensions/CrawlerProtection/build"
+				"extensions/CrawlerProtection/build",
+				"includes/Defines.php",
+				".github/workflows/mediawiki-patch-release.yml",
+				"tests/ci/prepareMediaWikiRelease.py",
+				"tests/ci/testPrepareMediaWikiRelease.py",
+				"tests/ci/notifyMediaWikiRelease.py"
 			]
 		},
 		"push": {
@@ -33,7 +38,12 @@
 				".github/workflows/pinned-dependencies-audit.yml",
 				"extensions/*",
 				"skins/*",
-				"extensions/CrawlerProtection/build"
+				"extensions/CrawlerProtection/build",
+				"includes/Defines.php",
+				".github/workflows/mediawiki-patch-release.yml",
+				"tests/ci/prepareMediaWikiRelease.py",
+				"tests/ci/testPrepareMediaWikiRelease.py",
+				"tests/ci/notifyMediaWikiRelease.py"
 			]
 		}
 	},
@@ -125,6 +135,17 @@
 				"group": "upstream-watch-issue-78",
 				"cancel-in-progress": false
 			}
+		},
+		"mediawiki-release": {
+			"name": "Stable MediaWiki patch release",
+			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (vars.DEPLOYMENT_MODE == 'active' || vars.DEPLOYMENT_MODE == 'pilot')",
+			"permissions": {
+				"contents": "read",
+				"pull-requests": "read",
+				"checks": "read",
+				"issues": "write"
+			},
+			"uses": "./.github/workflows/mediawiki-patch-release.yml"
 		}
 	}
 }

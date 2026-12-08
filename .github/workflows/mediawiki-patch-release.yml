@@ -1,0 +1,203 @@
+{
+	"name": "MediaWiki stable patch releases",
+	"on": {
+		"pull_request": {
+			"paths": [
+				"tests/ci/prepareMediaWikiRelease.py",
+				"tests/ci/testPrepareMediaWikiRelease.py",
+				"tests/ci/notifyMediaWikiRelease.py",
+				".github/workflows/mediawiki-patch-release.yml",
+				".github/workflows/pinned-dependencies-audit.yml"
+			]
+		},
+		"workflow_call": {}
+	},
+	"permissions": {
+		"contents": "read",
+		"pull-requests": "read"
+	},
+	"concurrency": {
+		"group": "mediawiki-patch-${{ github.ref }}",
+		"cancel-in-progress": false
+	},
+	"jobs": {
+		"test": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 5,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"run": "python3 -m py_compile tests/ci/prepareMediaWikiRelease.py tests/ci/notifyMediaWikiRelease.py\npython3 tests/ci/testPrepareMediaWikiRelease.py"
+				}
+			]
+		},
+		"prepare": {
+			"needs": "test",
+			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (vars.DEPLOYMENT_MODE == 'active' || vars.DEPLOYMENT_MODE == 'pilot')",
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 30,
+			"environment": "deployment-coordinator",
+			"outputs": {
+				"current": "${{ steps.detect.outputs.current }}",
+				"target": "${{ steps.detect.outputs.target }}",
+				"pr": "${{ steps.publish.outputs.pr || steps.detect.outputs.pr }}"
+			},
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"ref": "main",
+						"persist-credentials": false,
+						"submodules": false,
+						"fetch-depth": 1
+					}
+				},
+				{
+					"name": "Detect latest stable 1.43 patch",
+					"id": "detect",
+					"env": {
+						"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"
+					},
+					"run": "cp tests/ci/prepareMediaWikiRelease.py \"$RUNNER_TEMP/wd-mediawiki-release.py\"\npython3 \"$RUNNER_TEMP/wd-mediawiki-release.py\" discover"
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"if": "steps.detect.outputs.build == 'true'",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, calendar, fileinfo, iconv, simplexml, curl, pdo_sqlite, sqlite3, mysqli",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Prepare exact official delta without write credentials",
+					"id": "candidate",
+					"if": "steps.detect.outputs.build == 'true'",
+					"env": {
+						"CURRENT": "${{ steps.detect.outputs.current }}",
+						"TARGET": "${{ steps.detect.outputs.target }}",
+						"BASE": "${{ steps.detect.outputs.base }}",
+						"OLD_TAG": "${{ steps.detect.outputs.old_tag }}",
+						"NEW_TAG": "${{ steps.detect.outputs.new_tag }}"
+					},
+					"run": "python3 \"$RUNNER_TEMP/wd-mediawiki-release.py\" prepare"
+				},
+				{
+					"name": "Farm PR installation token",
+					"id": "app",
+					"if": "steps.detect.outputs.build == 'true'",
+					"uses": "actions/create-github-app-token@v3.4.0",
+					"with": {
+						"client-id": "${{ vars.DEPLOYMENT_APP_CLIENT_ID }}",
+						"private-key": "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}",
+						"owner": "wikidebates",
+						"repositories": "wikidebates-mediawiki-farm",
+						"permission-contents": "write",
+						"permission-pull-requests": "write"
+					}
+				},
+				{
+					"name": "Publish exact immutable candidate",
+					"id": "publish",
+					"if": "steps.detect.outputs.build == 'true'",
+					"env": {
+						"GH_TOKEN": "${{ steps.app.outputs.token }}",
+						"APP_SLUG": "${{ steps.app.outputs.app-slug }}"
+					},
+					"run": "python3 \"$RUNNER_TEMP/wd-mediawiki-release.py\" publish"
+				}
+			]
+		},
+		"notify": {
+			"needs": [
+				"test",
+				"prepare"
+			],
+			"if": "always() && github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (vars.DEPLOYMENT_MODE == 'active' || vars.DEPLOYMENT_MODE == 'pilot') && (needs.test.result == 'failure' || needs.prepare.result == 'success' || needs.prepare.result == 'failure')",
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 5,
+			"permissions": {
+				"contents": "read",
+				"issues": "write",
+				"pull-requests": "read",
+				"checks": "read"
+			},
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"ref": "main",
+						"persist-credentials": false,
+						"submodules": false,
+						"sparse-checkout": "tests/ci/notifyMediaWikiRelease.py",
+						"sparse-checkout-cone-mode": false
+					}
+				},
+				{
+					"env": {
+						"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+						"CURRENT": "${{ needs.prepare.outputs.current }}",
+						"TARGET": "${{ needs.prepare.outputs.target }}",
+						"PR": "${{ needs.prepare.outputs.pr }}",
+						"PREPARE_RESULT": "${{ needs.prepare.result }}"
+					},
+					"run": "python3 tests/ci/notifyMediaWikiRelease.py"
+				}
+			]
+		},
+		"rehearsal": {
+			"name": "Real official patch rehearsal (read only)",
+			"needs": "test",
+			"if": "github.event_name == 'pull_request' && github.repository == 'wikidebates/wikidebates-mediawiki-farm'",
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 30,
+			"permissions": {
+				"contents": "read"
+			},
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false,
+						"fetch-depth": 1
+					}
+				},
+				{
+					"name": "Detect release in disposable PR checkout",
+					"id": "detect",
+					"run": "cp tests/ci/prepareMediaWikiRelease.py \"$RUNNER_TEMP/wd-mediawiki-release.py\"\npython3 \"$RUNNER_TEMP/wd-mediawiki-release.py\" discover-rehearsal"
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"if": "steps.detect.outputs.build == 'true'",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, calendar, fileinfo, iconv, simplexml, curl, pdo_sqlite, sqlite3, mysqli",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Build and verify exact candidate without publishing",
+					"if": "steps.detect.outputs.build == 'true'",
+					"env": {
+						"CURRENT": "${{ steps.detect.outputs.current }}",
+						"TARGET": "${{ steps.detect.outputs.target }}",
+						"BASE": "${{ steps.detect.outputs.base }}",
+						"OLD_TAG": "${{ steps.detect.outputs.old_tag }}",
+						"NEW_TAG": "${{ steps.detect.outputs.new_tag }}"
+					},
+					"run": "python3 \"$RUNNER_TEMP/wd-mediawiki-release.py\" prepare-rehearsal"
+				}
+			]
+		}
+	}
+}

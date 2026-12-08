@@ -17,7 +17,8 @@
 				"extensions/VisualEditor",
 				".gitmodules",
 				"composer.json",
-				"composer.lock"
+				"composer.lock",
+				"includes/Defines.php"
 			]
 		},
 		"pull_request": {
@@ -29,7 +30,8 @@
 				"extensions/VisualEditor",
 				".gitmodules",
 				"composer.json",
-				"composer.lock"
+				"composer.lock",
+				"includes/Defines.php"
 			]
 		},
 		"workflow_dispatch": {}

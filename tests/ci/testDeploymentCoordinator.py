@@ -27,6 +27,42 @@ def pr(repo=dc.CORE, number=12, head=H, base=A, ref="feature", state="open", mer
 
 
 class PolicyTests(unittest.TestCase):
+	def test_automatic_patch_release_requires_bot_base_tree_and_all_checks(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM, ref=f"auto-mediawiki/1.43.99-{A}-{T}")
+		with patch.object(c, "commit", return_value=commit([A])), patch.object(c, "farm_tests") as checks:
+			c.verify_patch_release(farm, A, M)
+			checks.assert_called_once_with(farm, M, dc.PATCH_RELEASE_CHECKS)
+			for invalid in ({**farm, "user": {"login": "someone"}},
+					{**farm, "draft": True},
+					{**farm, "head": {**farm["head"], "ref": f"auto-mediawiki/1.44.0-{A}-{T}"}},
+					{**farm, "head": {**farm["head"], "ref": f"auto-mediawiki/1.43.99-{A}-{F}"}}):
+				with self.assertRaises(dc.Blocked):
+					c.verify_patch_release(invalid, A, M)
+			with self.assertRaises(dc.Blocked):
+				c.verify_patch_release(farm, F, M)
+		with patch.object(c, "commit", return_value=commit([A, F])), patch.object(c, "farm_tests") as checks:
+			with self.assertRaises(dc.Blocked):
+				c.verify_patch_release(farm, A, M)
+			checks.assert_not_called()
+
+	def test_automatic_patch_release_uses_normal_protected_merge(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM, ref=f"auto-mediawiki/1.43.99-{A}-{T}")
+		with patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
+				patch.object(c, "pin", return_value=H), patch.object(c, "pr", return_value=farm), \
+				patch.object(c, "verify_patch_release") as verify, patch.object(c, "gate") as gate, \
+				patch.object(c, "write", return_value={"merged": True, "sha": M}) as write:
+			c.ordinary_farm(farm)
+			verify.assert_called_once_with(farm, A, M)
+			write.assert_called_once_with(dc.FARM, "/pulls/12/merge", {"sha": H, "merge_method": "merge"}, "PUT")
+			self.assertEqual(gate.call_args.args[3], "success")
+			verify.side_effect = dc.Blocked("Waiting for release checks")
+			write.reset_mock()
+			c.ordinary_farm(farm)
+			write.assert_not_called()
+			self.assertEqual(gate.call_args.args[3], "pending")
+
 	def test_api_caches_only_immutable_successful_git_objects(self):
 		api = dc.Api("core-secret", "farm-secret")
 		response = Mock()
