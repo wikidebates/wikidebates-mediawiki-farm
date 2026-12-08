@@ -54,7 +54,7 @@
 
 	function render( $form, state ) {
 		observeManual( state );
-		if ( state.override ) {
+		if ( state.override || !state.baselineTrusted ) {
 			return;
 		}
 		try {
@@ -116,19 +116,21 @@
 			const field = $field[ 0 ];
 			const initial = field.value;
 			const marker = sectionMarker.exec( initial );
+			const replayed = mw.config.get( 'wgPageFormsNetSummaryReposted' ) === true;
 			const state = {
 				field,
 				rules,
 				baseline: mw.pageFormsSummarySnapshots.capture( $form, rules ),
+				baselineTrusted: !replayed,
 				section: typeof config.section === 'string' ? config.section : ( marker ? marker[ 1 ] : '' ),
 				prefix: marker ? initial : '',
 				separator: typeof config.separator === 'string' && config.separator ? config.separator : ' + ',
 				limit: field.maxLength > 0 ? field.maxLength : 500,
-				manual: marker ? '' : initial,
+				manual: marker && !replayed ? '' : initial,
 				manualVersion: 0,
 				automatic: '',
 				lastText: initial,
-				override: false
+				override: replayed
 			};
 			states.set( $form[ 0 ], state );
 			$form.on( 'pfEditStateChange.pfNetSummary', () => summaries.refresh( $form ) );
@@ -168,14 +170,14 @@
 		const text = state.field.value;
 		// Treat unknown/legacy ownership conservatively. Never strip text
 		// just because it looks like a translated automatic summary.
-		const valid = ownership && ownership.version === 1 &&
+		const valid = state.baselineTrusted && ownership && ownership.version === 1 &&
 			typeof ownership.automatic === 'string' && typeof ownership.manual === 'string' &&
 			typeof ownership.override === 'boolean' &&
 			typeof ownership.separator === 'string' && ownership.separator !== '' &&
 			( !ownership.override || ownership.automatic === '' ) &&
 			( text === mw.pageFormsSummaryFormat.join( ownership.automatic, ownership.manual, ownership.separator ) ||
 				( !ownership.override && !ownership.automatic && !ownership.manual && sectionMarker.test( text ) ) );
-		const markerOnly = text === '' || text === state.prefix;
+		const markerOnly = state.baselineTrusted && ( text === '' || text === state.prefix );
 		state.manual = valid ? ownership.manual : ( markerOnly ? '' : text );
 		state.override = valid ? ownership.override : !markerOnly;
 		state.manualVersion++;
@@ -225,6 +227,7 @@
 		}
 		observeManual( state );
 		state.baseline = ticket.baseline;
+		state.baselineTrusted = true;
 		// Only acknowledge the exact manual comment that was sent; a newer
 		// comment written during the request remains unsaved.
 		if ( state.manualVersion === ticket.manualVersion ) {
