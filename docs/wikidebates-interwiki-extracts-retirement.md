@@ -8,8 +8,8 @@ Composer, ni les archives, ni la configuration de production.
 
 - Core #375 doit avoir été validée, fusionnée, épinglée et déployée
   par le mécanisme de coordination habituel, sans retirer l'extension.
-- Tester le nouveau survol FR/EN sur Vector et Minerva : trois phrases
-  de l'introduction, lien d'attribution localisé, comportement des
+- Tester le nouveau survol FR/EN sur Vector et Minerva : extrait demandé de trois phrases
+  (découpage HTML approximatif de TextExtracts) de l'introduction, lien d'attribution localisé, comportement des
   articles absents, absence de requête distante au chargement initial,
   réutilisation du cache. Sur un même article, mesurer les appels froid
   et chaud à `action=wikidebateswikipediapreview`, sans vider les caches
@@ -18,8 +18,9 @@ Composer, ni les archives, ni la configuration de production.
   Pour chacun, utiliser les paramètres CLI du wiki réellement configuré :
 
 ```sh
-php extensions/Wikidebates/maintenance/AuditInterwikiExtractUsage.php --wiki=fr
-php extensions/Wikidebates/maintenance/AuditInterwikiExtractUsage.php --wiki=en
+for wiki in fr en de es it pt; do
+	php maintenance/run.php ./extensions/Wikidebates/maintenance/AuditInterwikiExtractUsage.php --wiki="$wiki" || break
+done
 ```
 
   Les identifiants ci-dessus sont des exemples : contrôler la langue et
@@ -31,6 +32,39 @@ php extensions/Wikidebates/maintenance/AuditInterwikiExtractUsage.php --wiki=en
   L'absence de correspondance lexicale ne prouve pas l'absence de tout
   appel dynamique : vérifier également scripts, configurations, modules
   et intégrations externes. Conserver les rapports hors de la racine web.
+- Sur le wiki anglais, le relevé approfondi de 9 219 pages ne montre
+  aucune dépendance SQL de transclusion pour les anciens modèles.
+  Le seul appel identifié hors des deux modèles est l'exemple du
+  formulaire `Form:See also on Wikipedia`. Après avoir vérifié que le
+  remplacement natif est déployé, modifier uniquement cet exemple
+  (vérifier le wikicode courant, révision observée 10964) :
+
+```wikitext
+{{Indentation
+|title=Example
+|content=<div class="bandeau-section wk-icon-before wk-icon-wikipedia hover-top navigation-not-searchable">See also <span class="hover-wikipedia">[https://en.wikipedia.org/wiki/Universal_basic_income Universal basic income]</span> on Wikipedia</div>
+}}
+```
+
+  Conserver tous les champs PageForms, notamment
+  `Debate[wikipedia-articles]`, `Wikipedia article` et `page`.
+  Vérifier l'affichage du formulaire et l'édition des articles sans
+  altérer les autres champs. Puis déplacer les deux modèles, sans
+  laisser de redirection et sans supprimer aucune révision :
+
+  - `Template:See also Wikipedia` vers `Archive:Template:See also Wikipedia`.
+  - `Template:Wikipedia link hover` vers `Archive:Template:Wikipedia link hover`.
+
+  Ne pas écraser une destination existante ; conserver le wikicode
+  original et tout son historique. Vérifier la non-transclusibilité de
+  l'espace Archive. Conserver les modèles de données `Wikipedia article`,
+  `Wikipedia link` et `Lien Wikipédia`, ainsi que les styles CSS.
+  Relancer l'audit enrichi de Core #379 sur les six éditions après
+  archivage. Les références dans les archives et les styles de
+  `MediaWiki:Common.css` sont attendues ; aucun appel actif ne doit
+  subsister. Les dépendances SQL sont un indice, pas une preuve
+  exhaustive. Le formulaire doit rester fonctionnel.
+
 - Désactiver `wfLoadExtension( 'InterwikiExtracts' )` et ses éventuels
   équivalents dans les configurations réellement utilisées, après
   sauvegarde privée. Ne pas supprimer le dossier à ce stade. Vérifier
