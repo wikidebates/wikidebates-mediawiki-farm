@@ -196,6 +196,12 @@ class PFFormEdit extends UnlistedSpecialPage {
 			$text .= "</div>\n";
 		}
 
+		// A failed submission or a non-AJAX preview/diff may display the
+		// submitted controls instead of the original persisted revision.
+		// Do not treat those controls as a fresh comparison baseline.
+		if ( $req->getCheck( 'wpSave' ) || $req->getCheck( 'wpPreview' ) || $req->getCheck( 'wpDiff' ) ) {
+			$out->addJsConfigVars( 'wgPageFormsNetSummaryReposted', true );
+		}
 		$text .= '<form name="createbox" id="pfForm" method="post" class="createbox">';
 		$pre_form_html = '';
 		$this->getHookContainer()->run( 'PageForms::HTMLBeforeForm', [ &$targetTitle, &$pre_form_html ] );
