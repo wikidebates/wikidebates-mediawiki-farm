@@ -5,11 +5,15 @@ require_once (getenv('MW_INSTALL_PATH') ?: dirname(__DIR__, 3)) . '/maintenance/
 class PruneMinervaFileCache extends Maintenance {
 	public function __construct() {
 		parent::__construct();
-		$this->addDescription('Remove expired MinervaFileCache payloads when an explicit positive TTL is configured (otherwise no-op).');
+		$this->addDescription('Remove expired local HTML payloads, including reviewed graph deadlines.');
+		$this->addOption('reviewed', 'Also prune the reviewed domain at TTL zero, including after rollback.');
 		$this->requireExtension('MinervaFileCache');
 	}
 	public function execute() {
-		$count = \MediaWiki\Extension\MinervaFileCache\Hooks::store()->prune();
+		$reviewed = $this->hasOption('reviewed') ||
+			(class_exists(\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::class) &&
+				\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::enabled());
+		$count = \MediaWiki\Extension\MinervaFileCache\Hooks::store()->prune($reviewed);
 		$this->output("Removed $count expired or damaged Minerva cache payloads.\n");
 	}
 }

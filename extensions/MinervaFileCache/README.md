@@ -601,7 +601,12 @@ HTTP transport is private, no-store and zero age, with early 304
 disabled; this does not remove another extension's local cache veto.
 Legacy Minerva and Vector behavior stays unchanged when the reviewed
 mode is off. Review the paired Core implementation and run actual
-FR/EN HTTP integration before enabling either setting. With TTL zero,
-expired proof-bearing files remain on disk until overwrite or ordinary
-purge; this does not authorize replay. A bounded cleanup policy for that
-case still needs review.
+FR/EN HTTP integration before enabling either setting. Reviewed payloads use a separate filename suffix under the same page generation.
+With TTL zero, ordinary legacy files are retained; the maintenance prune
+command removes expired reviewed payloads when the reviewed graph mode is
+configured, or with `--reviewed` after rollback. It streams page directories,
+skips busy locks, and checks the actual proof deadline rather than trusting mtime.
+Prewarm in reviewed mode uses the dedicated graph HTTP diagnostic and never
+uses the legacy local `--skip-valid` shortcut; resume checkpoints are isolated
+by reviewed configuration and cache epochs. This does not certify publication
+or authorize replay without the current Core witness.

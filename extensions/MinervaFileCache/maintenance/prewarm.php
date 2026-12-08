@@ -82,6 +82,22 @@ class PrewarmMinervaFileCache extends Maintenance {
 		}
 
 		$config = $this->getServiceContainer()->getMainConfig();
+		$reviewed = class_exists(\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::class) &&
+			\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::enabled();
+		$domain = null;
+		if ($reviewed) {
+			// The legacy local shortcut has no current graph witness. Only HTTP
+			// can admit a reviewed hit until a dedicated CLI admission is proven.
+			if (!$dryRun && (!class_exists(\MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::class) ||
+				!$config->get('WikidebatesNativeGraphHtmlCacheReuse') ||
+				!\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphRenderCache::enabled())) {
+				$this->fatalError('Reviewed graph HTML cache is not enabled.');
+				return false;
+			}
+			$domain = hash('sha256', serialize(['reviewed-graph-html-v1',
+				$config->get('WikidebatesNativeGraphReadReview'), $config->get('CacheEpoch'),
+				$config->get('MinervaFileCacheEpoch')]));
+		}
 		$server = (string)$config->get('Server');
 		$origin = parse_url($server);
 		if (!is_array($origin) || !in_array($origin['scheme'] ?? '', ['https', 'http'], true) ||
@@ -117,7 +133,7 @@ class PrewarmMinervaFileCache extends Maintenance {
 			$checkpoint = Prewarm::checkpointPath(
 				(string)$config->get('MinervaFileCacheDirectory'), WikiMap::getCurrentWikiId(),
 				$server, (string)$config->get('LanguageCode'), $device, $namespace,
-				$category, $recursive
+				$category, $recursive, $domain
 			);
 			$checkpointLock = @fopen($checkpoint . '.lock', 'c');
 			if (!$checkpointLock || !@flock($checkpointLock, LOCK_EX | LOCK_NB)) {
@@ -148,7 +164,7 @@ class PrewarmMinervaFileCache extends Maintenance {
 		$this->output("Starting Minerva prewarm: wiki=" . WikiMap::getCurrentWikiId() .
 			" device=$device after-id=$afterId" .
 			($category === null ? '' : ' category=' . $category . ($recursive ? ' [recursive]' : '')) .
-			($dryRun ? ' [dry-run]' : '') . "\n");
+			($reviewed ? ' [reviewed graph HTTP]' : '') . ($dryRun ? ' [dry-run]' : '') . "\n");
 		try {
 			// A targeted page ID must resolve against PRIMARY. A stale replica
 			// could still associate this ID with the previous title after a move,
@@ -214,7 +230,7 @@ class PrewarmMinervaFileCache extends Maintenance {
 						$state = 'SKIPPED_SMW_ARTICLE';
 					} else {
 						$localHit = false;
-						if ($skipValid) {
+						if ($skipValid && !$reviewed) {
 							try {
 								$identity = [
 									'revision' => (int)$row->page_latest,
@@ -251,7 +267,8 @@ class PrewarmMinervaFileCache extends Maintenance {
 									$request->setHeader('Accept-Language', (string)$config->get('LanguageCode'));
 									$result = $request->execute();
 									$code = (int)$request->getStatus();
-									$header = $request->getResponseHeader('X-Minerva-File-Cache');
+									$header = $request->getResponseHeader($reviewed ?
+										'X-Wikidebates-Graph-HTML-Cache' : 'X-Minerva-File-Cache');
 									$retryAfter = $request->getResponseHeader('Retry-After');
 									$state = $code === 0 ? 'TRANSPORT_ERROR' : Prewarm::responseState($code, $header);
 								} catch (\Throwable $e) {

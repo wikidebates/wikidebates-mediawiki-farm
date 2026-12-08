@@ -34,6 +34,12 @@ class Store {
 		return $dir;
 	}
 
+	/** Separate reviewed payload names without separating the page generation lock. */
+	private static function variantPath(string $dir, string $variant, array $identity): string {
+		return $dir . '/' . hash('sha256', $variant) .
+			(($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' ? '.reviewed.cache' : '.cache');
+	}
+
 	private function lock(string $dir, string $name, int $mode) {
 		$handle = @fopen($dir . '/' . $name, 'c');
 		if (!$handle || !@flock($handle, $mode)) {
@@ -111,7 +117,7 @@ class Store {
 					}
 				}
 			}
-			$path = $dir . '/' . hash('sha256', $variant) . '.cache';
+			$path = self::variantPath($dir, $variant, $identity);
 			$entry = $this->decode($path);
 			return ['generation' => $generation,
 				'entry' => $this->validEntry($entry, $generation, $identity) ? $entry : null];
@@ -198,7 +204,7 @@ class Store {
 			}
 			// mtime is the expiry of new cache files. Older files are migrated by prune().
 			// This is only a cleaning hint: read() always validates the stored expiry.
-			if ($this->ttl > 0 && $expires !== PHP_INT_MAX) { @touch($temp, $expires); }
+			if (($reviewed || $this->ttl > 0) && $expires !== PHP_INT_MAX) { @touch($temp, $expires); }
 			$lock = $this->lock($dir, 'page.lock', LOCK_EX);
 			if (!$lock) { return false; }
 			try {
@@ -225,7 +231,7 @@ class Store {
 				if (@file_get_contents($generationPath) !== $generation || $expires <= time()) {
 					return false;
 				}
-				return @rename($temp, $dir . '/' . hash('sha256', $variant) . '.cache');
+				return @rename($temp, self::variantPath($dir, $variant, $identity));
 			} finally { fclose($lock); }
 		} finally {
 			if (is_file($temp)) { @unlink($temp); }
@@ -264,9 +270,9 @@ class Store {
 		}
 	}
 
-	public function prune(): int {
-		// No age-driven cleanup when files do not expire.
-		if ($this->ttl === 0) { return 0; }
+	public function prune(bool $reviewedWhenUnlimited = false): int {
+		// Keep the legacy TTL=0 no-op unless the reviewed domain is requested.
+		if ($this->ttl === 0 && !$reviewedWhenUnlimited) { return 0; }
 		$count = 0;
 		$now = time();
 		foreach ($this->cachedPageDirectories() as $dir) {
@@ -275,20 +281,30 @@ class Store {
 			try {
 				// Iterating over files is bounded-memory even for high variant counts.
 				foreach (new \FilesystemIterator($dir, \FilesystemIterator::SKIP_DOTS) as $file) {
-					if (!$file->isFile() || $file->getExtension() !== 'cache') { continue; }
+					if (!$file->isFile() || $file->isLink() || $file->getExtension() !== 'cache') { continue; }
 					$path = $file->getPathname();
+					$reviewed = str_ends_with($path, '.reviewed.cache');
+					if ($this->ttl === 0 && !$reviewed) { continue; }
 					clearstatcache(true, $path);
 					$modified = @filemtime($path);
 					// New files carry the expiry in mtime, so most live files
 					// need no decompression. Reject implausibly future timestamps.
-					if ($modified !== false && $modified > $now && $modified <= $this->expiresAt($now)) {
+					if (!$reviewed && $modified !== false && $modified > $now && $modified <= $this->expiresAt($now)) {
 						continue;
 					}
 					// Legacy files and expired candidates still receive full validation.
 					$entry = $this->decode($path);
 					$expires = is_int($entry['expires'] ?? null) && is_int($entry['created'] ?? null)
 						? $this->expiresAt($entry['created']) : 0;
-					if (is_array($entry['reviewed_proof'] ?? null)) {
+					if ($reviewed) {
+						// Never trust mtime alone for a proof-bearing payload.
+						$expires = is_int($entry['expires'] ?? null) &&
+							($entry['identity']['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' &&
+							is_array($entry['reviewed_proof'] ?? null) &&
+							self::proofMatches($entry['reviewed_proof'], $entry['body'] ?? null)
+							? min($expires, $entry['expires']) : 0;
+					} elseif (is_array($entry['reviewed_proof'] ?? null)) {
+						// An earlier draft used the legacy filename for reviewed payloads.
 						$expires = min($expires, (int)($entry['expires'] ?? 0));
 					}
 					if ($expires <= $now) {

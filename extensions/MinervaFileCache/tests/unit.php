@@ -96,7 +96,24 @@ try {
 	file_put_contents($reviewPath, gzencode(json_encode($forged), 3));
 	check($reviewStore->read('Reviewed', 'vector', $reviewIdentity)['entry'] === null,
 		'Reviewed proof deadline remains enforced with TTL zero');
+	// Cleanup at TTL zero is opt-in and must never evict a legacy variant.
+	check(str_ends_with($reviewPath, '.reviewed.cache'), 'Reviewed filename domain is explicit');
+	check($reviewStore->publish('Reviewed', 'legacy', $identity, $reviewSnapshot['generation'],
+		'LEGACY_RETAINED', []), 'Legacy and reviewed variants share the same purge generation');
+	check($reviewStore->publish('Reviewed', 'minerva', $reviewIdentity, $reviewSnapshot['generation'],
+		$reviewBody, [], $deadline, false, $proof), 'Live reviewed variant exists alongside expired file');
+	check($reviewStore->prune() === 0 && is_file($reviewPath), 'Default unlimited cleanup remains a no-op');
+	touch($reviewPath, $deadline);
+	check($reviewStore->prune(true) === 1 && !is_file($reviewPath),
+		'Reviewed cleanup checks actual deadline even with misleading future mtime');
+	check($reviewStore->read('Reviewed', 'legacy', $identity)['entry']['body'] === 'LEGACY_RETAINED',
+		'Reviewed cleanup preserves legacy file at TTL zero');
+	check($reviewStore->read('Reviewed', 'minerva', $reviewIdentity)['entry']['body'] === $reviewBody,
+		'Reviewed cleanup preserves a live proof');
 	$reviewStore->invalidate('Reviewed');
+	check($reviewStore->read('Reviewed', 'legacy', $identity)['entry'] === null &&
+		$reviewStore->read('Reviewed', 'minerva', $reviewIdentity)['entry'] === null,
+		'Page invalidation covers both filename domains');
 	check(!$reviewStore->publish('Reviewed', 'vector', $reviewIdentity, $reviewSnapshot['generation'],
 		$reviewBody, [], $deadline, false, $proof), 'Old proof cannot override a page purge');
 
