@@ -108,8 +108,13 @@ Ne pas amalgamer la rationalisation Git avec les changements fonctionnels d'Inte
 ## Versions correctives stables de MediaWiki
 
 La série supportée est **1.43**, pas une version corrective fixe. Le workflow
-`mediawiki-patch-release.yml` détecte toutes les quatre heures et sur les push
-de main le plus grand tag officiel stable `1.43.x` (comparaison numérique).
+existant `pinned-dependencies-audit.yml` conserve son unique cron quotidien
+à 04:17 UTC et ses déclencheurs manuels et push ciblés sur main. Il appelle
+`mediawiki-patch-release.yml` comme workflow réutilisable, sans planification
+supplémentaire. La préparation, indépendante de la réussite de l'audit des
+autres dépendances, vérifie le plus grand tag officiel stable `1.43.x`
+(comparaison numérique). Les PR modifiant le mécanisme continuent de tester
+la préparation réelle en lecture seule, sans accès aux secrets.
 Il ouvre automatiquement une PR à partir du main exact : delta officiel
 appliqué en trois voies, paquets Composer officiels exacts et gitlinks officiels
 REL1_43 uniquement en avance rapide. Les forks personnalisés et les composants

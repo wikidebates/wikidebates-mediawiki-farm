@@ -188,10 +188,18 @@ def read_remote_objects(url, shas, filename=None):
 def composer_hash(path):
 	composer = shutil.which("composer")
 	require(composer, "Composer executable unavailable")
-	return subprocess.check_output(["php", "-r",
-		'require "phar://" . realpath($argv[1]) . "/vendor/autoload.php"; '
-		'echo \\Composer\\Package\\Locker::getContentHash(file_get_contents($argv[2]));',
-		composer, str(path)], text=True).strip()
+	# setup-php can install an extensionless Composer PHAR. PHP's phar://
+	# wrapper requires a recognized archive suffix when opening by pathname.
+	# Use Composer's own hashing implementation, not a local imitation.
+	with tempfile.TemporaryDirectory() as directory:
+		archive = Path(directory) / "composer.phar"
+		shutil.copyfile(Path(composer).resolve(), archive)
+		result = subprocess.check_output(["php", "-r",
+			'require "phar://" . $argv[1] . "/vendor/autoload.php"; '
+			'echo \\Composer\\Package\\Locker::getContentHash(file_get_contents($argv[2]));',
+			str(archive), str(path)], text=True).strip()
+	require(re.fullmatch(r"[0-9a-f]{32}", result), "Invalid Composer content hash")
+	return result
 
 
 def official_url(path, url, branch):

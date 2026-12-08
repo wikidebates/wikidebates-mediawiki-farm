@@ -1,13 +1,47 @@
 import copy
+import json
 import unittest
 from pathlib import Path
 import subprocess
 import tempfile
+from unittest.mock import patch
 
 import prepareMediaWikiRelease as release
 
 
 class ReleaseTests(unittest.TestCase):
+	def test_shared_schedule_and_trusted_workflow_call(self):
+		root = Path(__file__).resolve().parents[2]
+		audit = json.loads((root / ".github/workflows/pinned-dependencies-audit.yml").read_text())
+		release_workflow = json.loads((root / ".github/workflows/mediawiki-patch-release.yml").read_text())
+		self.assertEqual(audit["on"]["schedule"], [{"cron": "17 4 * * *"}])
+		self.assertNotIn("schedule", release_workflow["on"])
+		self.assertNotIn("push", release_workflow["on"])
+		self.assertIn("workflow_call", release_workflow["on"])
+		job = audit["jobs"]["mediawiki-release"]
+		self.assertEqual(job["uses"], "./.github/workflows/mediawiki-patch-release.yml")
+		self.assertIn("refs/heads/main", job["if"])
+		self.assertIn("github.event_name == 'schedule'", job["if"])
+		self.assertNotIn("secrets", job)
+		self.assertEqual(audit["permissions"], {"contents": "read"})
+		self.assertEqual(release_workflow["jobs"]["prepare"]["environment"], "deployment-coordinator")
+
+	def test_composer_hash_copies_extensionless_archive(self):
+		with tempfile.TemporaryDirectory() as directory:
+			composer = Path(directory) / "composer"
+			composer.write_bytes(b"test PHAR content")
+			manifest = Path(directory) / "composer.json"
+			manifest.write_text("{}")
+			def fake_php(args, **kwargs):
+				archive = Path(args[-2])
+				self.assertEqual(archive.suffix, ".phar")
+				self.assertEqual(archive.read_bytes(), composer.read_bytes())
+				self.assertEqual(args[-1], str(manifest))
+				return "a" * 32
+			with patch.object(release.shutil, "which", return_value=str(composer)), \
+					patch.object(release.subprocess, "check_output", side_effect=fake_php):
+				self.assertEqual(release.composer_hash(manifest), "a" * 32)
+
 	def test_stable_series_only_and_numeric_order(self):
 		sha = "a" * 40
 		refs = "\n".join(sha + "\trefs/tags/" + tag for tag in

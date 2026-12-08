@@ -1,25 +1,16 @@
 {
 	"name": "MediaWiki stable patch releases",
 	"on": {
-		"schedule": [
-			{
-				"cron": "23 */4 * * *"
-			}
-		],
-		"workflow_dispatch": {},
-		"push": {
-			"branches": [
-				"main"
-			]
-		},
 		"pull_request": {
 			"paths": [
 				"tests/ci/prepareMediaWikiRelease.py",
 				"tests/ci/testPrepareMediaWikiRelease.py",
 				"tests/ci/notifyMediaWikiRelease.py",
-				".github/workflows/mediawiki-patch-release.yml"
+				".github/workflows/mediawiki-patch-release.yml",
+				".github/workflows/pinned-dependencies-audit.yml"
 			]
-		}
+		},
+		"workflow_call": {}
 	},
 	"permissions": {
 		"contents": "read",
