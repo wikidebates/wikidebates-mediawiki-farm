@@ -98,6 +98,8 @@ class DeploymentLockTests(unittest.TestCase):
 		self.assertEqual(lock.run_locked(self.directory, command), 0)
 
 	def test_inherited_lock_rejects_unrelated_or_closed_descriptor(self):
+		initial = lock.acquire_lock(self.directory)
+		os.close(initial)
 		fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
 		try:
 			with self.assertRaises(PermissionError):
