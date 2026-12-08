@@ -27,6 +27,11 @@ def pr(repo=dc.CORE, number=12, head=H, base=A, ref="feature", state="open", mer
 
 
 class PolicyTests(unittest.TestCase):
+	def test_patch_release_requires_both_retirement_checks(self):
+		for lang in ("fr", "en"):
+			self.assertEqual(dc.PATCH_RELEASE_CHECKS[f"native-only-retirement ({lang})"],
+				"smw-retirement-rehearsal.yml")
+
 	def test_automatic_patch_release_requires_bot_base_tree_and_all_checks(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
 		farm = pr(dc.FARM, ref=f"auto-mediawiki/1.43.99-{A}-{T}")

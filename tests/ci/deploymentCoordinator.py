@@ -46,6 +46,8 @@ PATCH_RELEASE_CHECKS = {
 	"php": "pageforms-integration-checks.yml",
 	"interlanguage": "interlanguage-php-checks.yml",
 	"loader-http-bundles": "loader-http-bundles.yml",
+	"native-only-retirement (fr)": "smw-retirement-rehearsal.yml",
+	"native-only-retirement (en)": "smw-retirement-rehearsal.yml",
 }
 
 

@@ -1,6 +1,6 @@
 <?php
 
-/** CI-only evidence of a narrowly scoped removal from the exact Farm lock. */
+/** CI-only historical removal proof and current no-SMW dependency invariants. */
 if ( PHP_SAPI !== 'cli' || getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ) {
 	throw new RuntimeException( 'Only run in a disposable GitHub Actions checkout' );
 }
@@ -29,20 +29,29 @@ $expectedRemoved = array_merge( array_values( $packages ), [
 	'psr/simple-cache', 'serialization/serialization', 'willdurand/geocoder'
 ] );
 sort( $expectedRemoved, SORT_STRING );
-$manifest = $read( $root . '/composer.json' );
-$lock = $read( $root . '/composer.lock' );
+$historical = $argc === 6 && $argv[1] === '--historical';
+$check( $historical || ( $argc === 2 && in_array( $argv[1], [ '--locked', '--installed' ], true ) ),
+	'Expected --locked, --installed, or --historical BEFORE_MANIFEST BEFORE_LOCK AFTER_MANIFEST AFTER_LOCK' );
+$manifest = $read( $historical ? $argv[4] : $root . '/composer.json' );
+$lockPath = $historical ? $argv[5] : $root . '/composer.lock';
+$lock = $read( $lockPath );
 $locked = array_column( $lock['packages'], null, 'name' );
 $check( ( $manifest['require']['wikimedia/textcat'] ?? null ) === '2.0.0' &&
 	( $locked['wikimedia/textcat']['version'] ?? null ) === '2.0.0',
 	'CirrusSearch must retain the exact locked TextCat dependency' );
 foreach ( $expectedRemoved as $name ) {
-	$check( !isset( $manifest['require'][$name] ) && !isset( $locked[$name] ),
+	$check( !isset( $manifest['require'][$name] ) && !isset( $manifest['require-dev'][$name] ) &&
+		!isset( $locked[$name] ) && !in_array( $name, array_column( $lock['packages-dev'], 'name' ), true ),
 		'Retired package is still required or locked: ' . $name );
 }
 $check( isset( $locked['wikimedia/equivset'], $locked['wikimedia/parsoid'],
 	$locked['pimple/pimple'], $locked['wikimedia/composer-merge-plugin'] ), 'Unrelated shared packages must remain' );
 
-if ( $argc === 2 && $argv[1] === '--installed' ) {
+if ( !$historical && $argv[1] === '--locked' ) {
+	echo "SMW_RETIREMENT_LOCKED PASS\n";
+	return;
+}
+if ( !$historical && $argv[1] === '--installed' ) {
 	require $root . '/vendor/autoload.php';
 	foreach ( $expectedRemoved as $name ) {
 		$check( !\Composer\InstalledVersions::isInstalled( $name ), 'Retired package is installed: ' . $name );
@@ -58,9 +67,10 @@ if ( $argc === 2 && $argv[1] === '--installed' ) {
 	echo "SMW_RETIREMENT_INSTALLED PASS\n";
 	return;
 }
-$check( $argc === 3, 'Expected original manifest and lock, or --installed' );
-$beforeManifest = $read( $argv[1] );
-$beforeLock = $read( $argv[2] );
+// Historical proof stays strict but compares the original transition, not today's lock.
+$check( $historical, 'Expected historical proof' );
+$beforeManifest = $read( $argv[2] );
+$beforeLock = $read( $argv[3] );
 $expected = $beforeManifest;
 foreach ( $packages as $name ) {
 	$check( isset( $expected['require'][$name] ), 'Unexpected original root manifest' );
@@ -86,5 +96,5 @@ $check( $oldMetadata == $newMetadata, 'Unrelated Composer lock settings changed'
 echo json_encode( [
 	'status' => 'pass', 'removed' => $removed, 'retained' => count( $locked ),
 	'content_hash' => $lock['content-hash'],
-	'lock_sha256' => hash_file( 'sha256', $root . '/composer.lock' )
+	'lock_sha256' => hash_file( 'sha256', $lockPath )
 ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES ) . "\n";
