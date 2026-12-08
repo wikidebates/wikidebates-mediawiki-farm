@@ -176,6 +176,9 @@
 		"PFCategoryAutocomplete": "includes/PF_CategoryAutocomplete.php"
 	},
 	"ResourceModules": {
+		"ext.pageforms.summary": {
+			"scripts": "libs/PF_summaryDiff.js"
+		},
 		"ext.pageforms.editstate": {
 			"scripts": "libs/PF_editState.js",
 			"dependencies": [
