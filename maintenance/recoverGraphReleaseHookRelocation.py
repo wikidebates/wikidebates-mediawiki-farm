@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""One-time, exact #597 recovery. Verify a path-only hook difference before
-superseding an unselected approval. Never remove the hold, write SQL directly,
+"""One-time, exact #597 recovery. Prove relocation or prepare a distinct
+operator review of the exact installed runtime with explicit historical mismatch.
+Never remove the hold, write SQL directly,
 replace active reviews, change the checkout, or silently approve a runtime.
 Run from a private extracted copy, not by checking out this branch.
 """
@@ -27,6 +28,10 @@ EXPECTED = {
 		"c3ab41ba50f10ebd4d6017dd321a5f2e56f45cb5541a33d13f7fb7118ab201ca")
 }
 LANGUAGES = ("fr", "en")
+ORIGINAL_HOOKS = {
+	"fr": "fa5e8da37613f0818ab484426ae1948b0d981299774d0b0a6fa655e0f8c6ec6e",
+	"en": "008ad844a4da78f2504103438615ffd983ba5de110f8881cdb69b1dc44f38b63",
+}
 
 
 def require(ok, message):
@@ -65,6 +70,44 @@ def hook_equivalence(installed, staged, original, expected):
 	return changed
 
 
+def installed_equivalence(installed, staged, original, expected, historical_hook):
+	"""A NEW review, not equivalence to the historical observation.
+	Require two exact matching current environments and the already reviewed
+	installed diagnostic; no unexplained CURRENT hook or non-hook difference.
+	The historical aggregate cannot identify the old differing registration.
+	"""
+	ir, ih = installed
+	sr, sh = staged
+	for row in (ir, sr):
+		require(row["hook_fingerprint_profile"] == "wikidebates-graph-hook-descriptions-v2"
+			and row["unavailable_hook_descriptions"] == 0, "Incomplete hook profile")
+		parts = row["runtime_parts"]
+		require(set(parts) == set(original["runtime_parts"]) and
+			all(parts[k] == v for k, v in original["runtime_parts"].items()
+				if k != "hook_descriptions_sha256"), "Non-hook runtime difference")
+		require((row["runtime_sha256"], row["maintenance_compatibility_sha256"],
+			parts["hook_descriptions_sha256"]) == expected,
+			"Current runtime differs from reviewed exact installed diagnostic")
+	require(original["runtime_parts"]["hook_descriptions_sha256"] == historical_hook
+		and historical_hook != expected[2], "Unexpected historical hook observation")
+	require(ih["raw"] == ih["mapped"] == sh["raw"] == sh["mapped"] == expected[2]
+		and ih["paths_mapped"] == sh["paths_mapped"] == 0,
+		"Current official hook aggregates do not agree")
+	require(ih["hooks"] == sh["hooks"] and ih["registered"] == sh["registered"]
+		and ih["anonymous"] == sh["anonymous"], "Current registration inventory differs")
+	require(isinstance(ih["registered"], dict) and ih["registered"] and
+		isinstance(ih["anonymous"], list) and set(ih["registered"]) == set(ih["hooks"]),
+		"Incomplete actual hook inventory")
+	closure_count = sum(isinstance(entry, list) and entry[0] == "closure-v1"
+		for entries in ih["registered"].values() for entry in entries)
+	require(closure_count == len(ih["anonymous"]), "Incomplete anonymous source inventory")
+	print(json.dumps({"historical_hook_matches": False, "historical_cause": "unresolved",
+		"current_hooks_equal": True, "registered_hooks": len(ih["hooks"]),
+		"anonymous_callbacks": ih["anonymous"]}, ensure_ascii=True), flush=True)
+	return {"current_hooks_equal": True, "historical_cause": "unresolved",
+		"historical_hook": historical_hook, "installed_hook": expected[2]}
+
+
 def amend_record(transition, old, new, progress):
 	transition["validate_progress"](progress, old)
 	require(old["version"] == new["version"] == 2 and
@@ -78,14 +121,16 @@ def amend_record(transition, old, new, progress):
 def main():
 	os.umask(0o077)
 	parser = argparse.ArgumentParser(description=__doc__)
-	parser.add_argument("--apply", action="store_true", help="Ask for explicit approval after proof and resume")
+	parser.add_argument("--apply", action="store_true", help="Ask for explicit approval after evidence and resume")
+	parser.add_argument("--review-installed", action="store_true",
+		help="New explicit review of matching current runtime; do not claim historical relocation proof")
 	args = parser.parse_args()
 	mw = Path("/home/users/webmaster/www/farm.wikidebates.org/w").resolve(strict=True)
 	core = mw / "extensions/Wikidebates"
 	state = Path.home() / "wd-graph-experiment-7e7eba0/state"
 	active = Path.home() / "files/wikidebates-graph-reviews"
 	old_plan = Path.home() / "files/wikidebates-graph-release-59adbddd"
-	new_plan = old_plan.parent / (old_plan.name + "-installed-hooks")
+	new_plan = old_plan.parent / (old_plan.name + ("-installed-runtime" if args.review_installed else "-installed-hooks"))
 	wrapper = mw / "maintenance/withFarmDeploymentLock.py"
 	if "WD_FARM_DEPLOY_LOCK_FD" not in os.environ:
 		os.execv(sys.executable, [sys.executable, str(wrapper), "--wait", "60", "--",
@@ -106,6 +151,16 @@ def main():
 	require({"farm": git(mw, "rev-parse", "HEAD").decode().strip(),
 		"core": git(core, "rev-parse", "HEAD").decode().strip()} == TO, "Unexpected installed pair")
 	subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True, pass_fds=(fd,))
+	if args.review_installed:
+		# Independent code review: exact #597 changes do not modify the Core
+		# hook manifest, main hook registrars or fingerprint implementation.
+		# Private LocalSettings and external source are still operator-reviewed.
+		for path in ("extension.json", "src/Registration.php", "src/Hooks.php",
+			"debatephp/src/Hooks.php", "src/ArgumentGraph/GraphHookFingerprint.php",
+			"src/ArgumentGraph/GraphValidationContext.php"):
+			require(git(core, "rev-parse", FROM["core"] + ":" + path) ==
+				git(core, "rev-parse", TO["core"] + ":" + path), "Hook registrar changed: " + path)
+		print("HOOK_REGISTRAR_GIT_BLOBS=UNCHANGED", flush=True)
 	manifest = T["validate_manifest"](T["private_read"](old_plan / "release.json", load))
 	require(manifest["version"] == 2 and manifest["from"] == FROM and manifest["to"] == TO,
 		"Unexpected original approval")
@@ -181,20 +236,41 @@ def main():
 			staged = run(stage, lang, "staged-probe", True)
 			I["stable_pair"](standard, installed[0])
 			I["stable_pair"](staged_official, staged[0])
-			changed = hook_equivalence(installed, staged, obs["observations"][lang], EXPECTED[lang])
+			if args.review_installed:
+				comparison = installed_equivalence(installed, staged, obs["observations"][lang],
+					EXPECTED[lang], ORIGINAL_HOOKS[lang])
+			else:
+				comparison = {"changed_hooks": hook_equivalence(installed, staged, obs["observations"][lang],
+					EXPECTED[lang])}
 			evidence[lang] = {"language": lang, "installed": I["stable_pair"](standard, installed[0]),
 				"staged": I["stable_pair"](staged_official, staged[0]),
-				"installed_hooks": installed[1], "staged_hooks": staged[1], "changed_hooks": changed}
-			print("HOOK_RELOCATION_" + lang.upper() + "=PROVEN", flush=True)
+				"historical": obs["observations"][lang], "installed_hooks": installed[1],
+				"staged_hooks": staged[1], "comparison": comparison}
+			if args.review_installed:
+				print("INSTALLED_RUNTIME_" + lang.upper() + "=VERIFIED_NOT_APPROVED", flush=True)
+			else:
+				print("HOOK_RELOCATION_" + lang.upper() + "=PROVEN", flush=True)
 	save(logs / "evidence.json", evidence)
 	if not args.apply:
-		print("RELOCATION=PROVEN_NOT_APPROVED", flush=True)
+		print("INSTALLED_RUNTIME=REVIEW_REQUIRED" if args.review_installed else "RELOCATION=PROVEN_NOT_APPROVED",
+			flush=True)
 		return
-	print("Exact reviewed #597 target unchanged; both seals unsealed; path-only proof complete.", flush=True)
+	if args.review_installed:
+		print("REVUE PRIVEE : " + str(logs / "evidence.json"), flush=True)
+		print("Le runtime exact #597 est reproductible. La cause de l'ancienne empreinte reste inconnue.\n"
+			"Examinez les hooks, notamment les sources et captures des callbacks locaux, et la configuration\n"
+			"privee avant d'autoriser une nouvelle revue. Aucune equivalence historique n'est attestee.\n"
+			"Les deux certificats sont toujours revoques ; le hold reste actif.", flush=True)
+		approval_word = "APPROUVER-RUNTIME"
+		reason = "new operator review of exact reproducible installed runtime; historical hook delta unresolved"
+	else:
+		print("Exact reviewed #597 target unchanged; both seals unsealed; path-only proof complete.", flush=True)
+		approval_word = "APPROUVER-HOOKS"
+		reason = "verified defining-file relocation"
 	with open("/dev/tty", "w", encoding="utf-8") as tty:
-		tty.write("Type APPROUVER-HOOKS to approve the installed FR/EN fingerprints: ")
+		tty.write("Apres revue, saisir " + approval_word + " pour approuver (sinon Entree) : ")
 	with open("/dev/tty", "r", encoding="utf-8") as tty:
-		require(tty.readline().strip() == "APPROUVER-HOOKS", "Approval declined")
+		require(tty.readline().strip() == approval_word, "Approval declined")
 	# Preserve original approval and all provenance. Save replacement plan
 	# and supersession receipt before atomically rebinding the revoked record.
 	with T["campaign_lock"](state):
@@ -209,7 +285,8 @@ def main():
 			old = staged_reviews[lang]
 			runtime, compatibility, _ = EXPECTED[lang]
 			approval = {"language": lang, "target": TO, "supersedes": digest(old),
-				"operator_approval": "APPROUVER-HOOKS", "reason": "verified defining-file relocation",
+				"operator_approval": approval_word, "reason": reason,
+				"code_review": "Farm #561 comment 7534578381; exact #597 hook registrar blobs unchanged",
 				"evidence_sha256": digest(evidence[lang]), "original_review": manifest["next"][lang],
 				"runtime": runtime, "compatibility": compatibility}
 			web = approval | {"scope": "intended-web-deployment"}
@@ -231,6 +308,7 @@ def main():
 			"evidence_sha256": digest(evidence), "evidence_directory": str(logs)})
 		save(state / T["PROGRESS"], replacement)
 	print("APPROVAL=SUPERSEDED_WITH_HOLD_PRESERVED", flush=True)
+	print("REVIEW_PLAN=" + str(new_plan / "release.json"), flush=True)
 	# The unchanged official coordinator independently rechecks actual runtime,
 	# performs native bootstrap, bounded maintenance, HTTP and hold release.
 	sys.exit(subprocess.run([sys.executable, str(mw / "maintenance/deployCompatibleGraphRelease.py"),

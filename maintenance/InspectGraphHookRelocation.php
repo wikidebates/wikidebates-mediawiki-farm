@@ -59,7 +59,7 @@ final class WDGraphHookRelocationEvidence {
 	public static function inspect( HookContainer $hooks, string $from, string $to ): array {
 		$names = $hooks->getHookNames();
 		sort( $names, SORT_STRING );
-		$raw = $mapped = $parts = [];
+		$raw = $mapped = $parts = $anonymous = [];
 		$count = 0;
 		foreach ( $names as $name ) {
 			$descriptions = $hooks->getHandlerDescriptions( $name );
@@ -110,6 +110,17 @@ final class WDGraphHookRelocationEvidence {
 					[ $official, $replacement ] = self::closurePair( $callback, $args, $from, $to, $count );
 					self::check( $entry === [ 'closure-v1', $official ], 'Closure order differs' );
 					$normal[$key] = [ 'closure-v1', $replacement ];
+					$r = new ReflectionFunction( $callback );
+					// Private operator evidence, never the captured values or source text.
+					$anonymous[] = [
+						'hook' => $name, 'index' => $key, 'source' => $r->getFileName(),
+						'source_sha256' => hash_file( 'sha256', $r->getFileName() ),
+						'start' => $r->getStartLine(), 'end' => $r->getEndLine(),
+						'scope' => self::scope( $r->getClosureScopeClass() ),
+						'called_scope' => self::scope( $r->getClosureCalledClass() ),
+						'captures_count' => count( $r->getClosureUsedVariables() ),
+						'extra_arguments_count' => count( $args ), 'digest' => $official,
+					];
 				}
 				self::check( $i === count( $callbacks ), 'Closure count differs' );
 			}
@@ -124,6 +135,7 @@ final class WDGraphHookRelocationEvidence {
 			'raw' => hash( 'sha256', serialize( [ GraphHookFingerprint::PROFILE, $raw ] ) ),
 			'mapped' => hash( 'sha256', serialize( [ GraphHookFingerprint::PROFILE, $mapped ] ) ),
 			'paths_mapped' => $count, 'hooks' => $parts,
+			'registered' => $raw, 'anonymous' => $anonymous,
 		];
 	}
 }
