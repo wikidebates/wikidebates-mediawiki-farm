@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Deploy a reviewed static-only Farm release without issuing a new graph review.
+
+The existing native launcher remains the sole SQL maintenance authority.
+This is deliberately not a mechanism for approving changed PHP or manifests.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from html.parser import HTMLParser
+
+PRODUCTION = Path("/home/users/webmaster/www/farm.wikidebates.org/w")
+CORE = "extensions/Wikidebates"
+LANGUAGES = ("fr", "en")
+SCRIPT = "maintenance/deployCompatibleGraphRelease.py"
+TEST = "tests/ci/testDeployCompatibleGraphRelease.py"
+MAINTENANCE_OPTIONS = ["--repair-rounds", "12", "--renew-limit", "50", "--renew-before", "604800"]
+
+
+def require(condition, message):
+	if not condition:
+		raise RuntimeError(message)
+
+
+def changes(raw):
+	"""Parse NUL-delimited raw Git changes, including their modes."""
+	if not raw:
+		return []
+	fields = raw.split(b"\0")
+	require(fields.pop() == b"" and len(fields) % 2 == 0, "Invalid Git diff")
+	result = []
+	for meta, path in zip(fields[::2], fields[1::2]):
+		parts = meta.decode("ascii").split()
+		require(len(parts) == 5 and parts[0].startswith(":") and parts[4] in ("A", "D", "M", "T"),
+			"Unsupported Git change")
+		name = os.fsdecode(path)
+		require(name and not name.startswith("/") and all(part not in ("", ".", "..") for part in name.split("/")),
+			"Invalid Git path")
+		result.append((name, parts[0][1:], parts[1]))
+	return result
+
+
+def unreviewed(entries, *, farm):
+	"""Only ordinary tracked files in a narrow non-server scope are eligible.
+
+	Do not infer compatibility from a commit message, extension name, or CI.
+	All PHP, manifests, vendor, other gitlinks and unknown modes remain bound.
+	"""
+	rejected = []
+	for path, old_mode, new_mode in entries:
+		if farm and path == CORE and old_mode == new_mode == "160000":
+			continue
+		if not {old_mode, new_mode} <= {"000000", "100644", "100755"}:
+			rejected.append(path)
+			continue
+		allowed = path.startswith("docs/") and path.endswith(".md")
+		if farm:
+			allowed |= path in (SCRIPT, TEST, ".github/workflows/main-required-baseline.yml")
+		else:
+			allowed |= path.startswith("tests/")
+			allowed |= path.startswith("modules/") and path.endswith((".js", ".css", ".less")) and \
+				{old_mode, new_mode} <= {"000000", "100644"}
+		if not allowed:
+			rejected.append(path)
+	return rejected
+
+
+def require_no_collisions(root, entries):
+	# A Git checkout can overwrite ignored files. Refuse even ignored files
+	# at newly tracked paths, and symlink ancestors of any changed path.
+	for name, old_mode, new_mode in entries:
+		path = root / name
+		if old_mode == "000000" and new_mode != "000000":
+			require(not os.path.lexists(path), "Local file collision: " + name)
+		for parent in path.parents:
+			if parent == root:
+				break
+			require(not parent.is_symlink(), "Symlink ancestor of changed path: " + name)
+
+
+def gitlink(git, root, ref):
+	line = git(root, "ls-tree", ref, "--", CORE).decode("ascii").strip()
+	match = re.fullmatch(r"160000 commit ([0-9a-f]{40})\textensions/Wikidebates", line)
+	require(match is not None, "Missing exact Core gitlink")
+	return match[1]
+
+
+def structured_events(raw, kind):
+	result = []
+	for line in raw.splitlines():
+		try:
+			value = json.loads(line)
+		except (ValueError, UnicodeError):
+			continue
+		if isinstance(value, dict) and value.get("event") == kind:
+			result.append(value)
+	return result
+
+
+class Panel(HTMLParser):
+	def __init__(self):
+		super().__init__(convert_charrefs=True)
+		self.classes = set()
+
+	def handle_starttag(self, tag, attrs):
+		for key, value in attrs:
+			if key == "class" and value:
+				self.classes.update(value.split())
+
+
+def panel_available(value, markers):
+	if not isinstance(value, dict) or "error" in value or not isinstance(value.get("parse"), dict):
+		return False
+	html = value["parse"].get("text")
+	if not isinstance(html, str):
+		return False
+	panel = Panel()
+	panel.feed(html)
+	return "error" not in panel.classes and bool(panel.classes.intersection(markers))
+
+
+def published(raw, now):
+	rows = structured_events(raw, "maintained")
+	return len(rows) == 2 and all(
+		row.get("status") in ("idle", "processed") and row.get("pending_count_after_observed") == 0 and
+		isinstance(row.get("reviewed_maintenance_checkpoint"), dict) and
+		row["reviewed_maintenance_checkpoint"].get("status") == "checkpoint-written" and
+		row["reviewed_maintenance_checkpoint"].get("checkpoint_written") is True and
+		type(row["reviewed_maintenance_checkpoint"].get("potential_valid_until")) is int and
+		row["reviewed_maintenance_checkpoint"]["potential_valid_until"] > now
+		for row in rows)
+
+
+def main():
+	os.umask(0o077)
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument("--target", required=True, help="Exact reviewed Farm SHA or local origin/main ref (no fetch)")
+	parser.add_argument("--directory", type=Path, default=Path.home() / "wd-graph-experiment-7e7eba0/state")
+	parser.add_argument("--review-directory", type=Path, default=Path.home() / "files/wikidebates-graph-reviews")
+	parser.add_argument("--apply-reviewed-compatible-release", action="store_true",
+		help="Otherwise only inspect and preflight; never issue a new review")
+	args = parser.parse_args()
+	mw = PRODUCTION.resolve(strict=True)
+	core = mw / CORE
+	wrapper = mw / "maintenance/withFarmDeploymentLock.py"
+	helper = runpy.run_path(str(wrapper))
+	if "WD_FARM_DEPLOY_LOCK_FD" not in os.environ and "WD_FARM_DEPLOY_LOCK_MODE" not in os.environ:
+		os.execv(sys.executable, [sys.executable, str(wrapper), "--wait", "60", "--",
+			sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+	require(os.environ.get("WD_FARM_DEPLOY_LOCK_MODE") == "exclusive", "Exclusive Farm lock required")
+	fd = helper["validate_inherited_lock"](helper["LOCK_DIR"], os.environ.get("WD_FARM_DEPLOY_LOCK_FD"), "exclusive")
+	os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+
+	def git(root, *arguments):
+		return subprocess.check_output(["git", "-C", str(root), *arguments], pass_fds=(fd,))
+
+	def clean():
+		for root in (mw, core):
+			require(git(root, "rev-parse", "--show-toplevel").decode().strip() == str(root),
+				"Unexpected checkout root")
+			require(not git(root, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"),
+				"Tracked checkout changes: " + str(root))
+		subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True, pass_fds=(fd,))
+
+	require(git(mw, "symbolic-ref", "--short", "HEAD").strip() == b"main", "Farm must be on main")
+	clean()
+	farm_before = git(mw, "rev-parse", "HEAD").decode().strip()
+	core_before = git(core, "rev-parse", "HEAD").decode().strip()
+	require(gitlink(git, mw, farm_before) == core_before, "Current Core gitlink differs")
+	require(args.target == "origin/main" or re.fullmatch(r"[0-9a-f]{40}", args.target),
+		"Use an exact reviewed SHA or local origin/main")
+	target = git(mw, "rev-parse", "--verify", args.target + "^{commit}").decode().strip()
+	core_target = gitlink(git, mw, target)
+	print("FARM=" + farm_before + " -> " + target, flush=True)
+	print("CORE=" + core_before + " -> " + core_target, flush=True)
+	for root, old, new in ((mw, farm_before, target), (core, core_before, core_target)):
+		git(root, "merge-base", "--is-ancestor", old, new)
+	git(mw, "merge-base", "--is-ancestor", target, "refs/remotes/origin/main")
+	farm_changes = changes(git(mw, "diff", "--raw", "-z", "--no-renames", farm_before, target, "--"))
+	core_changes = changes(git(core, "diff", "--raw", "-z", "--no-renames", core_before, core_target, "--"))
+	blocked = ["Farm:" + path for path in unreviewed(farm_changes, farm=True)] + \
+		["Core:" + path for path in unreviewed(core_changes, farm=False)]
+	if blocked:
+		print(json.dumps({"new_review_required": blocked}, ensure_ascii=True), flush=True)
+		raise RuntimeError("Independent graph review required before checkout; no files or seals changed")
+	require_no_collisions(mw, farm_changes)
+	require_no_collisions(core, core_changes)
+
+	maintenance = core / "maintenance"
+	launcher_path = maintenance / "runArgumentGraphCampaign.py"
+	launcher = runpy.run_path(str(launcher_path))
+	private, load = launcher["private_dir"], launcher["load"]
+	state = private(args.directory)
+	active = private(args.review_directory)
+	require(launcher["pending_handoff"](state) is None, "Finish the existing reviewed handoff first")
+	plan = load(state / "campaign.json")
+	require(plan["binding"]["mediawiki"] == str(mw), "Original campaign checkout differs")
+	paths = {language: active / (language + "-review.json") for language in LANGUAGES}
+	reviews = {language: load(paths[language]) for language in LANGUAGES}
+	php, curl = shutil.which("php"), shutil.which("curl")
+	require(php and curl, "PHP and curl are required")
+	require(subprocess.check_output([php, "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"],
+		pass_fds=(fd,)) == b"8.4", "PHP 8.4 required")
+	logs = Path(tempfile.mkdtemp(prefix="compatible-deploy-", dir=private(state / "deployment-runs")))
+	print("PRIVATE_LOGS=" + str(logs), flush=True)
+	base = [sys.executable, str(launcher_path), "--mediawiki", str(mw), "--directory", str(state),
+		"--php", php, "--mode", "maintain-reviewed"]
+	selectors = {}
+	for language in LANGUAGES:
+		review = reviews[language]
+		launcher["validate_review"](review, language, state, plan)
+		require("web_deployment_sha256" in review, "Existing reader review required")
+		settings = plan["binding"]["config"][language]
+		base.extend(["--" + language + "-config", settings["base"], "--" + language + "-review", str(paths[language])])
+		selectors[language] = []
+		for option in ("wiki", "server"):
+			if settings.get(option):
+				base.extend(["--" + language + "-" + option, settings[option]])
+				selectors[language].extend(["--" + option, settings[option]])
+
+	def run(label, command, env=None, timeout=None, input_bytes=None):
+		with (logs / (label + ".log")).open("xb") as out:
+			result = subprocess.run(command, cwd=mw, env=env, input=input_bytes, stdout=out,
+				stderr=subprocess.STDOUT, pass_fds=(fd,), timeout=timeout)
+		require(result.returncode == 0, label + " failed; inspect private log")
+		return (logs / (label + ".log")).read_bytes()
+
+	def observe(phase):
+		require(launcher["pending_handoff"](state) is None, "Unexpected pending review handoff")
+		for language in LANGUAGES:
+			review = reviews[language]
+			require(load(paths[language]) == review, "Active review changed: " + language)
+			settings = plan["binding"]["config"][language]
+			env = os.environ | {"MW_INSTALL_PATH": str(mw), "WD_GRAPH_BASE_SETTINGS": settings["base"],
+				"WD_GRAPH_SERVER": settings["server"] or ""}
+			raw = run(phase + "-" + language, [php, str(maintenance / "RunArgumentGraphCampaign.php"),
+				"--conf", str(maintenance / "ArgumentGraphSettings.php"), "--language", language,
+				"--campaign-id", plan["tokens"][language], "--mode", "preflight",
+				"--observe-review-installation", *selectors[language]], env, 180)
+			rows = structured_events(raw, "preflight")
+			require(len(rows) == 1, "Missing initialized preflight: " + language)
+			event = rows[0]
+			require(event.get("ready") is True and event.get("database_sha256") == review["database_sha256"] and
+				launcher["reviewed_installation_matches"](review, event) and
+				launcher["shared_review_matches"](paths[language], review, event) and
+				launcher["reviewed_runtime_matches"](review, event), "Runtime, installation or review differs: " + language)
+			print(phase.upper() + "_" + language.upper() + "=OK", flush=True)
+
+	observe("before")
+	print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
+	if not args.apply_reviewed_compatible_release:
+		return 0
+
+	# Never change a review, cache epoch, LocalSettings or cron here. The old
+	# reader contract remains approved: the eligible diff has no server code
+	# or manifest changes. Keep its seal rather than creating a planned outage.
+	# On failure, cron may renew only that same independently approved runtime.
+	if target != farm_before:
+		run("checkout-farm", ["git", "-c", "submodule.recurse=false", "merge", "--ff-only",
+			"--no-overwrite-ignore", target])
+	if core_target != core_before:
+		run("checkout-core", ["git", "submodule", "update", "--checkout", "--no-fetch", "--", CORE])
+	clean()
+	require(git(mw, "rev-parse", "HEAD").decode().strip() == target and
+		git(core, "rev-parse", "HEAD").decode().strip() == core_target, "Installed tree differs from plan")
+	observe("after")
+	raw = run("renew", base + ["--reviewed-checkpoint-seconds", "300", "--confirm",
+		"maintain-reviewed-graph", *MAINTENANCE_OPTIONS])
+	require(published(raw, int(time.time())), "Both certificates must be renewed")
+
+	def api(language, label, params):
+		command = [curl, "-fsS", "--max-time", "25", "--proto", "=https", "--header", "Cache-Control: no-cache",
+			"https://" + language + ".wikidebates.org/w/api.php"]
+		for key, value in {"format": "json", "formatversion": "2", **params}.items():
+			command.extend(["--data-urlencode", key + "=" + str(value)])
+		return json.loads(run(label + "-" + language, command, timeout=30))
+
+	for language in LANGUAGES:
+		category = "Category:Debates" if language == "en" else "Catégorie:Débats"
+		members = api(language, "sample", {"action": "query", "list": "categorymembers",
+			"cmtitle": category, "cmnamespace": "0", "cmtype": "page", "cmlimit": 10})
+		page = next((p["title"] for p in members.get("query", {}).get("categorymembers", [])
+			if p.get("ns") == 0 and isinstance(p.get("title"), str) and not re.search(r"[|{}<>\r\n]", p["title"])), "")
+		require(page, "No public debate sample: " + language)
+		checks = [("recent", "{{#recentdebatechanges:page=" + page + "|limit=100}}", {"onglet-externe", "aucun-contenu"})]
+		checks += [(mode, "{{#recentdebates:" + mode + "|limit=5|publish=no}}",
+			{"wk-recent-debates-list", "aucun-contenu"}) for mode in ("modified", "active")]
+		for label, text, markers in checks:
+			value = api(language, label, {"action": "parse", "contentmodel": "wikitext", "text": text,
+				"prop": "text", "usearticle": 1, "redirects": 1, "useskin": "vector", "uselang": language})
+			require(panel_available(value, markers), "HTTP reader refused: " + language + "/" + label)
+			print("HTTP_" + language.upper() + "_" + label.upper() + "=OK", flush=True)
+	print("DEPLOYMENT=COMPLETE", flush=True)
+	return 0
+
+
+if __name__ == "__main__":
+	try:
+		sys.exit(main())
+	except (RuntimeError, ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
+		print("STOP: " + str(error), file=sys.stderr, flush=True)
+		sys.exit(1)
