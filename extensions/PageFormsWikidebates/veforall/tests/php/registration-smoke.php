@@ -57,6 +57,7 @@ namespace {
 	$loader = new \MediaWiki\ResourceLoader\ResourceLoader();
 	$wgAutoloadClasses = [];
 	$wgAPIModules = [];
+	$wgMessagesDirs = [];
 	foreach ( [ [], [ 'VisualEditor', 'VEForAll' ] ] as $loaded ) {
 		ExtensionRegistry::$loaded = $loaded;
 		check( !PFVisualEditorIntegration::isActive(), 'Unexpected internal provider' );
@@ -65,6 +66,9 @@ namespace {
 		check( $loader->modules === [], 'Inactive provider registered modules' );
 		check( AutoLoader::$classes === [], 'Inactive provider registered classes' );
 		check( $wgAPIModules === [], 'Inactive provider registered API' );
+		check( !isset( $wgVEForAllLazyPageForms, $wgVEForAllMaxConversionBytes ),
+			'Inactive provider supplied configuration defaults' );
+		check( $wgMessagesDirs === [], 'Inactive provider registered translations' );
 		$vars = [];
 		PFVisualEditorIntegration::onMakeGlobalVariablesScript( $vars, null );
 		PFVisualEditorIntegration::onBeforePageDisplay( null, null );
@@ -74,6 +78,14 @@ namespace {
 	ExtensionRegistry::$loaded = [ 'VisualEditor' ];
 	check( PFVisualEditorIntegration::isActive(), 'Internal provider not enabled' );
 	PFVisualEditorIntegration::register();
+	check( $wgVEForAllLazyPageForms === true, 'Missing lazy default' );
+	check( $wgVEForAllMaxConversionBytes === 4194304, 'Missing conversion limit' );
+	check( is_file( $wgMessagesDirs['VEForAll'][0] . '/fr.json' ), 'Missing translations' );
+	$wgVEForAllLazyPageForms = false;
+	$wgVEForAllMaxConversionBytes = 0;
+	PFVisualEditorIntegration::register();
+	check( $wgVEForAllLazyPageForms === false, 'Explicit lazy setting overwritten' );
+	check( $wgVEForAllMaxConversionBytes === 0, 'Explicit unlimited conversion overwritten' );
 	PFVisualEditorIntegration::registerModules( $loader );
 	check( $wgAPIModules['veforall-parsoid-utils'] === \VEForAll\ApiParsoidUtils::class,
 		'Missing Parsoid API' );

@@ -22,6 +22,9 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		$registry = \MediaWiki\Registration\ExtensionRegistry::getInstance();
 		$this->assertFalse( $registry->isLoaded( 'VEForAll' ) );
 		$this->assertTrue( PFVisualEditorIntegration::isActive() );
+		$config = \MediaWiki\MediaWikiServices::getInstance()->getMainConfig();
+		$this->assertTrue( $config->get( 'VEForAllLazyPageForms' ) );
+		$this->assertSame( 4194304, $config->get( 'VEForAllMaxConversionBytes' ) );
 		$loader = \MediaWiki\MediaWikiServices::getInstance()->getResourceLoader();
 		foreach ( [
 			'ext.veforall.main', 'ext.veforall.core', 'ext.veforall.core.desktop',

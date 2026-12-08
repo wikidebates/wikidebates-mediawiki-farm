@@ -87,9 +87,6 @@
 	"MessagesDirs": {
 		"PageForms": [
 			"i18n"
-		],
-		"PageFormsVisualEditor": [
-			"veforall/i18n"
 		]
 	},
 	"ExtensionMessagesFiles": {
@@ -882,9 +879,7 @@
 		"PageFormsEmbedQueryCacheTTL": 0,
 		"PageFormsEnableLocalDrafts": true,
 		"PageFormsCategoryTraversalLimit": 2000,
-		"PageFormsAutocompleteWordFallback": true,
-		"VEForAllLazyPageForms": true,
-		"VEForAllMaxConversionBytes": 4194304
+		"PageFormsAutocompleteWordFallback": true
 	},
 	"ForeignResourcesDir": "libs/foreign",
 	"manifest_version": 1

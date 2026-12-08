@@ -17,6 +17,13 @@ final class PFVisualEditorIntegration {
 		if ( !self::isActive() ) {
 			return;
 		}
+		// ExtensionProcessor rejects two manifests defining the same settings
+		// even before registration callbacks run. Only the active provider may
+		// supply these defaults and translations. Preserve LocalSettings values.
+		$GLOBALS['wgVEForAllLazyPageForms'] ??= true;
+		$GLOBALS['wgVEForAllMaxConversionBytes'] ??= 4194304;
+		$GLOBALS['wgMessagesDirs']['VEForAll'] = [ self::sourceDirectory() . '/i18n' ];
+
 		AutoLoader::registerClasses( [
 			\VEForAll\VEForAllHooks::class => self::sourceDirectory() . '/includes/VEForAllHooks.php',
 		] );

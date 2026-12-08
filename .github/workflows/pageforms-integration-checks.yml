@@ -172,7 +172,7 @@
 				},
 				{
 					"name": "Checkout actual pinned public skin and editor forks",
-					"run": "git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- skins/Vector extensions/VisualEditor extensions/VEForAll\nfor path in skins/Vector extensions/VisualEditor extensions/VEForAll; do\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\"\ndone\n# MinervaNeue is private: never substitute upstream and call it the Wikidebates fork.\necho 'Private MinervaNeue skin not exercised by this public CI job.'"
+					"run": "git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- skins/Vector extensions/VisualEditor extensions/VEForAll\nfor path in skins/Vector extensions/VisualEditor extensions/VEForAll; do\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\"\ndone\n# VisualEditor itself contains a nested, pinned editor library. An empty\n# lib/ve leaves ResourceLoader unable to initialize the rich editor.\ngit -C extensions/VisualEditor -c 'url.https://github.com/wikimedia/VisualEditor.git.insteadOf=https://gerrit.wikimedia.org/r/VisualEditor/VisualEditor.git' submodule update --init --depth 1 -- lib/ve\ntest \"$(git -C extensions/VisualEditor/lib/ve rev-parse HEAD)\" = \"$(git -C extensions/VisualEditor ls-files --stage -- lib/ve | awk '$1 == \"160000\" {print $2}')\"\ntest -f extensions/VisualEditor/lib/ve/package.json\n# MinervaNeue is private: never substitute upstream and call it the Wikidebates fork.\necho 'Private MinervaNeue skin not exercised by this public CI job.'"
 				},
 				{
 					"uses": "shivammathur/setup-php@v2",

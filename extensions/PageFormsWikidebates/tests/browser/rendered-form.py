@@ -717,6 +717,10 @@ def run_visual_editor_case(browser, mobile):
 	api = origin + '/api.php'
 	errors = []
 	page.on('pageerror', lambda error: errors.append(str(error)))
+	console = []
+	page.on('console', lambda message: console.append({
+		'type': message.type, 'text': message.text
+	}) if message.type in ('warning', 'error') else None)
 	try:
 		site = context.request.get(api, params={
 			'action': 'query', 'meta': 'siteinfo', 'siprop': 'extensions', 'format': 'json'
@@ -724,6 +728,20 @@ def run_visual_editor_case(browser, mobile):
 		names = {extension['name'] for extension in site['query']['extensions']}
 		assert 'VisualEditor' in names and 'PageForms Wikidebates' in names, names
 		assert ('VEForAll' in names) == (provider == 'standalone'), names
+
+		# Check the conversion endpoint independently of the editor runtime.
+		conversion = context.request.post(api, form={
+			'action': 'veforall-parsoid-utils', 'from': 'wikitext', 'to': 'html',
+			'title': target, 'content': "''Migration fixture''", 'format': 'json'
+		}).json()
+		assert 'veforall-parsoid-utils' in conversion, conversion
+		html = conversion['veforall-parsoid-utils']['content']
+		assert 'Migration fixture' in html and '<i' in html, conversion
+		conversion = context.request.post(api, form={
+			'action': 'veforall-parsoid-utils', 'from': 'html', 'to': 'wikitext',
+			'title': target, 'content': html, 'format': 'json'
+		}).json()
+		assert "''Migration fixture''" in conversion['veforall-parsoid-utils']['content'], conversion
 
 		response = page.goto(origin + '/index.php?' + urlencode({
 			'title': target, 'useskin': skin
@@ -770,6 +788,19 @@ def run_visual_editor_case(browser, mobile):
 		page.screenshot(path=str(artifacts / (label + '-failure.png')), full_page=True, animations='disabled')
 		(artifacts / (label + '-failure.html')).write_text(page.content(), encoding='utf-8')
 		(artifacts / (label + '-errors.json')).write_text(json.dumps(errors), encoding='utf-8')
+		diagnostics = {'console': console}
+		if page.evaluate("!!window.mw && !!mw.loader"):
+			diagnostics['modules'] = page.evaluate("""() => Object.fromEntries(
+				mw.loader.getModuleNames().filter(name => /^ext\\.(veforall|visualEditor)\\./.test(name))
+					.map(name => [name, mw.loader.getState(name)])
+			)""")
+			diagnostics['field'] = page.evaluate("""() => {
+				const field = jQuery('#pfForm textarea.visualeditor');
+				return { count: field.length, initializing: !!field.data('veForAllInitializing'),
+					target: !!field.data('veForAllTarget'), apply: typeof jQuery.fn.applyVisualEditor };
+			}""")
+		print(json.dumps(diagnostics), flush=True)
+		(artifacts / (label + '-diagnostics.json')).write_text(json.dumps(diagnostics), encoding='utf-8')
 		raise
 	finally:
 		context.close()
