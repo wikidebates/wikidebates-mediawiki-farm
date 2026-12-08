@@ -177,7 +177,26 @@
 	},
 	"ResourceModules": {
 		"ext.pageforms.summary": {
-			"scripts": "libs/PF_summaryDiff.js"
+			"scripts": [
+				"libs/PF_summaryDiff.js",
+				"libs/PF_summaryFormat.js"
+			],
+			"messages": [
+				"pf-summary-net-add",
+				"pf-summary-net-remove",
+				"pf-summary-net-modify",
+				"pf-summary-net-replace",
+				"pf-summary-net-reorder",
+				"pf-summary-net-omitted",
+				"pf-summary-net-add-value",
+				"pf-summary-net-remove-value",
+				"pf-summary-net-modify-value",
+				"pf-summary-net-replace-value"
+			],
+			"targets": [
+				"desktop",
+				"mobile"
+			]
 		},
 		"ext.pageforms.editstate": {
 			"scripts": "libs/PF_editState.js",
