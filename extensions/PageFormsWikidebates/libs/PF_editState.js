@@ -151,7 +151,11 @@
 		}
 		$form.data( 'pfEditState', { baseline: edits.capture( $form ), version: 0 } );
 		if ( mw.pageFormsSummary ) {
-			mw.pageFormsSummary.bind( $form );
+			if ( mw.pageFormsSummary.bind( $form ) ) {
+				// Binding may initialize the section-only comment. This is
+				// initial presentation, not an unsaved contribution.
+				$form.data( 'pfEditState' ).baseline = edits.capture( $form );
+			}
 		}
 		$form.on( 'input.pfEditState change.pfEditState', 'input, select, textarea', function () {
 			if ( edits.isField( this ) ) {
