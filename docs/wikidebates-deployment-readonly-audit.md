@@ -90,3 +90,74 @@ journal remain mandatory for descriptor changes. This helper neither edits
 LocalSettings nor writes any SQL state. Test on both languages before
 replacing the existing configuration, and keep the original private
 configuration for rollback.
+
+
+## Deploiements compatibles avec le graphe SQL
+
+Le 8 decembre 2026, la reprise des lecteurs FR/EN a etabli deux causes
+distinctes des interruptions : les changements de runtime PHP invalident
+l'approbation de maintenance ; les restrictions PHP-FPM `open_basedir`
+peuvent rendre un fichier prive accessible au CLI mais pas aux lecteurs web.
+Les descripteurs de production sont desormais dans le repertoire prive
+`~/files/wikidebates-graph-reviews`, accessible aux deux SAPI, hors document
+root. Ne pas assouplir les droits ni copier ces fichiers dans le depot.
+
+Le cron court lance le mainteneur versionne chaque minute ; il renouvelle
+des certificats de 300 secondes. Le succes de son installation n'atteste
+pas son execution periodique : verifier les derniers rapports prives dans
+`state/maintenance-runs` et les lecteurs HTTP.
+
+### Parcours compatible, sans nouvelle approbation
+
+`maintenance/deployCompatibleGraphRelease.py` est une commande opt-in
+pour une livraison deja revue et validee par la CI et le coordinateur
+GitHub. Elle ne choisit pas de nouvelle livraison et ne fait aucun fetch.
+Apres avoir recupere les objets Git requis sans changer le checkout, on
+peut examiner la cible locale :
+
+```sh
+python3 maintenance/deployCompatibleGraphRelease.py --target origin/main
+```
+
+Le script prend le verrou exclusif existant. Il verifie le fast-forward,
+les gitlinks, les arbres reels et les collisions avec des fichiers locaux
+(y compris ignores). Il accepte seulement des changements statiques
+JS/CSS/LESS ordinaires sous modules/, de tests/documentation et les
+fichiers d'orchestration explicitement listes. Les autres gitlinks, PHP,
+manifestes, traductions et chemins inconnus necessitent une revue separee.
+Les SHA identifient les arbres a deployer, pas une liste de versions
+autorisant automatiquement le runtime.
+
+Il observe ensuite, pour les deux wikis, les descripteurs de lecture
+existants, l'installation SQL, le fichier source partage et l'empreinte
+de compatibilite initialisee. Le mode par defaut ne change ni le checkout
+ni la base, ni les certificats, ni le cron ; seuls des rapports prives
+sont crees. Si la cible deja revue est compatible, appliquer explicitement
+le meme SHA affiche :
+
+```sh
+python3 maintenance/deployCompatibleGraphRelease.py --target SHA_REVU \
+	--apply-reviewed-compatible-release
+```
+
+La commande ne change que les fichiers suivis de cette livraison
+fast-forward, avec le pin Core exact, puis recommence les deux preflights,
+renouvelle les certificats via le mainteneur officiel et verifie les six
+panneaux HTTP anonymes (contributions recentes, portails modifies et actifs).
+Aucun descripteur n'est genere ou modifie. Les certificats existants
+restent valides pendant une mise a jour purement statique ; en cas de
+derive inattendue apres checkout, le script tente la revocation exacte
+par le mainteneur. Aucun rollback Git force, purge, changement de config
+ou de cron. Un echec HTTP n'est pas une validation du deploiement : garder
+les logs prives, verifier le serveur ; le cron ne peut renouveler que le
+runtime deja approuve. Seul `DEPLOYMENT=COMPLETE` atteste les controles de
+cette commande, pas les requetes futures.
+
+Ce premier parcours ne remplace pas la transition explicite pour une
+livraison affectant PHP ou les composants enregistres. Une telle cible
+est signalee AVANT le checkout. Utiliser les descripteurs independamment
+revus et le protocole natif stage/select/complete de Core, avec
+verification du runtime HTTP reel et du schema/capture. L'automatisation
+de cette orchestration reste a integrer ; ne pas generer une approbation
+a partir d'une simple empreinte observee. Les deploiements qui ignorent
+le verrou restent hors de cette protection.
