@@ -702,3 +702,37 @@ test( 'stores summary ownership with local recovery data and recomputes on recov
 	mw.pageFormsSummary.refresh( context.$form, true );
 	expect( $( '#wpSummary' ).val() ).toBe( 'A & B + C' );
 } );
+
+test( 'legacy category labels are not restored into canonical fields; changed v2 drafts prepare only their own marker', async () => {
+	const pending = 'wd-category-pending-v2:' + 'a'.repeat( 64 );
+	function addField( name ) {
+		const $field = $( '<select multiple class="pfTokens" autocompletedatatype="category" data-wd-category-title="v2">' +
+			'<option value="A" selected>Label A</option></select>' )
+			.attr( 'name', 'Item[' + name + '][]' ).appendTo( context.$form );
+		const $marker = $( '<input type="hidden">' ).attr( 'name', 'Item[map_field][' + name + ']' )
+			.val( pending ).appendTo( context.$form );
+		return { $field, $marker };
+	}
+	const changed = addField( 'Category' );
+	const untouched = addField( 'OtherCategory' );
+	const saved = mw.pageFormsDrafts.capture( context.$form );
+	const item = saved.fields.find( field => field.name === 'Item[Category][]' );
+	expect( item.categoryValueProtocol ).toBe( 'v2' );
+	const legacy = JSON.parse( JSON.stringify( saved ) );
+	delete legacy.fields.find( field => field.name === 'Item[Category][]' ).categoryValueProtocol;
+	expect( () => mw.pageFormsDrafts.restore( context.$form, legacy ) ).toThrow( 'Category draft value protocol changed' );
+	expect( changed.$field.val() ).toEqual( [ 'A' ] );
+	item.value = [ 'B' ];
+	item.options = [ { value: 'B', label: 'Label B' } ];
+	mw.pageFormsDrafts.restore( context.$form, saved );
+	expect( changed.$field.val() ).toEqual( [ 'B' ] );
+	expect( changed.$marker.val() ).toBe( pending );
+	mw.pageFormsLazyWidgets.run = jest.fn( async element => {
+		expect( element ).toBe( changed.$field[ 0 ] );
+		changed.$marker.val( 'wd-category-title-v2' );
+	} );
+	await mw.pageFormsDrafts.prepareCategoryFields( context.$form );
+	expect( mw.pageFormsLazyWidgets.run ).toHaveBeenCalledTimes( 1 );
+	expect( changed.$marker.val() ).toBe( 'wd-category-title-v2' );
+	expect( untouched.$marker.val() ).toBe( pending );
+} );

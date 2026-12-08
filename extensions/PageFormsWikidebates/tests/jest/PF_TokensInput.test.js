@@ -396,3 +396,19 @@ test( 'scalar metadata does not tokenize commas or the former list delimiter', (
 	const token = element.data( 'pfTokensInstance' );
 	expect( token.buildAjaxRequestData( { term: 'Little, Brown' } ).substr ).toBe( 'Little, Brown' );
 } );
+
+test( 'single canonical category tokens retain a literal delimiter, while category lists retain tokenization', () => {
+	element.data( 'pfTokensInstance' ).destroy( element );
+	element.attr( {
+		autocompletedatatype: 'category',
+		autocompletesettings: 'Arguments,list,;',
+		'data-wd-category-title': 'v2',
+		maxvalues: '1'
+	} );
+	new pageforms.select2.tokens().apply( element );
+	expect( element.data( 'select2' ).options.get( 'tokenSeparators' ) ).toEqual( [] );
+	element.data( 'pfTokensInstance' ).destroy( element );
+	element.removeAttr( 'maxvalues' );
+	new pageforms.select2.tokens().apply( element );
+	expect( element.data( 'select2' ).options.get( 'tokenSeparators' ) ).toContain( ';' );
+} );
