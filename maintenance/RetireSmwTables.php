@@ -41,7 +41,11 @@ final class RetireSmwTables extends Maintenance {
 			throw new RuntimeException( 'Fresh MariaDB primary connection required' );
 		}
 		$query = static function ( string $sql ) use ( $db ): array {
-			$result = $db->query( $sql, __METHOD__ );
+			$flags = IDatabase::QUERY_NO_RETRY;
+			if ( str_starts_with( $sql, 'DROP TABLE ' ) ) {
+				$flags |= IDatabase::QUERY_CHANGE_SCHEMA;
+			}
+			$result = $db->query( $sql, __METHOD__, $flags );
 			$rows = [];
 			if ( is_iterable( $result ) ) {
 				foreach ( $result as $row ) {
