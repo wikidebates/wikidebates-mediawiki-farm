@@ -5,7 +5,8 @@ if [[ "${CI:-}" != "true" || "${GITHUB_ACTIONS:-}" != "true" ]]; then
     echo "Refusing to run outside disposable GitHub Actions." >&2
     exit 2
 fi
-native_only=${WD_FARM_NATIVE_ONLY:-0}
+native_only=${WD_FARM_NATIVE_ONLY:-1}
+export WD_FARM_NATIVE_ONLY="$native_only"
 case "$native_only" in
 	0|1) ;;
 	*) exit 2 ;;

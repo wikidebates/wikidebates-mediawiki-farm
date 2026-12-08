@@ -48,7 +48,27 @@ class PFCategoryWireDecoderTest extends MediaWikiIntegrationTestCase {
 		return $field->getCurrentValue( $request, true, true, false );
 	}
 
-	public function testDecoderPreservesLegacyCatalogueAndMarker(): void {
+	public function testDeferredCatalogueAndPendingMarker(): void {
+		$this->insertPage( 'PF Decoder plain', '[[Category:PFDecoderCategory]]' );
+		foreach ( [ true, false ] as $displayTitles ) {
+			$this->setMwGlobals( 'wgPageFormsUseDisplayTitle', $displayTitles );
+			$field = $this->field();
+			$args = $field->getArgumentsForInputCall();
+			$this->assertTrue( $args['wd canonical category'] );
+			$this->assertSame( [], $args['possible_values'] );
+			$title = "L'argument (A) ; un titre";
+			$html = $field->additionalHTMLForInput( $title, 'page', 'PFDecoderFixture' );
+			$this->assertStringContainsString( 'name="PFDecoderFixture[num][map_field][page]"', $html );
+			$this->assertStringContainsString( 'value="' . self::pending( [ $title ] ) . '"', $html );
+			$this->assertSame( $title, self::submitted( $field, self::pending( [ $title ] ), [ $title ] ) );
+			$this->assertStringContainsString( 'value="' . self::pending( [] ) . '"',
+				$field->additionalHTMLForInput( '', 'page', 'PFDecoderFixture' ) );
+			$this->assertNotEmpty( $field->getPossibleValues() );
+			$this->assertArrayNotHasKey( 'wd canonical category', $field->getArgumentsForInputCall() );
+		}
+	}
+
+	public function testDecoderPreservesExplicitLegacyCatalogueAndMarker(): void {
 		$this->insertPage( 'PF Decoder plain', '[[Category:PFDecoderCategory]]' );
 		$field = $this->field();
 		$this->assertNotEmpty( $field->getPossibleValues() );
@@ -62,6 +82,7 @@ class PFCategoryWireDecoderTest extends MediaWikiIntegrationTestCase {
 		}
 		$this->setMwGlobals( 'wgPageFormsUseDisplayTitle', false );
 		$field = $this->field();
+		$field->getPossibleValues();
 		$this->assertStringNotContainsString( 'map_field',
 			$field->additionalHTMLForInput( 'PF Decoder plain', 'page', 'PFDecoderFixture' ) );
 		$this->assertSame( 'PF Decoder plain', self::submitted( $field, self::READY, [ 'PF Decoder plain' ] ) );

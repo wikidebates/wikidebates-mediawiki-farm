@@ -52,6 +52,81 @@ class PFTokensInput extends PFFormInput {
 		return [ 'String' ];
 	}
 
+	private static function wdSelectedCategoryLabels( array $values, array $args ): array {
+		if ( empty( $args['wd category display title'] ) || !$values ) {
+			return [];
+		}
+		$values = array_values( array_unique( array_filter( $values,
+			static fn ( $value ) => is_string( $value ) && $value !== '' ) ) );
+		if ( !$values ) {
+			return [];
+		}
+		$services = \MediaWiki\MediaWikiServices::getInstance();
+		// In the ordinary single-title case, the fallback is already the
+		// submitted name. Only a distinct displaytitle needs read/visibility
+		// checks. Keep the existing mapping path for aliases and lists.
+		$singleLabel = null;
+		global $wgPageFormsUseDisplayTitle;
+		if ( $wgPageFormsUseDisplayTitle && count( $values ) === 1 &&
+			empty( $args['reverselookup'] ) &&
+			PFMappingUtils::getMappingType( $args, true ) === 'displaytitle' ) {
+			$value = $values[0];
+			$title = \MediaWiki\Title\Title::newFromText( $value );
+			if ( $title && !$title->isExternal() && !$title->hasFragment() &&
+				$title->getPrefixedText() === $value ) {
+				$properties = $services->getPageProps()->getProperties( $title, 'displaytitle' );
+				$display = $properties[$title->getArticleID()] ?? null;
+				if ( !is_string( $display ) ||
+					trim( str_replace( '&#160;', '', strip_tags( $display ) ) ) === '' ) {
+					return [];
+				}
+				// Exactly the same decoding and comparison as PFMappingUtils.
+				$display = htmlspecialchars_decode( $display );
+				if ( mb_strtolower( $display, 'UTF-8' ) === mb_strtolower( $value, 'UTF-8' ) ) {
+					return [];
+				}
+				$singleLabel = $display . ' (' . $value . ')';
+			}
+		}
+		$anonymous = $services->getUserFactory()->newAnonymous();
+		$authority = \MediaWiki\Context\RequestContext::getMain()->getAuthority();
+		$values = array_values( array_filter( $values, static function ( string $value ) use ( $services, $anonymous, $authority ): bool {
+			$title = \MediaWiki\Title\Title::newFromText( $value );
+			if ( !$title || $title->isExternal() || $title->hasFragment() ||
+				!$services->getPermissionManager()->userCan( 'read', $anonymous, $title ) ||
+				!$authority->authorizeRead( 'read', $title ) ) {
+				return false;
+			}
+			$revision = $services->getRevisionLookup()->getRevisionByTitle( $title, 0,
+				\Wikimedia\Rdbms\IDBAccessObject::READ_LATEST );
+			return $revision && $revision->getVisibility() === 0;
+		} ) );
+		if ( !$values ) {
+			return [];
+		}
+		// Mapping is by exact key. Missing/renamed/invalid values keep their
+		// original text, and labels never become submitted values.
+		$mapped = $singleLabel !== null
+			? [ $values[0] => $singleLabel ]
+			: PFMappingUtils::getMappedValuesForInput( $values, $args );
+		$out = [];
+		foreach ( $values as $value ) {
+			if ( isset( $mapped[$value] ) && is_string( $mapped[$value] ) && $mapped[$value] !== '' ) {
+				$out[$value] = $mapped[$value];
+			}
+		}
+		// getLabelsForTitles() in the installed Page Forms already appends
+		// the real title. Do not append the same suffix a second time.
+		foreach ( $out as $value => &$label ) {
+			$suffix = ' (' . $value . ')';
+			if ( $label !== $value && !str_ends_with( $label, $suffix ) ) {
+				$label .= $suffix;
+			}
+		}
+		unset( $label );
+		return $out;
+	}
+
 	public static function getHTML( $cur_value, $input_name, $is_mandatory, $is_disabled, array $other_args ) {
 		global $wgPageFormsTabIndex, $wgPageFormsFieldNum, $wgPageFormsEDSettings;
 
@@ -140,6 +215,10 @@ class PFTokensInput extends PFFormInput {
 		if ( $remoteDataType !== null ) {
 			$inputAttrs['autocompletedatatype'] = $remoteDataType;
 		}
+		if ( !empty( $other_args['wd canonical category'] ) ) {
+			$inputAttrs['data-wd-category-title'] = 'v2';
+		}
+
 		if ( $is_disabled ) {
 			$inputAttrs['disabled'] = true;
 		}
@@ -166,21 +245,26 @@ class PFTokensInput extends PFFormInput {
 
 		// This code adds predefined tokens in the form of <options>
 
-		// Native page title tokens are literal canonical titles, even when
-		// Page Forms is configured to map ordinary category display titles.
-		if ( $metadataScalar ) {
+		// Preserve literal native metadata and page-title values as well as
+		// canonical category values; legacy widgets still use label mapping.
+		$canonicalCategory = !empty( $other_args['wd canonical category'] );
+		$singlePageTitle = $remoteDataType === 'page_titles' &&
+			(int)( $other_args['max values'] ?? 0 ) === 1;
+		if ( $metadataScalar || $singlePageTitle ||
+			( $canonicalCategory && (int)( $other_args['max values'] ?? 0 ) === 1 ) ) {
 			$cur_values = [ trim( (string)$cur_value ) ];
-		} elseif ( in_array( $remoteDataType, [ 'page_titles', 'page_metadata' ], true ) ) {
+		} elseif ( $canonicalCategory || in_array( $remoteDataType, [ 'page_titles', 'page_metadata' ], true ) ) {
 			$cur_values = array_map( 'trim', explode( $delimiter, (string)$cur_value ) );
 		} else {
 			$cur_values = PFValuesUtils::getValuesArray( $cur_value, $delimiter );
 		}
+		$wdLabels = $canonicalCategory ? self::wdSelectedCategoryLabels( $cur_values, $other_args ) : [];
 		$optionsText = '';
 
 		foreach ( $cur_values as $current_value ) {
 			if ( $current_value !== '' ) {
 				$optionAttrs = [ 'value' => $current_value, 'selected' => 'selected' ];
-				$optionLabel = $current_value;
+				$optionLabel = $wdLabels[$current_value] ?? $current_value;
 				$optionsText .= Html::element( 'option', $optionAttrs, $optionLabel );
 			}
 		}
