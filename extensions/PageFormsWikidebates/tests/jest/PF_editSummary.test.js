@@ -8,8 +8,8 @@ const config = {
 };
 let context;
 
-async function start( enabled = true ) {
-	context = await setup( enabled ? { wgPageFormsNetSummary: config } : {} );
+async function start( enabled = true, extra = {} ) {
+	context = await setup( Object.assign( enabled ? { wgPageFormsNetSummary: config } : {}, extra ) );
 	mw.msg = ( key, ...args ) => ( fr[ key ] || key ).replace( /\$(\d+)/g, ( match, index ) => String( args[ Number( index ) - 1 ] ) );
 }
 
@@ -103,4 +103,61 @@ test( 'an unavailable message never retains stale automatic text or blocks editi
 	change( 'First' );
 	mw.messages = { exists: () => false };
 	expect( change( 'Final' ) ).toBe( 'A & B + C' );
+} );
+
+test( 'restoring owned automatic text recalculates it against the current baseline', async () => {
+	await start();
+	$( '#unique' ).val( 'Draft title' );
+	$( '#wpSummary' ).val( replace( 'Previous revision', 'Draft title' ) + ' + Note' );
+	mw.pageFormsSummary.restoreDraft( context.$form, {
+		version: 1, automatic: replace( 'Previous revision', 'Draft title' ),
+		manual: 'Note', separator: ' + ', override: false
+	} );
+	expect( $( '#wpSummary' ).val() ).toBe( replace( 'Original', 'Draft title' ) + ' + Note' );
+	expect( change( 'Original' ) ).toBe( 'Note' );
+} );
+
+test( 'legacy drafts retain their complete comment without a duplicate automatic prefix', async () => {
+	await start();
+	$( '#unique' ).val( 'Draft title' );
+	const legacy = replace( 'Previous revision', 'Draft title' ) + ' + Note';
+	$( '#wpSummary' ).val( legacy );
+	mw.pageFormsSummary.restoreDraft( context.$form );
+	expect( change( 'New title' ) ).toBe( legacy );
+} );
+
+test( 'inconsistent draft ownership cannot discard any comment text', async () => {
+	await start();
+	$( '#wpSummary' ).val( 'My own comment' );
+	mw.pageFormsSummary.restoreDraft( context.$form, {
+		version: 1, automatic: 'My own', manual: 'other', separator: ' + ', override: false
+	} );
+	expect( change( 'New title' ) ).toBe( 'My own comment' );
+} );
+
+test( 'manual overrides remain manual after draft restoration', async () => {
+	await start();
+	$( '#wpSummary' ).val( 'My own comment' );
+	mw.pageFormsSummary.restoreDraft( context.$form, {
+		version: 1, automatic: '', manual: 'My own comment', separator: ' + ', override: true
+	} );
+	expect( change( 'New title' ) ).toBe( 'My own comment' );
+} );
+
+test( 'a re-rendered submitted form never uses the posted fields as a trusted baseline', async () => {
+	await start( true, { wgPageFormsNetSummaryReposted: true } );
+	expect( change( 'New title' ) ).toBe( 'A & B + C' );
+	$( '#wpSummary' ).val( 'Corrected retry comment' );
+	expect( change( 'Retry' ) ).toBe( 'Corrected retry comment' );
+	const ticket = mw.pageFormsEditState.ticket( context.$form );
+	expect( mw.pageFormsEditState.saved( context.$form, ticket ) ).toBe( false );
+	expect( change( 'Next edit' ) ).toBe( replace( 'Retry', 'Next edit' ) );
+} );
+
+test( 'a rejected submission leaves the original baseline and manual comment intact', async () => {
+	await start();
+	change( 'Failed edit' );
+	jest.spyOn( window, 'validateAll' ).mockResolvedValue( false );
+	expect( await mw.pageFormsSubmission.prepare( context.$form ) ).toBe( false );
+	expect( change( 'Retry' ) ).toBe( replace( 'Original', 'Retry' ) + ' + A & B + C' );
 } );
