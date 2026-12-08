@@ -97,7 +97,7 @@
 	function nameOf( element ) {
 		// Match the draft name convention; PageForms adds a/b instance
 		// indices to control names. Those indices are not saved content.
-		const normalize = ( name ) => name.replace( /^([^\[]+)\[(?:num|\d+[ab])\]/, '$1' );
+		const normalize = ( name ) => name.replace( /^([^\[]+)\[(?:num|\d+[ab]?)(?=\]\[)\]/, '$1' );
 		const submitted = normalize( element.name );
 		const original = normalize( $( element ).attr( 'origname' ) || element.name );
 		return element.type === 'select-multiple' && submitted === original + '[]' ? submitted : original;
@@ -116,14 +116,27 @@
 		const values = new Map();
 		const ignored = new Set( rule.ignoreFields || [] );
 		ownFields( $instance ).each( function () {
-			const name = nameOf( this );
-			if ( ignored.has( name ) ) {
+			const original = nameOf( this );
+			// A move family can compare the same parameter schema across
+			// differently named templates. The rule must opt in explicitly.
+			const template = $instance.parent( '.multipleTemplateList' ).attr( 'data-pf-template' );
+			const name = rule.moveGroup && template && original.startsWith( template + '[' ) ?
+				original.slice( template.length ) : original;
+			if ( ignored.has( original ) || ignored.has( name ) ) {
 				return;
 			}
 			if ( !values.has( name ) ) {
 				values.set( name, [] );
 			}
-			values.get( name ).push( ...rawValues( this ) );
+			// Derived values are opted in by selector and an exact marker
+			// installed by the site's field controller. Never drop a custom
+			// value just because it happens to resemble another field.
+			const derived = rule.derivedSelector && $( this ).is( rule.derivedSelector ) &&
+				this.hasAttribute( 'data-pf-summary-derived' ) &&
+				this.getAttribute( 'data-pf-summary-derived' ) === this.value;
+			if ( !derived ) {
+				values.get( name ).push( ...rawValues( this ) );
+			}
 		} );
 		const nested = activeLists( $instance ).filter( function () {
 			return $( this ).closest( '.multipleTemplateInstance' )[ 0 ] === $instance[ 0 ];
@@ -152,17 +165,20 @@
 			if ( rule.keySelector ) {
 				record.key = oneValue( ownFields( $instance, rule.keySelector ), {} );
 			}
-			if ( rule.labelSelector ) {
-				const labels = records( ownFields( $instance, rule.labelSelector ), rule );
+			for ( const selector of rule.labelSelectors || ( rule.labelSelector ? [ rule.labelSelector ] : [] ) ) {
+				const labels = records( ownFields( $instance, selector ), rule );
 				if ( labels.length === 1 ) {
 					record.label = labels[ 0 ].label;
+					break;
 				}
 			}
 			if ( record.label === undefined && record.key !== undefined && record.key !== null ) {
 				record.label = record.key;
 			}
 			return record;
-		} ).get();
+		} ).get().filter( ( record ) => !rule.ignoreEmptyInstances ||
+			record.value.fields.some( ( entry ) => entry[ 1 ].length ) ||
+			record.value.nested.some( ( entry ) => entry.instances.length ) );
 	}
 
 	/**
@@ -208,6 +224,57 @@
 		const previous = new Map( before.map( ( item ) => [ key( item ), item ] ) );
 		const byRule = new Map( rules.map( ( rule ) => [ rule.id, rule ] ) );
 		const result = [];
+		// Count identities over every comparable scope in a configured move
+		// family, BEFORE inferring local replacements. A duplicate anywhere
+		// makes the move ambiguous; changed payloads also remain add/remove.
+		const comparable = new Set( after.filter( ( item ) => previous.has( key( item ) ) ).map( key ) );
+		function inventory( items ) {
+			const index = new Map();
+			for ( const item of items ) {
+				const rule = byRule.get( item.rule );
+				if ( !rule || rule.kind !== 'instances' || !rule.moveGroup ) {
+					continue;
+				}
+				for ( const record of item.value ) {
+					if ( typeof record.key !== 'string' || !record.key ) {
+						continue;
+					}
+					const id = JSON.stringify( [ rule.moveGroup, record.key ] );
+					if ( !index.has( id ) ) {
+						index.set( id, [] );
+					}
+					index.get( id ).push( { item, rule, record } );
+				}
+			}
+			return index;
+		}
+		const oldIndex = inventory( before );
+		const newIndex = inventory( after );
+		const movedOld = new Set();
+		const movedNew = new Set();
+		const moves = new Map();
+		for ( const [ id, entries ] of oldIndex ) {
+			const other = newIndex.get( id );
+			if ( entries.length !== 1 || !other || other.length !== 1 ) {
+				continue;
+			}
+			const a = entries[ 0 ], b = other[ 0 ];
+			if ( a.item.rule === b.item.rule || !comparable.has( key( a.item ) ) ||
+				!comparable.has( key( b.item ) ) ||
+				!mw.pageFormsSummaryDiff.equal( a.record.value, b.record.value ) ) {
+				continue;
+			}
+			movedOld.add( a.record );
+			movedNew.add( b.record );
+			const destination = key( b.item );
+			if ( !moves.has( destination ) ) {
+				moves.set( destination, [] );
+			}
+			moves.get( destination ).push( {
+				type: 'move', before: a.record, after: b.record,
+				from: a.rule.moveLabel || a.rule.label, to: b.rule.moveLabel || b.rule.label
+			} );
+		}
 		for ( const current of after ) {
 			const old = previous.get( key( current ) );
 			const rule = byRule.get( current.rule );
@@ -216,7 +283,12 @@
 			}
 			const operations = rule.kind === 'scalar' ?
 				mw.pageFormsSummaryDiff.scalar( old.value, current.value, rule ) :
-				mw.pageFormsSummaryDiff.collection( old.value, current.value, rule );
+				mw.pageFormsSummaryDiff.collection(
+					old.value.filter( ( record ) => !movedOld.has( record ) ),
+					current.value.filter( ( record ) => !movedNew.has( record ) ),
+					rule
+				);
+			operations.push( ...( moves.get( key( current ) ) || [] ) );
 			if ( operations.length ) {
 				result.push( Object.assign( {}, rule, { operations } ) );
 			}
