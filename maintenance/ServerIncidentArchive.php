@@ -89,8 +89,21 @@ final class ServerIncidentArchive {
 			$value = $data['sources'][$key] ?? 'unavailable';
 			$sources[$key] = in_array( $value, [ 'ok', 'truncated', 'unavailable' ], true ) ? $value : 'unavailable';
 		}
+		$accessDiagnostic = [];
+		$rawDiagnostic = $fpm['access_diagnostic'] ?? [];
+		if ( is_array( $rawDiagnostic ) && in_array( $rawDiagnostic['state'] ?? null,
+			[ 'recent', 'no_recent_entries', 'empty', 'partial_format', 'unavailable' ], true )
+		) {
+			$accessDiagnostic['state'] = $rawDiagnostic['state'];
+			foreach ( [ 'last_parsed_age_seconds', 'lines_read', 'unparsed_lines' ] as $key ) {
+				if ( is_int( $rawDiagnostic[$key] ?? null ) && $rawDiagnostic[$key] >= 0 ) {
+					$accessDiagnostic[$key] = $rawDiagnostic[$key];
+				}
+			}
+		}
 		return [
 			'completed' => max( 0, (int)( $fpm['completed'] ?? 0 ) ),
+			'access_diagnostic' => $accessDiagnostic,
 			'p50_ms' => isset( $fpm['p50_ms'] ) && is_numeric( $fpm['p50_ms'] ) ? (float)$fpm['p50_ms'] : null,
 			'p95_ms' => isset( $fpm['p95_ms'] ) && is_numeric( $fpm['p95_ms'] ) ? (float)$fpm['p95_ms'] : null,
 			'over_3000ms' => max( 0, (int)( $fpm['over_3000ms'] ?? 0 ) ),
@@ -451,9 +464,27 @@ final class ServerIncidentArchive {
 			: 'La cause de la pression n’est pas établie ; elle peut être indépendante du crawl.';
 		$probe = $data['fpm_probe'];
 		if ( $probe ) {
-			$lines[] = 'Sur la fenêtre récente de la sonde PHP, ' . $probe['completed'] . ' traitements sont terminés'
-				. ( isset( $probe['p95_ms'] ) ? ' ; 95 % ont pris au plus environ ' . $probe['p95_ms'] . ' ms' : '' )
-				. ' ; ' . $probe['over_3000ms'] . ' ont dépassé 3 secondes. Le pool est partagé et ne permet pas toujours de distinguer les langues.';
+			if ( $probe['completed'] > 0 ) {
+				$lines[] = 'Sur la fenêtre récente de la sonde PHP, ' . $probe['completed'] . ' traitements terminés ont été observés'
+					. ( isset( $probe['p95_ms'] ) ? ' ; 95 % ont pris au plus environ ' . $probe['p95_ms'] . ' ms' : '' )
+					. ' ; ' . $probe['over_3000ms'] . ' ont dépassé 3 secondes. Le pool est partagé et ne permet pas toujours de distinguer les langues.';
+			} else {
+				$lines[] = 'Aucun traitement PHP terminé n’a pu être mesuré dans la fenêtre récente de la sonde. Cela ne prouve pas une absence de traitements.';
+			}
+			$accessDiagnostic = $probe['access_diagnostic'] ?? [];
+			$accessState = $accessDiagnostic['state'] ?? null;
+			if ( $accessState === 'no_recent_entries' ) {
+				$lines[] = 'Journal d’accès PHP-FPM : aucune entrée récente reconnue. Vérifier que la journalisation est toujours active.';
+			} elseif ( $accessState === 'empty' || $accessState === 'unavailable' ) {
+				$lines[] = 'Journal d’accès PHP-FPM vide ou indisponible : vérifier sa configuration et son accès.';
+			} elseif ( $accessState === 'partial_format' ) {
+				$lines[] = 'Certaines lignes du journal d’accès PHP-FPM ne correspondent pas au format attendu : vérifier le format configuré.';
+			}
+			if ( $accessState !== 'recent' && isset( $accessDiagnostic['last_parsed_age_seconds'] ) ) {
+				$age = $accessDiagnostic['last_parsed_age_seconds'];
+				$lines[] = 'Dernière ligne PHP reconnue lors de la collecte : il y a environ '
+					. ( $age >= 86400 ? round( $age / 86400, 1 ) . ' jour(s).' : round( $age / 60 ) . ' minute(s).' );
+			}
 			foreach ( $probe['by_site'] ?? [] as $site => $count ) {
 				$lines[] = '- Traitements PHP terminés : ' . $site . ' : ' . $count . '.';
 			}
@@ -462,8 +493,10 @@ final class ServerIncidentArchive {
 					. $group['endpoint'] . ' : ' . $group['count'] . ' au-delà de 3 secondes, jusqu’à '
 					. round( $group['max_ms'] / 1000, 1 ) . ' s. Piste à vérifier, pas une attribution de la pression.';
 			}
-			if ( ( $probe['sources']['fpm_access'] ?? '' ) !== 'ok' ) {
-				$lines[] = 'Attention : accès aux données PHP partiel ou indisponible.';
+			if ( ( $probe['sources']['fpm_access'] ?? '' ) === 'truncated' ) {
+				$lines[] = 'Lecture limitée à la fin du journal d’accès PHP-FPM ; l’exhaustivité de la fenêtre n’est pas garantie.';
+			} elseif ( ( $probe['sources']['fpm_access'] ?? '' ) !== 'ok' ) {
+				$lines[] = 'Attention : accès aux données PHP indisponible.';
 			}
 		} else {
 			$lines[] = 'La sonde des traitements PHP terminés est absente ou trop ancienne.';
