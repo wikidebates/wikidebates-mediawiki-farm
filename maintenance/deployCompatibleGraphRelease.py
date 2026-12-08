@@ -80,7 +80,7 @@ def incompatible_paths(entries):
 	# not other dependency pins, symlinks, gitmodules or checkout machinery.
 	return [path for path, old_mode, new_mode in entries
 		if not {old_mode, new_mode} <= {"000000", "100644", "100755"}
-		or path == ".gitmodules" or path.startswith("vendor/")]
+		or path in (".gitmodules", "composer.json", "composer.lock") or path.startswith(("vendor/", "sql/"))]
 
 
 def require_no_collisions(root, entries):
@@ -225,10 +225,16 @@ def main():
 	state = private(args.directory)
 	active = private(args.review_directory)
 	manifest = progress = None
+	finished = False
 	if args.review_plan:
 		approval_path = args.review_plan.expanduser().absolute()
 		manifest = transition["validate_manifest"](transition["private_read"](approval_path, load))
 		progress = transition["load_progress"](state, manifest, load)
+		if progress is None and actual == manifest["to"]:
+			progress = transition["load_completed"](state, manifest, load)
+			require(progress is not None and not transition["exists"](state / transition["HOLD"]),
+				"Target installed without an accepted release receipt")
+			finished = True
 		transition["check_checkout"](manifest, progress, actual)
 		require(args.target == manifest["to"]["farm"], "Target differs from independent approval")
 		farm_before, core_before = manifest["from"]["farm"], manifest["from"]["core"]
@@ -287,7 +293,7 @@ def main():
 				launcher["validate_handoff_pair"](reviews[lang], targets[lang], lang)
 		intent = launcher["pending_handoff"](state)
 		if intent is not None:
-			require(progress is not None, "Unrelated pending handoff")
+			require(progress is not None and not finished, "Unrelated pending handoff")
 			transition["expected_intent"](manifest, intent, paths, targets)
 		elif progress and progress["phase"] == "revoked":
 			raise RuntimeError("Revoked deployment has no recorded native intent")
@@ -421,7 +427,8 @@ def main():
 			observe("before", reviews)
 		elif actual == manifest["to"]:
 			observe("before", targets, allow_old=True)
-		print("PLAN=" + ("RESUME_REVIEWED_RELEASE" if progress else "INDEPENDENTLY_REVIEWED_RELEASE"), flush=True)
+		print("PLAN=" + ("ALREADY_REVIEWED_RELEASE" if finished else
+			("RESUME_REVIEWED_RELEASE" if progress else "INDEPENDENTLY_REVIEWED_RELEASE")), flush=True)
 		if not args.apply_reviewed_compatible_release:
 			return 0
 
@@ -461,9 +468,13 @@ def main():
 				current_intent() is None, "Native handoff not completed")
 			clean()
 
-		transition["coordinate"](state, manifest, progress, load, save, private,
-			{"stage": stage, "revoke": revoke, "checkout": checkout, "select": select,
-				"accept": accept_target, "verify_completed": verify_completed})
+		if finished:
+			verify_completed()
+			accept_target(None)
+		else:
+			transition["coordinate"](state, manifest, progress, load, save, private,
+				{"stage": stage, "revoke": revoke, "checkout": checkout, "select": select,
+					"accept": accept_target, "verify_completed": verify_completed})
 	else:
 		observe("before", reviews)
 		print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
