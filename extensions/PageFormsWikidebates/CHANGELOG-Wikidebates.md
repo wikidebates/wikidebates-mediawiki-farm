@@ -1,5 +1,10 @@
 # CHANGELOG Wikidebates
 
+## Internal VisualEditor provider (December 2026)
+- Import the exact pinned VEForAll implementation into PageFormsWikidebates.
+- Register the existing editor interfaces only when the standalone extension is absent.
+- Preserve the old gitlink for the configuration transition; validate the internal provider before removal.
+
 ## Deferred VEForAll, mapping efficiency and deeper recovery (November 2026)
 - Lazy-load VEForAll's platform and editors on Page Forms only after visibility
   or focus, via the matching wikidebates-veforall revision. Preserve native

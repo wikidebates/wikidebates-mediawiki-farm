@@ -12,10 +12,29 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 	public function testCoreExtensionsCoexistWithPinnedSubmodules(): void {
 		$registry = \MediaWiki\Registration\ExtensionRegistry::getInstance();
 		foreach ( [
-			'Wikidebates', 'VEForAll', 'VisualEditor', 'Flow', 'PageForms Wikidebates', 'Abuse Filter'
+			'Wikidebates', 'VisualEditor', 'Flow', 'PageForms Wikidebates', 'Abuse Filter'
 		] as $name ) {
 			$this->assertTrue( $registry->isLoaded( $name ), "$name should load from the pinned farm" );
 		}
+	}
+
+	public function testInternalVisualEditorProvider(): void {
+		$registry = \MediaWiki\Registration\ExtensionRegistry::getInstance();
+		$this->assertFalse( $registry->isLoaded( 'VEForAll' ) );
+		$this->assertTrue( PFVisualEditorIntegration::isActive() );
+		$loader = \MediaWiki\MediaWikiServices::getInstance()->getResourceLoader();
+		foreach ( [
+			'ext.veforall.main', 'ext.veforall.core', 'ext.veforall.core.desktop',
+			'ext.veforall.core.mobile', 'ext.veforall.mobileToolbar'
+		] as $name ) {
+			$this->assertInstanceOf( \MediaWiki\ResourceLoader\FileModule::class, $loader->getModule( $name ) );
+		}
+		$this->assertSame(
+			realpath( MW_INSTALL_PATH . '/extensions/PageFormsWikidebates/veforall/includes/VEForAllHooks.php' ),
+			realpath( ( new \ReflectionClass( \VEForAll\VEForAllHooks::class ) )->getFileName() )
+		);
+		$this->assertSame( \VEForAll\ApiParsoidUtils::class, $GLOBALS['wgAPIModules']['veforall-parsoid-utils'] );
+		$this->assertTrue( wfMessage( 'veforall-switch-editor-tool-title' )->inLanguage( 'fr' )->exists() );
 	}
 
 	public function testMediaWiki143AndResourceLoaderModules(): void {

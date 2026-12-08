@@ -704,6 +704,77 @@ def run_native_info_case(browser, mobile):
 		context.close()
 
 
+def run_visual_editor_case(browser, mobile):
+	# A real textarea, real ResourceLoader modules, Parsoid round-trip and save.
+	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
+	context.route('**/*', lambda route: route.continue_()
+		if urlparse(route.request.url).hostname in ('127.0.0.1', 'localhost', None)
+		else route.abort())
+	page = context.new_page()
+	label = 'visual-editor-' + ('mobile' if mobile else 'desktop')
+	target = 'PFVisualTargetMobile' if mobile else 'PFVisualTargetDesktop'
+	provider = os.environ.get('PF_VE_PROVIDER', 'internal')
+	api = origin + '/api.php'
+	errors = []
+	page.on('pageerror', lambda error: errors.append(str(error)))
+	try:
+		site = context.request.get(api, params={
+			'action': 'query', 'meta': 'siteinfo', 'siprop': 'extensions', 'format': 'json'
+		}).json()
+		names = {extension['name'] for extension in site['query']['extensions']}
+		assert 'VisualEditor' in names and 'PageForms Wikidebates' in names, names
+		assert ('VEForAll' in names) == (provider == 'standalone'), names
+
+		response = page.goto(origin + '/index.php?' + urlencode({
+			'title': target, 'useskin': skin
+		}), wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && typeof mw.loader.getState === 'function'")
+		assert page.evaluate("mw.loader.getState('ext.veforall.main')") != 'ready'
+
+		response = page.goto(origin + '/index.php?' + urlencode({
+			'title': 'Special:FormEdit', 'form': 'PFVisualEditor', 'target': target,
+			'useskin': skin, 'uselang': 'fr'
+		}), wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && mw.loader.getState('ext.veforall.main') === 'ready'", timeout=60000)
+		field = page.locator('#pfForm textarea.visualeditor')
+		assert field.count() == 1
+		page.wait_for_function("""() => {
+			const field = jQuery('#pfForm textarea.visualeditor');
+			const target = field.data('veForAllTarget');
+			return target && !field.data('veForAllInitializing') &&
+				target.getSurface() && target.getSurface().getHtml().includes('Initial editor text');
+		}""", timeout=60000)
+		surface = page.locator('#pfForm .ve-ce-documentNode').first
+		surface.click()
+		page.keyboard.press('End')
+		page.keyboard.type(' migration verified')
+		page.wait_for_function("""() => {
+			const target = jQuery('#pfForm textarea.visualeditor').data('veForAllTarget');
+			return target.getSurface().getHtml().includes('migration verified');
+		}""")
+		page.screenshot(path=str(artifacts / (label + '.png')), full_page=True, animations='disabled')
+		with page.expect_navigation(wait_until='load', timeout=60000):
+			page.locator('#pfForm [name="wpSave"]').click()
+		result = context.request.get(api, params={
+			'action': 'query', 'prop': 'revisions', 'titles': target,
+			'rvprop': 'content', 'rvslots': 'main', 'formatversion': '2', 'format': 'json'
+		}).json()
+		content = result['query']['pages'][0]['revisions'][0]['slots']['main']['content']
+		assert 'Initial editor text' in content and 'migration verified' in content, content
+		assert not errors, errors
+		print(json.dumps({'provider': provider, 'skin': skin, 'mobile': mobile,
+			'visual_editor_registration_and_publication': 'pass'}))
+	except Exception:
+		page.screenshot(path=str(artifacts / (label + '-failure.png')), full_page=True, animations='disabled')
+		(artifacts / (label + '-failure.html')).write_text(page.content(), encoding='utf-8')
+		(artifacts / (label + '-errors.json')).write_text(json.dumps(errors), encoding='utf-8')
+		raise
+	finally:
+		context.close()
+
+
 with sync_playwright() as playwright:
 	engine = os.environ.get('PF_BROWSER', 'chromium')
 	if engine == 'firefox':
@@ -718,5 +789,6 @@ with sync_playwright() as playwright:
 			run_draft_case(browser, mobile)
 			run_summary_case(browser, mobile)
 			run_native_info_case(browser, mobile)
+			run_visual_editor_case(browser, mobile)
 	finally:
 		browser.close()
