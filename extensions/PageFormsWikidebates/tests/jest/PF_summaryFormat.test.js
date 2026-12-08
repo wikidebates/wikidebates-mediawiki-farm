@@ -68,7 +68,7 @@ test( 'groups multiple operations within a section, retaining other sections', (
 		group( [ { type: 'modify', before: 'C', after: 'D' } ] )
 	];
 	expect( format.render( changes, {}, translator( fr ) ).text )
-		.toBe( '/* Présentation */ Ajout de « A » + Modification de « D » + /* Sources */ Suppression de « B »' );
+		.toBe( '/* Présentation */ Ajout de « A » + Modification de « D » + Sources: Suppression de « B »' );
 } );
 
 test( 'supports plural and replacement messages supplied by the site', () => {
@@ -111,4 +111,15 @@ test( 'a manual comment exceeding the limit is not silently shortened', () => {
 	const changes = [ group( [ { type: 'add', after: 'A' } ] ) ];
 	expect( format.render( changes, { manual: 'Manual comment', limit: 4 }, translator( en ) ) )
 		.toEqual( { automatic: '', text: 'Manual comment', omitted: 1 } );
+} );
+
+test( 'formats a movement with both roles, in each language', () => {
+	const changes = [ group( [ {
+		type: 'move', before: { value: 'A' }, after: { value: 'A' },
+		from: 'arguments pour', to: 'arguments contre'
+	} ], { kind: 'instances', section: '' } ) ];
+	expect( format.render( changes, {}, translator( fr ) ).text )
+		.toBe( 'Déplacement de « A » de arguments pour vers arguments contre' );
+	expect( format.render( changes, {}, translator( en ) ).text )
+		.toBe( 'Moved “A” from arguments pour to arguments contre' );
 } );
