@@ -396,5 +396,11 @@
 	"pf-draft-disabled": "Brouillons locaux désactivés. La copie locale de cet onglet a été supprimée.",
 	"pf-draft-cleared": "Enregistré dans le wiki. La copie de récupération de cet onglet a été supprimée.",
 	"pf-category-search-limit": "Cette recherche couvre plus de $1 catégories. Choisissez une catégorie plus précise ou demandez à un administrateur d’ajuster la limite de parcours de Page Forms.",
-	"pf-autocomplete-error": "Impossible de charger les suggestions. Veuillez réessayer."
+	"pf-autocomplete-error": "Impossible de charger les suggestions. Veuillez réessayer.",
+	"pf-summary-net-add": "Ajout de $1",
+	"pf-summary-net-remove": "Suppression de $1",
+	"pf-summary-net-modify": "Modification de $1",
+	"pf-summary-net-replace": "Remplacement de $1 par $2",
+	"pf-summary-net-reorder": "Réorganisation de $1",
+	"pf-summary-net-omitted": "… ($1 de plus)"
 }
