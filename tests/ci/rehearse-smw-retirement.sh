@@ -20,7 +20,13 @@ test -f extensions/SemanticMediaWiki/extension.json
 test -d extensions/Maps
 # CirrusSearch's exact current pin requires TextCat independently of SMW.
 composer require wikimedia/textcat:2.0.0 --no-update --no-scripts --no-interaction
+# remove --no-install checks the still-installed vendor repository and
+# exits 2 even when its generated lock has removed every requested package.
+# Separate the manifest edit, targeted lock resolution and physical removal.
 composer remove mediawiki/semantic-media-wiki mediawiki/semantic-result-formats \
+	mediawiki/semantic-extra-special-properties mediawiki/maps \
+	--no-update --no-scripts --no-interaction
+composer update mediawiki/semantic-media-wiki mediawiki/semantic-result-formats \
 	mediawiki/semantic-extra-special-properties mediawiki/maps \
 	--no-install --no-scripts --minimal-changes --no-interaction
 composer validate --no-check-all --no-check-publish
