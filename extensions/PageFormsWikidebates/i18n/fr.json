@@ -402,5 +402,9 @@
 	"pf-summary-net-modify": "Modification de $1",
 	"pf-summary-net-replace": "Remplacement de $1 par $2",
 	"pf-summary-net-reorder": "Réorganisation de $1",
-	"pf-summary-net-omitted": "… ($1 de plus)"
+	"pf-summary-net-omitted": "… ($1 de plus)",
+	"pf-summary-net-add-value": "Ajout de « $1 »",
+	"pf-summary-net-remove-value": "Suppression de « $1 »",
+	"pf-summary-net-modify-value": "Modification de « $1 »",
+	"pf-summary-net-replace-value": "Remplacement de « $1 » par « $2 »"
 }
