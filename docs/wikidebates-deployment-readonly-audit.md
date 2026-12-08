@@ -54,3 +54,39 @@ A standalone maintenance command takes a shared lock; multiple independent
 campaigns still need their own database/campaign locks. The file is never
 unlinked. This lock does not authorize graph projections or certificates,
 and cannot protect deployments that ignore it.
+
+
+### Single private graph review source
+
+After the first reviewed deployment handoff has been planned, the optional
+`maintenance/WikidebatesGraphReviewSettings.php` helper lets LocalSettings
+consume the *same* private per-wiki JSON path passed to the existing
+`runArgumentGraphCampaign.py --fr-review/--en-review`. Do not duplicate the
+descriptor in a PHP array. The deployment-specific private configuration
+must select the correct language and path. For example, after that selection:
+
+```php
+require_once "$IP/maintenance/WikidebatesGraphReviewSettings.php";
+$wgWikidebatesNativeGraphReadReview =
+	WikidebatesGraphReviewSettings::load( $privateReviewPath, $language );
+```
+
+This is an opt-in one-time configuration migration, not an instruction to
+enable the graph on a new wiki. Preserve the existing reader/pilot/writer
+flags, permissions, and cache protections. The path must be canonical,
+outside the Farm checkout, with a private 0700 parent and a single regular
+0600 file owned by the PHP effective user (where POSIX is available).
+Confirm both the cron and PHP-FPM can read it; do not broaden permissions
+to work around a different worker identity. An inaccessible or malformed
+file returns an invalid non-false review, which closes native SQL reads
+and old cache admission. Core still validates the full descriptor and
+database certificate. A successful load records only the SHA-256 of the
+source path for the CLI preflight, not its contents or credentials.
+
+The JSON is read on each configuration load, so a private atomic replacement
+does not depend on PHP OPcache invalidating a second copied descriptor.
+Do not update it in place. The Farm deployment lock and approved transition
+journal remain mandatory for descriptor changes. This helper neither edits
+LocalSettings nor writes any SQL state. Test on both languages before
+replacing the existing configuration, and keep the original private
+configuration for rollback.
