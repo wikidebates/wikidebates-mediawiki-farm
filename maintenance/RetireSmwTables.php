@@ -15,7 +15,7 @@ final class RetireSmwTables extends Maintenance {
 		parent::__construct();
 		$this->addDescription( 'Inventory, back up or remove disabled SMW SQL tables' );
 		$this->addOption( 'language', 'Expected wiki language', true, true );
-		$this->addOption( 'phase', 'inventory, backup or drop', true, true );
+		$this->addOption( 'phase', 'inventory, backup, verify or drop', true, true );
 		$this->addOption( 'directory', 'Private backup directory', false, true );
 		$this->addOption( 'confirm', 'Explicit backup/drop authorization', false, true );
 	}
@@ -28,7 +28,7 @@ final class RetireSmwTables extends Maintenance {
 		$config = $services->getMainConfig();
 		$dbName = $lang . 'wikidebates';
 		if ( PHP_SAPI !== 'cli' || !in_array( $lang, [ 'fr', 'en', 'de', 'es', 'it', 'pt' ], true ) ||
-			!in_array( $phase, [ 'inventory', 'backup', 'drop' ], true ) ||
+			!in_array( $phase, [ 'inventory', 'backup', 'verify', 'drop' ], true ) ||
 			$services->getContentLanguage()->getCode() !== $lang || $config->get( 'DBname' ) !== $dbName ||
 			$config->get( 'DBtype' ) !== 'mysql' || $config->get( 'DBprefix' ) !== '' ||
 			$config->get( 'DBserver' ) !== 'localhost' ) {
@@ -108,7 +108,7 @@ final class RetireSmwTables extends Maintenance {
 				$config->get( 'DBpassword' ), $server['socket'] );
 			$result = [ 'backed_up' => array_keys( $receipt['tables'] ), 'dump_sha256' => $receipt['dump_sha256'] ];
 		} else {
-			$result = $storage->drop( $directory );
+			$result = $storage->drop( $directory, $phase === 'drop' );
 		}
 		$this->output( json_encode( [ 'event' => 'smw-' . $phase, 'language' => $lang, ...$result ],
 			JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES ) . "\n" );
