@@ -68,6 +68,9 @@ def unreviewed(entries, *, farm):
 			allowed |= path in (SCRIPT, TEST, TRANSITION, TRANSITION_TEST,
 				"maintenance/inspectGraphRelease.py", "maintenance/InspectRetiredSmwResidues.php",
 				"tests/ci/testInspectGraphRelease.py",
+				# Explicitly reviewed CLI-only retired-cache storage scope.
+				"maintenance/WikidebatesSmwStorage.php", "maintenance/RetireSmwTables.php",
+				"maintenance/retireSmwTables.py", "tests/ci/testSmwStorageRetirement.php",
 				".github/workflows/main-required-baseline.yml",
 				# CLI-only Minerva prewarm uses Core's existing reviewed admission;
 				# never exempt the extension's registered HTTP classes or manifest.

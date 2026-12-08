@@ -55,6 +55,7 @@ def main():
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--apply", action="store_true", help="Back up and drop the validated FR/EN storage")
 	parser.add_argument("--resume", type=Path, help="Reuse an existing private backup directory")
+	parser.add_argument("--legacy-cache", action="store_true", help="Only the retired Wikidebates cache; separate receipts, no job deletion")
 	args = parser.parse_args()
 	require(not args.resume or args.apply, "--resume requires --apply")
 	mw = Path("/home/users/webmaster/www/farm.wikidebates.org/w").resolve(strict=True)
@@ -70,7 +71,7 @@ def main():
 	home = Path.home().resolve(strict=True)
 	state = home / "wd-graph-experiment-7e7eba0/state"
 	active = home / "files/wikidebates-graph-reviews"
-	backup_root = home / "files/wikidebates-smw-backups"
+	backup_root = home / "files" / ("wikidebates-smw-cache-backups" if args.legacy_cache else "wikidebates-smw-backups")
 	backup_root.mkdir(mode=0o700, exist_ok=True)
 	private_directory(backup_root)
 	if args.resume:
@@ -96,10 +97,14 @@ def main():
 	def phase(lang, mode, label=None):
 		command = [php, str(mw / "maintenance/RetireSmwTables.php"), "--wiki", lang,
 			"--language", lang, "--phase", mode]
+		if args.legacy_cache:
+			command.append("--legacy-cache")
 		if mode != "inventory":
 			confirm = {"retire-jobs": "archive-disabled-smw-update-jobs",
 				"backup": "backup-disabled-smw-storage", "verify": "drop-backed-up-smw-storage",
 				"drop": "drop-backed-up-smw-storage"}[mode]
+			if args.legacy_cache:
+				confirm += "-legacy-cache"
 			command.extend(["--directory", str(folder), "--confirm", confirm])
 		rows = events(run((label or mode) + "-" + lang, command), "smw-" + mode)
 		require(len(rows) == 1 and rows[0].get("language") == lang, "Missing expected " + mode + " result")
@@ -114,8 +119,22 @@ def main():
 	for lang in TARGETS:
 		i = inventories[lang]
 		require(i["native_reader"] and i["native_tables"] and
-			not (set(i["sql_jobs"]) - {"smw.update"}) and not i["unknown"],
+			not (set(i["sql_jobs"]) - (set() if args.legacy_cache else {"smw.update"})) and not i["unknown"],
 			"Review the reported prerequisites for " + lang)
+
+	if args.legacy_cache:
+		# Verify the installed tracked tree and retired runtime entry points,
+		# not the checkout of a different CI candidate. Historical diagnostics,
+		# tests and SQL definitions are not runtime readers.
+		core = mw / "extensions/Wikidebates"
+		run("installed-checkout", ["bash", str(mw / "maintenance/inspectFarmDeployment.sh")])
+		check = subprocess.run(["bash", "tests/checkRetiredSemanticCache.sh"], cwd=core,
+			stdout=subprocess.PIPE, stderr=subprocess.STDOUT, pass_fds=(fd,))
+		require(check.returncode == 0, "Retired cache entry point guard failed")
+		check = subprocess.run(["git", "grep", "-n", "-E",
+			"wd_smw_|smw_entity_revisions|smw_purge_state", "--", "src", "debatephp/src", "extension.json"],
+			cwd=core, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, pass_fds=(fd,))
+		require(check.returncode == 1, "Runtime table reference found or source audit failed")
 
 	# Reuse the installed official maintenance authority, not a new review.
 	# There is no dependency on a fixed Farm/Core Git pair.
@@ -183,7 +202,7 @@ def main():
 	# and maintenance checks are unchanged.
 	migration_preflight("migration-before")
 	for lang in TARGETS:
-		if inventories[lang]["sql_jobs"]:
+		if not args.legacy_cache and inventories[lang]["sql_jobs"]:
 			phase(lang, "retire-jobs")
 	for lang in TARGETS:
 		receipt = folder / (lang + "wikidebates.json")
@@ -195,7 +214,7 @@ def main():
 	migration_preflight("migration-pre-drop")
 	for lang in TARGETS:
 		phase(lang, "drop")
-	print("RETIREMENT=FR_EN_TABLES_REMOVED", flush=True)
+	print("RETIREMENT=" + ("FR_EN_LEGACY_CACHE_REMOVED" if args.legacy_cache else "FR_EN_TABLES_REMOVED"), flush=True)
 	compatible = migration_preflight("migration-after")
 	renewed = renew("renew-after-drop") if compatible else False
 	fences = {}

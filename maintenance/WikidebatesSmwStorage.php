@@ -5,6 +5,11 @@
  * This library neither loads SMW nor changes the native graph.
  */
 final class WikidebatesSmwStorage {
+	private const CACHE_SIGNATURES = [
+		'wd_smw_entity_revisions' => [ 'entity_id', 'revision' ],
+		'wd_smw_purge_state' => [ 'page_id', 'fingerprint', 'generation' ],
+	];
+
 	private const SIGNATURES = [
 		'smw_object_ids' => [ 'smw_id', 'smw_title', 'smw_namespace' ],
 		'smw_object_aux' => [ 'smw_id' ],
@@ -18,7 +23,8 @@ final class WikidebatesSmwStorage {
 	public function __construct(
 		private readonly Closure $query,
 		private readonly string $database,
-		private readonly string $identity
+		private readonly string $identity,
+		private readonly bool $legacyCache = false
 	) {
 		self::identifier( $database );
 		if ( !preg_match( '/^[a-f0-9]{64}$/D', $identity ) ) {
@@ -55,25 +61,32 @@ final class WikidebatesSmwStorage {
 		return false;
 	}
 
+	private function isCandidate( string $name, array $columns ): bool {
+		return $this->legacyCache ? isset( self::CACHE_SIGNATURES[$name] ) &&
+			self::CACHE_SIGNATURES[$name] === $columns : self::isSmwTable( $name, $columns );
+	}
+
 	public function inventory(): array {
 		$tables = [];
 		$unknown = [];
+		$filter = $this->legacyCache ? "LEFT(TABLE_NAME,7)='wd_smw_'" :
+			"(LEFT(TABLE_NAME,4)='smw_' OR LEFT(TABLE_NAME,4)='srf_'
+				OR LEFT(TABLE_NAME,6)='sespg_' OR LEFT(TABLE_NAME,5)='maps_')";
 		$rows = ( $this->query )( "SELECT TABLE_NAME AS name, TABLE_TYPE AS kind, ENGINE AS engine,
 			COALESCE(DATA_LENGTH,0)+COALESCE(INDEX_LENGTH,0) AS bytes
 			FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
-			AND (LEFT(TABLE_NAME,4)='smw_' OR LEFT(TABLE_NAME,4)='srf_'
-				OR LEFT(TABLE_NAME,6)='sespg_' OR LEFT(TABLE_NAME,5)='maps_')
-			ORDER BY TABLE_NAME" );
+			AND $filter ORDER BY TABLE_NAME" );
 		$columns = [];
 		foreach ( ( $this->query )( "SELECT TABLE_NAME AS name, COLUMN_NAME AS col
 			FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
-			AND LEFT(TABLE_NAME,4)='smw_'" ) as $row ) {
+			AND $filter ORDER BY TABLE_NAME, ORDINAL_POSITION" ) as $row ) {
 			$columns[$row['name']][] = $row['col'];
 		}
 		foreach ( $rows as $row ) {
 			$name = $row['name'];
 			if ( $row['kind'] !== 'BASE TABLE' || !in_array( $row['engine'], [ 'InnoDB', 'MyISAM' ], true ) ||
-				!self::isSmwTable( $name, $columns[$name] ?? [] ) ) {
+				!$this->isCandidate( $name, $columns[$name] ?? [] ) ||
+				( $this->legacyCache && $row['engine'] !== 'InnoDB' ) ) {
 				$unknown[] = $name;
 				continue;
 			}
@@ -83,6 +96,7 @@ final class WikidebatesSmwStorage {
 	}
 
 	private function checkDependencies( array $names ): void {
+		$pattern = $this->legacyCache ? '/\\bwd_smw_[a-z0-9_]+\\b/i' : '/\\bsmw_[a-z0-9_]+\\b/i';
 		foreach ( ( $this->query )( "SELECT TABLE_SCHEMA AS owner_db, TABLE_NAME AS owner_table,
 			REFERENCED_TABLE_SCHEMA AS target_db, REFERENCED_TABLE_NAME AS target_table
 			FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_NAME IS NOT NULL
@@ -94,11 +108,11 @@ final class WikidebatesSmwStorage {
 		foreach ( ( $this->query )( "SELECT EVENT_OBJECT_TABLE AS owner_table, ACTION_STATEMENT AS body
 			FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()" ) as $row ) {
 			self::check( !in_array( $row['owner_table'], $names, true ) &&
-				!preg_match( '/\bsmw_[a-z0-9_]+\b/i', (string)$row['body'] ), 'Trigger still refers to SMW storage' );
+				!preg_match( $pattern, (string)$row['body'] ), 'Trigger still refers to SMW storage' );
 		}
 		foreach ( ( $this->query )( "SELECT VIEW_DEFINITION AS body FROM information_schema.VIEWS
 			WHERE TABLE_SCHEMA=DATABASE()" ) as $row ) {
-			self::check( is_string( $row['body'] ) && !preg_match( '/\bsmw_[a-z0-9_]+\b/i', $row['body'] ),
+			self::check( is_string( $row['body'] ) && !preg_match( $pattern, $row['body'] ),
 				'View may still refer to SMW storage' );
 		}
 	}
@@ -154,6 +168,7 @@ final class WikidebatesSmwStorage {
 	 * The caller has already checked that SMW is disabled.
 	 */
 	public function retireUpdateJobs( string $directory, Closure $atomic ): array {
+		self::check( !$this->legacyCache, 'Legacy cache retirement never deletes jobs' );
 		$directory = self::privateDirectory( $directory );
 		$engine = ( $this->query )( "SELECT ENGINE AS engine FROM information_schema.TABLES
 			WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='job' AND TABLE_TYPE='BASE TABLE'" );
@@ -287,6 +302,9 @@ final class WikidebatesSmwStorage {
 			$this->fingerprints( $names ) === $before, 'SMW storage changed during backup; nothing may be dropped' );
 		$result = [ 'version' => 1, 'database' => $this->database, 'identity' => $this->identity,
 			'dump_sha256' => $digest, 'tables' => $before ];
+		if ( $this->legacyCache ) {
+			$result['scope'] = 'legacy-wikidebates-cache';
+		}
 		self::writePrivate( $receipt, json_encode( $result, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT ) . "\n" );
 		return $result;
 	}
@@ -299,7 +317,13 @@ final class WikidebatesSmwStorage {
 		self::check( is_array( $data ) && ( $data['version'] ?? null ) === 1 &&
 			( $data['database'] ?? null ) === $this->database && ( $data['identity'] ?? null ) === $this->identity &&
 			is_array( $data['tables'] ?? null ), 'Backup belongs to another database or schema' );
+		self::check( ( $data['scope'] ?? null ) === ( $this->legacyCache ? 'legacy-wikidebates-cache' : null ),
+			'Backup storage scope differs' );
 		$original = array_keys( $data['tables'] );
+		if ( $this->legacyCache ) {
+			self::check( !array_diff( $original, array_keys( self::CACHE_SIGNATURES ) ),
+				'Unexpected legacy cache table in backup' );
+		}
 		if ( $original ) {
 			self::check( self::verifyDump( $directory . '/' . $this->database . '.sql', $original ) ===
 				$data['dump_sha256'], 'Backup checksum differs' );
