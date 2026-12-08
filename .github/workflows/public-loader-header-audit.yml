@@ -1,0 +1,56 @@
+{
+	"name": "TEST ONLY - Anonymous production ResourceLoader header observation",
+	"on": {
+		"pull_request": {
+			"paths": [
+				"tests/ci/publicLoaderHeaderAudit.cjs",
+				".github/workflows/public-loader-header-audit.yml"
+			]
+		},
+		"workflow_dispatch": {}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"public-loader-headers": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 12,
+			"steps": [
+				{
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"persist-credentials": false,
+						"sparse-checkout": "tests/ci/publicLoaderHeaderAudit.cjs"
+					}
+				},
+				{
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"repository": "wikidebates/wikidebates-core",
+						"ref": "3178da5b014a225db0df228e6fabd45f85e2643b",
+						"path": ".loader-audit/core",
+						"persist-credentials": false,
+						"sparse-checkout": "tests"
+					}
+				},
+				{
+					"uses": "actions/setup-node@v7.1.0",
+					"with": {
+						"node-version": "22",
+						"cache": "npm",
+						"cache-dependency-path": ".loader-audit/core/tests/package-lock.json"
+					}
+				},
+				{
+					"name": "Install locked browser driver and validate script",
+					"run": "npm ci --prefix .loader-audit/core/tests --include=dev --ignore-scripts\nnode --check tests/ci/publicLoaderHeaderAudit.cjs\nnode .loader-audit/core/tests/node_modules/playwright-core/cli.js install --with-deps chromium"
+				},
+				{
+					"name": "Observe at most eight ordinary anonymous navigations (no retries)",
+					"run": "NODE_PATH=\"$PWD/.loader-audit/core/tests/node_modules\" node tests/ci/publicLoaderHeaderAudit.cjs"
+				}
+			]
+		}
+	}
+}
