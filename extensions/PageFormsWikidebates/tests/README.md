@@ -355,3 +355,13 @@ PHP integration checks run the real parser with and without SMW. The
 rendered-form browser lab exercises actual FormEdit output, repeated help
 panels, real clone/add operations, pointer/touch and keyboard in Chromium
 and Firefox. The private Minerva lab can run the same fixture.
+
+The public technical source inventory (tests/ci/publicNativeHelpAudit.py)
+reports literal #info/#infos/#pfinfo/#wkinfo calls and legacy/native help
+markers by public Form and Template title and revision, in both languages.
+It does not print source or help text. The namespace walk is capped at eight
+50-page batches per namespace and language, with a byte cap and maxlag.
+An incomplete inventory fails explicitly. This is a lexical audit, not a
+proof of runtime behavior: dynamic expansion, content outside these
+namespaces, and historical ParserOutput/full HTML caches are not covered.
+Do not use the report to edit or purge production automatically.

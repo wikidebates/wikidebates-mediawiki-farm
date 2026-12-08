@@ -1,0 +1,37 @@
+{
+	"name": "Public native form help source inventory",
+	"on": {
+		"workflow_dispatch": {},
+		"pull_request": {
+			"paths": [
+				".github/workflows/pageforms-native-help-audit.yml",
+				"tests/ci/publicNativeHelpAudit.py"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"inventory": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 12,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false
+					}
+				},
+				{
+					"name": "Test bounded lexical inventory",
+					"run": "python3 tests/ci/publicNativeHelpAudit.py --self-test"
+				},
+				{
+					"name": "Inspect public FR and EN technical sources (GET only)",
+					"run": "python3 tests/ci/publicNativeHelpAudit.py"
+				}
+			]
+		}
+	}
+}
