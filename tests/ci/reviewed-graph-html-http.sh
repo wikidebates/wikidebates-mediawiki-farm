@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Disposable CI-only native graph HTTP integration. Never use a real wiki.
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${CI:-}" == true ]]
+case "${WD_GRAPH_HTTP_LANGUAGE:-}" in
+	fr|en) ;;
+	*) exit 2 ;;
+esac
+test -n "${RUNNER_TEMP:-}"
+test ! -e LocalSettings.php
+test -f extensions/Wikidebates/tests/argumentGraphHttpRouter.php
+test -f extensions/MinervaFileCache/extension.json
+test "$(git -C extensions/Wikidebates rev-parse HEAD)" = "$(cat tests/ci/reviewed-graph-html-core.txt)"
+lab="$(mktemp -d /tmp/wikidebates-lab-XXXXXXXX)"
+chmod 777 "$lab"
+container=''
+cleanup() {
+	if [ -n "$container" ]; then docker rm -f "$container" >/dev/null || true; fi
+	rm -rf -- "$lab"
+}
+trap cleanup EXIT
+container="$(docker run -d --rm --name "wd-reviewed-html-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${WD_GRAPH_HTTP_LANGUAGE}" --network none -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -v "$lab:/run/mysqld" mariadb:11.8 --skip-networking --socket=/run/mysqld/mariadb.sock)"
+ready=0
+for i in $(seq 1 120); do
+	if docker logs "$container" 2>&1 | grep -q 'MariaDB init process done' && [ -S "$lab/mariadb.sock" ] && php -r 'mysqli_report(MYSQLI_REPORT_OFF); $m = @new mysqli("localhost", "root", "", "", 0, $argv[1]); exit($m->connect_errno ? 1 : 0);' "$lab/mariadb.sock"; then
+		ready=1
+		break
+	fi
+	sleep 1
+done
+if [ "$ready" -ne 1 ]; then docker logs "$container"; exit 1; fi
+export WD_TEST_MARIADB_SOCKET="$lab/mariadb.sock"
+export WD_TEST_DISPOSABLE_MARIADB=1
+export WD_TEST_GRAPH_CACHE_REUSE=1
+export WD_TEST_GRAPH_HTTP=1
+export MW_INSTALL_PATH="$PWD"
+for file in extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wikidebates/tests/argumentGraphHttpRouter.php extensions/Wikidebates/tests/argumentGraphRecentDebates.php; do
+	php -l "$file"
+done
+php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"

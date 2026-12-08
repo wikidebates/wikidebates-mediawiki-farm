@@ -1,0 +1,85 @@
+{
+	"name": "Reviewed graph HTML cache HTTP (FR EN / Vector Minerva / MariaDB)",
+	"on": {
+		"pull_request": {
+			"paths": [
+				".github/workflows/reviewed-graph-html-http.yml",
+				"tests/ci/reviewed-graph-html-http.sh",
+				"tests/ci/reviewed-graph-html-core.txt",
+				"includes/page/Article.php",
+				"includes/Output/OutputPage.php",
+				"includes/cache/HTMLFileCache.php",
+				"extensions/MinervaFileCache/**",
+				"extensions/Wikidebates",
+				"skins/Vector",
+				"skins/MinervaNeue",
+				"extensions/MobileFrontend"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"concurrency": {
+		"group": "${{ github.workflow }}-${{ github.event.pull_request.number }}",
+		"cancel-in-progress": true
+	},
+	"jobs": {
+		"http": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 20,
+			"strategy": {
+				"fail-fast": false,
+				"matrix": {
+					"language": [
+						"fr",
+						"en"
+					]
+				}
+			},
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, pdo_sqlite, sqlite3, mysqli, curl",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Check out exact farm skins and reviewed Core test candidate",
+					"run": "set -euo pipefail\ngit submodule init skins/Vector skins/MinervaNeue extensions/MobileFrontend\ngit config submodule.skins.MinervaNeue.url https://github.com/wikidebates/MinervaNeue.git\ngit config submodule.extensions/MobileFrontend.url https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git\ngit submodule update --depth=1 -- skins/Vector skins/MinervaNeue extensions/MobileFrontend\nfor path in skins/Vector skins/MinervaNeue extensions/MobileFrontend; do\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$(git ls-tree HEAD \"$path\" | awk '{print $3}')\"\ndone\ncore=\"$(cat tests/ci/reviewed-graph-html-core.txt)\"\n[[ \"$core\" =~ ^[0-9a-f]{40}$ ]]\ngit init --quiet extensions/Wikidebates\ngit -C extensions/Wikidebates fetch --depth=1 https://github.com/wikidebates/wikidebates-core.git \"$core\"\ngit -C extensions/Wikidebates checkout --detach FETCH_HEAD\ntest \"$(git -C extensions/Wikidebates rev-parse HEAD)\" = \"$core\"\nprintf 'Farm: %s\\nCore candidate: %s\\n' \"$(git rev-parse HEAD)\" \"$core\""
+				},
+				{
+					"name": "Install exact farm Composer dependencies",
+					"run": "composer install --no-interaction --prefer-dist --no-progress"
+				},
+				{
+					"name": "Run isolated real HTTP tests",
+					"env": {
+						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
+					},
+					"run": "bash tests/ci/reviewed-graph-html-http.sh"
+				},
+				{
+					"name": "Retain HTTP measurements and diagnostics",
+					"if": "${{ always() }}",
+					"uses": "actions/upload-artifact@v7.0.2",
+					"with": {
+						"name": "reviewed-graph-http-${{ matrix.language }}",
+						"path": "${{ runner.temp }}/reviewed-graph-http-${{ matrix.language }}.log",
+						"if-no-files-found": "warn"
+					}
+				}
+			]
+		}
+	}
+}
