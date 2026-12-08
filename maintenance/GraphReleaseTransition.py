@@ -65,15 +65,29 @@ def exists(path):
 	return path.exists() or path.is_symlink()
 
 
-def load_progress(state, manifest, load):
-	path = state / PROGRESS
-	if not exists(path):
-		return None
-	record = private_read(path, load)
+def validate_progress(record, manifest):
 	require(isinstance(record, dict) and set(record) == {"version", "approval", "hold_id", "phase"} and
 		type(record["version"]) is int and record["version"] == 1 and record["approval"] == digest(manifest) and
 		isinstance(record["hold_id"], str) and re.fullmatch(r"[0-9a-f]{32}", record["hold_id"]) and
 		record["phase"] in PHASES, "Another or invalid release transition is pending")
+	return record
+
+
+def load_progress(state, manifest, load):
+	path = state / PROGRESS
+	return validate_progress(private_read(path, load), manifest) if exists(path) else None
+
+
+def load_completed(state, manifest, load):
+	path = state / "completed-deployment-releases" / (digest(manifest) + ".json")
+	if not exists(path):
+		return None
+	receipt = private_read(path, load)
+	require(isinstance(receipt, dict) and set(receipt) == {"version", "manifest", "progress"} and
+		type(receipt["version"]) is int and receipt["version"] == 1 and receipt["manifest"] == manifest,
+		"Invalid completed release receipt")
+	record = validate_progress(receipt["progress"], manifest)
+	require(record["phase"] == "accepted", "Invalid completed release phase")
 	return record
 
 
@@ -101,7 +115,7 @@ def validate_active(manifest, active, record):
 
 def expected_intent(manifest, intent, paths, targets):
 	require(isinstance(intent, dict) and set(intent) in ({"version", "wikis"}, {"version", "wikis", "selection"})
-		and intent["version"] == 1 and intent.get("selection", "forward") == "forward" and
+		and type(intent["version"]) is int and intent["version"] == 1 and intent.get("selection", "forward") == "forward" and
 		isinstance(intent["wikis"], dict) and set(intent["wikis"]) == set(LANGUAGES),
 		"Another or invalid native graph handoff is pending")
 	for lang in LANGUAGES:
