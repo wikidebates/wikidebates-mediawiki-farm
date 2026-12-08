@@ -704,6 +704,142 @@ def run_native_info_case(browser, mobile):
 		context.close()
 
 
+def run_visual_editor_case(browser, mobile):
+	# A real textarea, real ResourceLoader modules, Parsoid round-trip and save.
+	context = browser.new_context(viewport={'width': 390 if mobile else 1280, 'height': 850}, has_touch=mobile)
+	context.route('**/*', lambda route: route.continue_()
+		if urlparse(route.request.url).hostname in ('127.0.0.1', 'localhost', None)
+		else route.abort())
+	page = context.new_page()
+	label = 'visual-editor-' + ('mobile' if mobile else 'desktop')
+	target = 'PFVisualTargetMobile' if mobile else 'PFVisualTargetDesktop'
+	provider = os.environ.get('PF_VE_PROVIDER', 'internal')
+	api = origin + '/api.php'
+	errors = []
+	page.on('pageerror', lambda error: errors.append(str(error)))
+	console = []
+	page.on('console', lambda message: console.append({
+		'type': message.type, 'text': message.text
+	}) if message.type in ('warning', 'error') else None)
+	try:
+		site = context.request.get(api, params={
+			'action': 'query', 'meta': 'siteinfo', 'siprop': 'extensions', 'format': 'json'
+		}).json()
+		names = {extension['name'] for extension in site['query']['extensions']}
+		assert 'VisualEditor' in names and 'PageForms Wikidebates' in names, names
+		assert ('VEForAll' in names) == (provider == 'standalone'), names
+
+		# Check the conversion endpoint independently of the editor runtime.
+		conversion = context.request.post(api, form={
+			'action': 'veforall-parsoid-utils', 'from': 'wikitext', 'to': 'html',
+			'title': target, 'content': "''Migration fixture''", 'format': 'json'
+		}).json()
+		assert 'veforall-parsoid-utils' in conversion, conversion
+		html = conversion['veforall-parsoid-utils']['content']
+		assert 'Migration fixture' in html and '<i' in html, conversion
+		conversion = context.request.post(api, form={
+			'action': 'veforall-parsoid-utils', 'from': 'html', 'to': 'wikitext',
+			'title': target, 'content': html, 'format': 'json'
+		}).json()
+		assert "''Migration fixture''" in conversion['veforall-parsoid-utils']['content'], conversion
+
+		response = page.goto(origin + '/index.php?' + urlencode({
+			'title': target, 'useskin': skin
+		}), wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && typeof mw.loader.getState === 'function'")
+		assert page.evaluate("mw.loader.getState('ext.veforall.main')") != 'ready'
+
+		response = page.goto(origin + '/index.php?' + urlencode({
+			'title': 'Special:FormEdit', 'form': 'PFVisualEditor', 'target': target,
+			'useskin': skin, 'uselang': 'fr'
+		}), wait_until='load')
+		assert response and response.ok
+		page.wait_for_function("window.mw && mw.loader.getState('ext.veforall.main') === 'ready'", timeout=60000)
+		field = page.locator('#pfForm textarea.visualeditor')
+		assert field.count() == 1
+		page.wait_for_function("""() => {
+			const field = jQuery('#pfForm textarea.visualeditor');
+			const target = field.data('veForAllTarget');
+			return target && !field.data('veForAllInitializing') &&
+				target.getSurface() && target.getSurface().getHtml().includes('Initial editor text');
+		}""", timeout=60000)
+		# Click the actual paragraph, not the center of the outer editable
+		# wrapper (which can land on an empty part of the row in Chromium).
+		paragraph = page.locator('#pfForm .ve-ce-paragraphNode').first
+		paragraph.click(position={'x': 4, 'y': 8})
+		# Set the caret using VE's own selection API, without modifying content.
+		# This makes the end-of-field position independent of native End-key
+		# behavior in nested contenteditable roots across browser engines.
+		page.evaluate("""() => {
+			const target = jQuery('#pfForm textarea.visualeditor').data('veForAllTarget');
+			const surface = target.getSurface();
+			const model = surface.getModel();
+			const documentModel = model.getDocument();
+			const offset = documentModel.data.getNearestContentOffset(
+				documentModel.getDocumentRange().end, -1
+			);
+			model.setSelection(new ve.dm.LinearSelection(new ve.Range(offset)));
+			surface.getView().focus();
+		}""")
+		page.wait_for_function("""() => {
+			const paragraph = document.querySelector('#pfForm .ve-ce-paragraphNode');
+			const selection = window.getSelection();
+			return paragraph && selection && selection.isCollapsed &&
+				paragraph.contains(selection.anchorNode) &&
+				document.activeElement.closest('#pfForm .ve-ce-documentNode');
+		}""")
+		# Send text through the browser's real editing input pipeline, not by
+		# assigning innerHTML, a textarea value or the VE model directly.
+		page.keyboard.insert_text(' migration verified')
+		page.wait_for_function("""() => {
+			const target = jQuery('#pfForm textarea.visualeditor').data('veForAllTarget');
+			return target.getSurface().getHtml().includes('migration verified');
+		}""")
+		page.screenshot(path=str(artifacts / (label + '.png')), full_page=True, animations='disabled')
+		with page.expect_navigation(wait_until='load', timeout=60000):
+			page.locator('#pfForm [name="wpSave"]').click()
+		result = context.request.get(api, params={
+			'action': 'query', 'prop': 'revisions', 'titles': target,
+			'rvprop': 'content', 'rvslots': 'main', 'formatversion': '2', 'format': 'json'
+		}).json()
+		content = result['query']['pages'][0]['revisions'][0]['slots']['main']['content']
+		assert 'Initial editor text' in content and 'migration verified' in content, content
+		assert not errors, errors
+		print(json.dumps({'provider': provider, 'skin': skin, 'mobile': mobile,
+			'visual_editor_registration_and_publication': 'pass'}))
+	except Exception:
+		page.screenshot(path=str(artifacts / (label + '-failure.png')), full_page=True, animations='disabled')
+		(artifacts / (label + '-failure.html')).write_text(page.content(), encoding='utf-8')
+		(artifacts / (label + '-errors.json')).write_text(json.dumps(errors), encoding='utf-8')
+		diagnostics = {'console': console}
+		if page.evaluate("!!window.mw && !!mw.loader"):
+			diagnostics['modules'] = page.evaluate("""() => Object.fromEntries(
+				mw.loader.getModuleNames().filter(name => /^ext\\.(veforall|visualEditor)\\./.test(name))
+					.map(name => [name, mw.loader.getState(name)])
+			)""")
+			diagnostics['field'] = page.evaluate("""() => {
+				const field = jQuery('#pfForm textarea.visualeditor');
+				const target = field.data('veForAllTarget');
+				const surface = target && target.getSurface();
+				const selection = window.getSelection();
+				return { count: field.length, initializing: !!field.data('veForAllInitializing'),
+					target: !!target, apply: typeof jQuery.fn.applyVisualEditor,
+					active: document.activeElement && document.activeElement.outerHTML.slice(0, 500),
+					anchor: selection && selection.anchorNode && selection.anchorNode.nodeName,
+					anchorOffset: selection && selection.anchorOffset,
+					anchorText: selection && selection.anchorNode && selection.anchorNode.textContent.slice(0, 300),
+					modelHtml: surface && surface.getHtml(),
+					editableText: document.querySelector('#pfForm .ve-ce-documentNode')?.textContent,
+					textarea: field.val() };
+			}""")
+		print(json.dumps(diagnostics), flush=True)
+		(artifacts / (label + '-diagnostics.json')).write_text(json.dumps(diagnostics), encoding='utf-8')
+		raise
+	finally:
+		context.close()
+
+
 with sync_playwright() as playwright:
 	engine = os.environ.get('PF_BROWSER', 'chromium')
 	if engine == 'firefox':
@@ -718,5 +854,6 @@ with sync_playwright() as playwright:
 			run_draft_case(browser, mobile)
 			run_summary_case(browser, mobile)
 			run_native_info_case(browser, mobile)
+			run_visual_editor_case(browser, mobile)
 	finally:
 		browser.close()

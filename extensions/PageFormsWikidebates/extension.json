@@ -175,7 +175,8 @@
 		"PFAutocompleteSearch": "includes/PF_AutocompleteSearch.php",
 		"PFCategoryAutocomplete": "includes/PF_CategoryAutocomplete.php",
 		"PFNativeInfo": "includes/parserfunctions/PF_NativeInfo.php",
-		"PFNativeInfoIndex": "includes/parserfunctions/PF_NativeInfo.php"
+		"PFNativeInfoIndex": "includes/parserfunctions/PF_NativeInfo.php",
+		"PFVisualEditorIntegration": "includes/PF_VisualEditorIntegration.php"
 	},
 	"ResourceModules": {
 		"ext.pageforms.summary": {
@@ -805,7 +806,10 @@
 		],
 		"ArticlePurge": "PFFormUtils::purgeCache",
 		"ParserFirstCallInit": "PFHooks::registerFunctions",
-		"MakeGlobalVariablesScript": "PFHooks::setGlobalJSVariables",
+		"MakeGlobalVariablesScript": [
+			"PFHooks::setGlobalJSVariables",
+			"PFVisualEditorIntegration::onMakeGlobalVariablesScript"
+		],
 		"PageSchemasRegisterHandlers": "PFHooks::registerPageSchemasClass",
 		"EditPage::importFormData": "PFHooks::showFormPreview",
 		"PageSaveComplete": "PFHooks::setPostEditCookie",
@@ -816,10 +820,14 @@
 		"CargoTablesSetAllowedActions": "PFHooks::addToCargoTablesColumns",
 		"CargoTablesSetActionLinks": "PFHooks::addToCargoTablesRow",
 		"CanonicalNamespaces": "PFHooks::registerNamespaces",
-		"ResourceLoaderRegisterModules": "PFHooks::registerModules",
+		"ResourceLoaderRegisterModules": [
+			"PFHooks::registerModules",
+			"PFVisualEditorIntegration::registerModules"
+		],
 		"BeforePageDisplay": [
 			"PFHooks::handleForceReload",
-			"PFNativeInfo::onBeforePageDisplay"
+			"PFNativeInfo::onBeforePageDisplay",
+			"PFVisualEditorIntegration::onBeforePageDisplay"
 		]
 	},
 	"config": {

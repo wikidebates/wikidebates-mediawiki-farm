@@ -1,0 +1,28 @@
+{
+	"@metadata": {
+		"authors": [
+			"Amire80",
+			"Fhocutt",
+			"Liuxinyu970226",
+			"Shirayuki",
+			"Umherirrender"
+		]
+	},
+	"veforall-desc": "{{desc|name=VEForAll|url=https://www.mediawiki.org/wiki/Extension:VEForAll}}",
+	"veforall-switch-editor-tool-title": "Label for a button",
+	"apihelp-veforall-parsoid-utils-summary": "{{doc-apihelp-summary|veforall-parsoid-utils}}",
+	"apihelp-veforall-parsoid-utils-param-from": "{{doc-apihelp-param|veforall-parsoid-utils|from}}",
+	"apihelp-veforall-parsoid-utils-param-to": "{{doc-apihelp-param|veforall-parsoid-utils|to}}",
+	"apihelp-veforall-parsoid-utils-param-content": "{{doc-apihelp-param|veforall-parsoid-utils|content}}",
+	"apihelp-veforall-parsoid-utils-param-title": "{{doc-apihelp-param|veforall-parsoid-utils|title}}",
+	"apihelp-veforall-parsoid-utils-param-pageid": "{{doc-apihelp-param|veforall-parsoid-utils|pageid}}",
+	"apihelp-veforall-parsoid-utils-example-1": "{{doc-apihelp-example|veforall-parsoid-utils}}",
+	"veforall-api-error-unsupported-conversion": "Error message",
+	"veforall-api-error-unsupported-parser-conversion": "Error message",
+	"veforall-api-error-parsoid-error": "Error message",
+	"veforall-form-instances-not-minimized": "A warning message",
+	"veforall-save-conversion-failed": "Error notification when saving is blocked because a VisualEditor field failed HTML-to-wikitext conversion; user edits remain in the editor.",
+	"veforall-save-content-changed": "Notification when a VisualEditor field changes after successful Parsoid conversion but before submission. The form is not submitted to avoid stale data.",
+	"veforall-api-error-content-too-large": "API error shown when a client sends content exceeding the configurable maximum of VEForAllMaxConversionBytes (parameter $1, in bytes).",
+	"veforall-switch-conversion-failed": "Error notification if the Parsoid conversion fails while switching between the visual and wikitext editors. The user can retry without losing changes."
+}

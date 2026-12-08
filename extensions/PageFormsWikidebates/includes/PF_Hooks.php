@@ -43,6 +43,8 @@ class PFHooks {
 
 		define( 'PF_VERSION', '6.0.5' );
 
+		PFVisualEditorIntegration::register();
+
 		$GLOBALS['wgPageFormsIP'] = dirname( __DIR__ ) . '/../';
 
 		/**

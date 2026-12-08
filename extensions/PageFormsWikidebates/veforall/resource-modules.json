@@ -1,0 +1,61 @@
+{
+	"ext.veforall.core": {
+		"scripts": [
+			"resources/ui/ui.CommandRegistry.js",
+			"resources/ui/ui.SwitchEditorAction.js",
+			"resources/ui/ui.SwitchEditorTool.js",
+			"resources/ext.veforall.target.js",
+			"resources/ext.veforall.targetwide.js",
+			"resources/ext.veforall.editor.js"
+		],
+		"dependencies": [
+			"ext.visualEditor.core",
+			"ext.visualEditor.data",
+			"ext.visualEditor.icons",
+			"ext.visualEditor.mediawiki",
+			"ext.visualEditor.mwextensions.desktop",
+			"ext.visualEditor.mwimage",
+			"ext.visualEditor.mwlink",
+			"ext.visualEditor.mwtransclusion",
+			"oojs-ui.styles.icons-editing-advanced"
+		]
+	},
+	"ext.veforall.core.desktop": {
+		"dependencies": [
+			"ext.visualEditor.core.desktop",
+			"ext.visualEditor.desktopTarget"
+		]
+	},
+	"ext.veforall.core.mobile": {
+		"dependencies": [
+			"ext.veforall.core",
+			"ext.visualEditor.core.mobile",
+			"ext.visualEditor.mwcore"
+		]
+	},
+	"ext.veforall.main": {
+		"scripts": [
+			"resources/VEForAll.js"
+		],
+		"styles": [
+			"resources/VEForAll.css",
+			"resources/mobileToolbarFix.css"
+		],
+		"messages": [
+			"visualeditor-welcomedialog-switch-ve",
+			"veforall-switch-editor-tool-title",
+			"veforall-form-instances-not-minimized",
+			"veforall-save-conversion-failed",
+			"veforall-save-content-changed",
+			"veforall-switch-conversion-failed"
+		],
+		"dependencies": [
+			"mediawiki.confirmCloseWindow"
+		]
+	},
+	"ext.veforall.mobileToolbar": {
+		"styles": [
+			"resources/mobileToolbarFix.css"
+		]
+	}
+}

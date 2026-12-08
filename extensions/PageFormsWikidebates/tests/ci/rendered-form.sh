@@ -37,7 +37,6 @@ $wgVectorResponsive = true;
 $wgPageFormsHeightForMinimizingInstances = -1;
 $wgGroupPermissions['*']['edit'] = true;
 wfLoadExtension( 'VisualEditor' );
-wfLoadExtension( 'VEForAll' );
 wfLoadExtension( 'PageFormsWikidebates' );
 // Test the real opt-in server configuration, scoped to the disposable form.
 $wgHooks['BeforePageDisplay'][] = static function ( $out ) {
@@ -62,6 +61,20 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out ) {
 	}
 };
 PHP
+# Exercise the existing configuration and the internal provider independently.
+case "${PF_VE_PROVIDER:-internal}" in
+	internal)
+		;;
+	standalone)
+		test -f extensions/VEForAll/extension.json
+		printf '%s\n' "wfLoadExtension( 'VEForAll' );" >> "$config/LocalSettings.php"
+		;;
+	*)
+		echo "Unsupported visual editor provider" >&2
+		exit 2
+		;;
+esac
+export PF_VE_PROVIDER="${PF_VE_PROVIDER:-internal}"
 case "${PF_TEST_SKIN:-vector-2022}" in
 	vector-2022)
 		cat >> "$config/LocalSettings.php" <<'PHP'
@@ -154,6 +167,24 @@ cat <<'WIKI' | php maintenance/run.php edit 'Form:PFNativeInfo'
 {{{end template}}}
 {{{standard input|save}}}
 WIKI
+
+# Actual VE-enabled Page Forms field, with an independent publication target.
+cat <<'WIKI' | php maintenance/run.php edit 'Form:PFVisualEditor'
+{{{for template|PFLayoutItem}}}
+{| class="formtable"
+! Name
+| {{{field|Name|input type=text}}}
+|-
+! Text
+| {{{field|Text|input type=textarea|editor=visualeditor|rows=3}}}
+|}
+{{{end template}}}
+{{{standard input|save}}}
+WIKI
+for target in PFVisualTargetDesktop PFVisualTargetMobile; do
+	printf '%s\n' '{{PFLayoutItem|Name=Editor fixture|Text=Initial editor text}}' |
+		php maintenance/run.php edit "$target"
+done
 
 # Keep the server bound to loopback; no deployment or production access.
 php -S 127.0.0.1:8765 -t "$root" > "$artifacts/server.log" 2>&1 &
