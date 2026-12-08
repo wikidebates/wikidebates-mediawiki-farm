@@ -7,6 +7,25 @@ PHP 8.4 workboard: https://phabricator.wikimedia.org/tag/php_8.4_support/
 PHP 8.5 workboard: https://phabricator.wikimedia.org/tag/php_8.5_support/
 PHP 8.6 workboard: https://phabricator.wikimedia.org/tag/php_8.6_support/
 
+== MediaWiki 1.43.13 ==
+
+This is a maintenance release of the MediaWiki 1.43 branch.
+
+=== Changes since 1.43.12 ===
+* Localisation updates.
+* (T444964) ApiParse: Fix 'mobileformat' skin mode hack.
+* (T440885) Rdbms: Fix inverted APCU freshness condition in LoadMonitor.
+* (T445764) Upgrade guzzle/guzzlehttp to 7.16.5.
+* (T443805) Fix null array access and cleanup "revision lengths" code.
+* (T437050) MessagesId: Use the default book sources instead of dead links.
+* (T419458) mw.util: Make parseImageUrl() ignore query parameters in all
+  cases.
+* (T376390) mediawiki.util: Improve messageBox method.
+* (T442324) mediawiki.util: Fix parseImageUrl() to support double-dash TMH
+  thumbs.
+* (T428517) User: Use ActorStore on User::load.
+* (T446250) SvgHandler: Put input before -thumbnail in ImageMagick converter.
+
 == MediaWiki 1.43.12 ==
 
 This is a security and maintenance release of the MediaWiki 1.43 branch.
