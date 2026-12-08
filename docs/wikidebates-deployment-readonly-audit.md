@@ -288,3 +288,28 @@ manuelles simultanees : les rapports du lanceur n'attestent pas a eux
 seuls l'identite du processus parent. Un resultat insuffisant doit etre
 diagnostique, jamais remplace par un renouvellement manuel presente
 comme une preuve cron.
+
+
+### Adoption unique du lanceur et inventaire post-retrait
+
+Si l'ancienne livraison de production precede Core #390 / Ferme #591,
+`inspectGraphRelease.py --adopt-hold` installe uniquement cette livraison
+CLI deja revue, sous le verrou exclusif. Les deux blobs exacts du lanceur
+sont verifies, ainsi que l'ascendance et les seuls changements permis
+(lanceur, son test et sa documentation, gitlink Core). Aucun nouveau
+certificat, descripteur, code PHP, cache ou index n'est modifie. La reprise
+d'un checkout interrompu entre Farm et Core est bornee a ce gitlink ; les
+autres composants restent controles. Si le nouveau lanceur est deja
+installe dans un descendant coherent, aucune operation n'est necessaire.
+Ne pas revenir a un ancien commit ni essayer de renouveler un ancien
+profil non reproductible pour cette adoption.
+
+`inspectGraphRelease.py --audit-retirement` effectue un inventaire
+strictement en lecture seule sur les six wikis : extensions chargees,
+tables SMW/SRF/SESP/Maps, jobs SQL historiques et deuxieme categorie
+`wd_smw_*` (anciens caches propres a Wikidebates, non couverts par
+les 85 tables SQLStore retirees). Le controle signale aussi des chemins
+de dossiers historiques. Il ne supprime rien. Une table de cache
+residuelle doit faire l'objet d'une revue et d'une sauvegarde distinctes ;
+ne pas appliquer le retrait SQLStore a des noms arbitraires. Les files
+de jobs externes et la configuration privee restent a verifier.

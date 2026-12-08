@@ -34,6 +34,18 @@ class InspectionTests(unittest.TestCase):
 		path.write_bytes(self.git("archive", "--format=tar", "HEAD"))
 		return path
 
+	def test_hold_adoption_paths_are_cli_only(self):
+		adoption = M["adoption_paths"]
+		self.assertEqual(adoption([("extensions/Wikidebates", "160000", "160000")], [
+			(M["LAUNCHER"], "100644", "100644"),
+			("docs/native-argument-graph.md", "100644", "100644"),
+			("tests/argumentGraphLauncher.py", "100644", "100644")]), [])
+		self.assertEqual(adoption([("skins/Vector", "160000", "160000")], [
+			("src/ArgumentGraph/GraphValidationContext.php", "100644", "100644"),
+			(M["LAUNCHER"], "100644", "120000")]), [
+			"Farm:skins/Vector", "Core:src/ArgumentGraph/GraphValidationContext.php",
+			"Core:" + M["LAUNCHER"]])
+
 	def test_exact_archive_and_source_unchanged(self):
 		(self.repo / "a b.php").write_text("<?php return 1;\n")
 		self.commit()

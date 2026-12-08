@@ -29,6 +29,13 @@ LANGUAGES = D["LANGUAGES"]
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\Z")
+# One-time adoption of the independently CI-reviewed CLI-only hold release.
+# The predecessor and target launcher blobs, not an arbitrary observed hash,
+# determine the permitted operation. Already-adopted successors are fine.
+HOLD_RELEASE = "24289f37dc2eec1d913d7fbb857703681c7953fb"
+LAUNCHER = "maintenance/runArgumentGraphCampaign.py"
+OLD_LAUNCHER = "99c8c1fd8ae7a1faebe07ed6500d2dea934ddf03"
+HOLD_LAUNCHER = "17156511824cf5f019f3b148161650b5f50c97f7"
 
 
 def tree_files(raw):
@@ -189,11 +196,78 @@ def cron_runner(crontab, state):
 	return matches[0]
 
 
+def adoption_paths(farm_changes, core_changes):
+	# A hold adoption must not change any PHP, manifest, config or component.
+	# Tests/docs are inert here, not a basis for a new runtime review.
+	return [("Farm:" + path) for path, old, new in farm_changes
+		if not (path == D["CORE"] and old == new == "160000")] + [
+		"Core:" + path for path, old, new in core_changes
+		if not (old == new == "100644" and path in (
+			LAUNCHER, "docs/native-argument-graph.md", "tests/argumentGraphLauncher.py"))]
+
+
+def adopt_hold(mw, core, pair, git):
+	require(git(mw, "symbolic-ref", "--short", "HEAD").strip() == b"main", "Farm must be on main")
+	def launcher_blob(ref):
+		return git(core, "rev-parse", ref + ":" + LAUNCHER).decode().strip()
+	current = launcher_blob(pair["core"])
+	if current == HOLD_LAUNCHER:
+		subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True)
+		return "ALREADY_INSTALLED"
+	require(current == OLD_LAUNCHER, "Unreviewed predecessor launcher")
+	target = {"farm": HOLD_RELEASE, "core": D["gitlink"](git, mw, HOLD_RELEASE)}
+	require(launcher_blob(target["core"]) == HOLD_LAUNCHER, "Reviewed hold launcher blob differs")
+	git(mw, "merge-base", "--is-ancestor", HOLD_RELEASE, "refs/remotes/origin/main")
+	for key, root in (("farm", mw), ("core", core)):
+		git(root, "merge-base", "--is-ancestor", pair[key], target[key])
+		require(git(root, "rev-parse", "--show-toplevel").decode().strip() == str(root), "Unexpected checkout")
+		dirty = git(root, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked")
+		split = key == "farm" and pair["farm"] == HOLD_RELEASE and pair["core"] != target["core"]
+		require(not dirty or (split and dirty == b" M extensions/Wikidebates\n"), "Tracked checkout drift")
+	farm_changes = D["changes"](git(mw, "diff", "--raw", "-z", "--no-renames", pair["farm"], target["farm"], "--"))
+	core_changes = D["changes"](git(core, "diff", "--raw", "-z", "--no-renames", pair["core"], target["core"], "--"))
+	blocked = adoption_paths(farm_changes, core_changes)
+	require(not blocked, "Hold-only release has other changes: " + ", ".join(blocked))
+	if pair["farm"] != HOLD_RELEASE:
+		require(D["gitlink"](git, mw, pair["farm"]) == pair["core"], "Unexpected installed Core gitlink")
+		subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True)
+	else:
+		# A crash between Farm fast-forward and Core checkout is resumable.
+		# Check all other pins without changing them.
+		for entry in git(mw, "ls-files", "--stage", "-z").split(b"\0"):
+			if not entry or not entry.startswith(b"160000 "):
+				continue
+			meta, raw_name = entry.split(b"\t", 1)
+			_, pin, stage = meta.split()
+			name = os.fsdecode(raw_name)
+			require(stage == b"0", "Unmerged gitlink")
+			if name == D["CORE"]:
+				continue
+			directory = mw / name
+			if name == "extensions/CrawlerProtection/build" and not (directory / ".git").exists():
+				continue
+			require(git(directory, "rev-parse", "--show-toplevel").decode().strip() == str(directory) and
+				git(directory, "rev-parse", "HEAD").strip() == pin, "Other component differs: " + name)
+	D["require_no_collisions"](mw, farm_changes)
+	D["require_no_collisions"](core, core_changes)
+	if pair["farm"] != HOLD_RELEASE:
+		git(mw, "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-overwrite-ignore", HOLD_RELEASE)
+	git(mw, "submodule", "update", "--checkout", "--no-fetch", "--", D["CORE"])
+	subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True)
+	require(git(core, "rev-parse", "HEAD").decode().strip() == target["core"] and
+		launcher_blob("HEAD") == HOLD_LAUNCHER, "Adopted launcher differs")
+	return "INSTALLED"
+
+
 def main():
 	os.umask(0o077)
 	parser = argparse.ArgumentParser(description=__doc__)
 	mode = parser.add_mutually_exclusive_group(required=True)
 	mode.add_argument("--target", help="Exact merged Farm commit already fetched locally")
+	mode.add_argument("--adopt-hold", action="store_true",
+		help="Install the previously reviewed CLI-only Core #390 / Farm #591 hold protocol, if needed")
+	mode.add_argument("--audit-retirement", action="store_true",
+		help="Read-only inventory of retired storage, registry and directory residues on six wikis")
 	mode.add_argument("--verify-cron", action="store_true", help="Passively observe three new ordinary renewal reports")
 	parser.add_argument("--wait", type=int, default=240, help="Cron evidence wait bound (120-300 seconds)")
 	parser.add_argument("--directory", type=Path, default=Path.home() / "wd-graph-experiment-7e7eba0/state")
@@ -259,21 +333,50 @@ def main():
 		print("CRON=INSUFFICIENT_FRESH_RENEWAL_EVIDENCE", flush=True)
 		return 1
 
-	require(isinstance(args.target, str) and SHA.fullmatch(args.target), "Use exact merged Farm SHA")
+	require(args.adopt_hold or args.audit_retirement or
+		(isinstance(args.target, str) and SHA.fullmatch(args.target)), "Use exact merged Farm SHA")
 	wrapper = mw / "maintenance/withFarmDeploymentLock.py"
 	lock = runpy.run_path(str(wrapper))
 	if "WD_FARM_DEPLOY_LOCK_FD" not in os.environ and "WD_FARM_DEPLOY_LOCK_MODE" not in os.environ:
-		os.execv(sys.executable, [sys.executable, str(wrapper), "--wait", "60", "--shared", "--",
+		os.execv(sys.executable, [sys.executable, str(wrapper), "--wait", "60",
+			*([] if args.adopt_hold else ["--shared"]), "--",
 			sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+	if args.adopt_hold:
+		require(os.environ.get("WD_FARM_DEPLOY_LOCK_MODE") == "exclusive", "Exclusive lock required for hold adoption")
 	fd = lock["validate_inherited_lock"](lock["LOCK_DIR"], os.environ.get("WD_FARM_DEPLOY_LOCK_FD"),
 		os.environ.get("WD_FARM_DEPLOY_LOCK_MODE"))
 	fds = (fd,)
 	pair = installed(fds)
 	unchanged(pair, fds)
-	subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True, pass_fds=fds)
 	def locked_git(root, *arguments):
 		return git(root, *arguments, fds=fds)
+	if args.adopt_hold:
+		result = adopt_hold(mw, core, pair, locked_git)
+		unchanged(installed(fds), fds)
+		print("HOLD_PROTOCOL=" + result, flush=True)
+		return 0
+	subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True, pass_fds=fds)
 	require(D["gitlink"](locked_git, mw, pair["farm"]) == pair["core"], "Installed Core pin differs")
+	if args.audit_retirement:
+		php = shutil.which("php")
+		require(php is not None, "PHP unavailable")
+		audit = Path(__file__).resolve().with_name("InspectRetiredSmwResidues.php")
+		require(audit.is_file(), "Missing retirement inventory helper")
+		for lang in ("fr", "en", "de", "es", "it", "pt"):
+			raw = subprocess.check_output([php, str(audit), "--wiki", lang, "--language", lang],
+				cwd=mw, env=os.environ | {"MW_INSTALL_PATH": str(mw)}, pass_fds=fds, timeout=60)
+			rows = D["structured_events"](raw, "retired-smw-residues")
+			require(len(rows) == 1 and rows[0].get("language") == lang, "Missing inventory for " + lang)
+			print(json.dumps(rows[0], ensure_ascii=True), flush=True)
+		directories = [str(path.relative_to(mw)) for path in (
+			mw / "extensions/SemanticMediaWiki", mw / "extensions/SemanticResultFormats",
+			mw / "extensions/SemanticExtraSpecialProperties", mw / "extensions/Maps",
+			mw / "vendor/mediawiki/semantic-media-wiki", mw / "vendor/mediawiki/semantic-mediawiki",
+			mw / "vendor/mediawiki/semantic-result-formats", mw / "vendor/mediawiki/semantic-extra-special-properties",
+			mw / "vendor/mediawiki/maps") if os.path.lexists(path)]
+		unchanged(pair, fds)
+		print(json.dumps({"retired_directory_residues": directories, "inventory_only": True}), flush=True)
+		return 0
 	target = {"farm": args.target, "core": D["gitlink"](locked_git, mw, args.target)}
 	for root, old, new in ((mw, pair["farm"], target["farm"]), (core, pair["core"], target["core"])):
 		locked_git(root, "merge-base", "--is-ancestor", old, new)
