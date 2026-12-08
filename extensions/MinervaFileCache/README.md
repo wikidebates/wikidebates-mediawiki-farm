@@ -634,3 +634,10 @@ project namespace names in CLI and HTTP. A dedicated cold negative test
 disables database messages and requires rejection of `X-Response-Substitute`;
 lagged-replica responses remain rejected as well. Neither degraded-response
 marker is removed or added to the replay allowlist.
+
+The paired Core release is now tracked through the normal coordinated gitlink.
+The public HTTP runner and private lab verify the actual Farm tree's Core pin;
+there is no separate experimental Core SHA. The coordinator requires both
+public FR/EN jobs on subsequent Core and Vector candidates. The exact private
+Minerva FR/EN verification remains a separate release prerequisite. This
+validation does not itself activate any production reviewed reader or cache.

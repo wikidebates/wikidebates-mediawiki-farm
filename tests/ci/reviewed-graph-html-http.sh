@@ -10,7 +10,10 @@ test -n "${RUNNER_TEMP:-}"
 test ! -e LocalSettings.php
 test -f extensions/Wikidebates/tests/argumentGraphHttpRouter.php
 test -f extensions/MinervaFileCache/extension.json
-test "$(git -C extensions/Wikidebates rev-parse HEAD)" = "$(cat tests/ci/reviewed-graph-html-core.txt)"
+# The exercised Core must be the gitlink in this exact Farm tree.
+expected_core="$(git ls-tree HEAD extensions/Wikidebates | awk '{print $3}')"
+[[ "$expected_core" =~ ^[0-9a-f]{40}$ ]]
+test "$(git -C extensions/Wikidebates rev-parse HEAD)" = "$expected_core"
 lab="$(mktemp -d /tmp/wikidebates-lab-XXXXXXXX)"
 chmod 777 "$lab"
 container=''
