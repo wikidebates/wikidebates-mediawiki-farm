@@ -11,7 +11,6 @@ if [[ ! -f ./includes/Defines.php || ! -d ./extensions/PageFormsWikidebates ]]; 
 fi
 for path in \
     extensions/Wikidebates \
-    extensions/VEForAll \
     extensions/VisualEditor \
     extensions/Echo \
 	extensions/AbuseFilter; do
@@ -32,11 +31,14 @@ if [[ ! "$minerva_pin" =~ ^[a-f0-9]{40}$ ]]; then
 fi
 echo "PINNED PRIVATE skins/MinervaNeue $minerva_pin (source not tested)"
 test ! -d extensions/VEForAllMobileDeps
+# The editor must work with no separate extension checkout.
+test -z "$(git ls-files --stage -- extensions/VEForAll)"
+test ! -f extensions/VEForAll/extension.json
 
 # No database, user data or cache from FR/EN is read or modified.
 php -l extensions/Wikidebates/src/AutoParentLink.php
 php extensions/Wikidebates/tests/autoParentLinkSyntax.php
-php -l extensions/VEForAll/includes/VEForAllHooks.php
+php -l extensions/PageFormsWikidebates/veforall/includes/VEForAllHooks.php
 php -l extensions/Flow/includes/Hooks.php
 php -l extensions/AbuseFilter/includes/SpecsFormatter.php
 php -l extensions/AbuseFilter/includes/Parser/AbuseFilterTokenizer.php

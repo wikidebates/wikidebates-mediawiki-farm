@@ -61,20 +61,9 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out ) {
 	}
 };
 PHP
-# Exercise the existing configuration and the internal provider independently.
-case "${PF_VE_PROVIDER:-internal}" in
-	internal)
-		;;
-	standalone)
-		test -f extensions/VEForAll/extension.json
-		printf '%s\n' "wfLoadExtension( 'VEForAll' );" >> "$config/LocalSettings.php"
-		;;
-	*)
-		echo "Unsupported visual editor provider" >&2
-		exit 2
-		;;
-esac
-export PF_VE_PROVIDER="${PF_VE_PROVIDER:-internal}"
+# The real browser tests must use the integrated provider exclusively.
+test -z "$(git ls-files --stage -- extensions/VEForAll)"
+test ! -f extensions/VEForAll/extension.json
 case "${PF_TEST_SKIN:-vector-2022}" in
 	vector-2022)
 		cat >> "$config/LocalSettings.php" <<'PHP'

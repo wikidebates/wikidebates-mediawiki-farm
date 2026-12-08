@@ -60,8 +60,6 @@ PUBLIC_CHECKS = {
 # Explicit public, direct gitlinks only. Never accept a repository or pin from an event.
 COMPONENTS = {
 	"core": CORE_COMPONENT,
-	"veforall": Component("veforall", "wikidebates/wikidebates-veforall", "extensions/VEForAll", 27838910,
-		{"jest"}, {**PUBLIC_CHECKS, **{"integrated": "farm-cross-extension-checks.yml", "php": "pageforms-integration-checks.yml"}}),
 	"wikiseo": Component("wikiseo", "wikidebates/WikiSEO", "extensions/WikiSEO", 28079197,
 		{"php84", "integration"}, {**PUBLIC_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml", "seo-release": "seo-release-benchmark.yml"}}),
 	"interlanguage": Component("interlanguage", "wikidebates/Interlanguage", "extensions/Interlanguage", 28079191,
@@ -82,10 +80,15 @@ COMPONENTS = {
 def component_modes(raw):
 	modes = json.loads(raw or "{}")
 	if not isinstance(modes, dict) or any(
-		slug not in COMPONENTS or slug == "core" or mode not in ("pilot", "active")
+		(slug not in COMPONENTS and slug != "veforall") or slug == "core" or mode not in ("pilot", "active")
 		for slug, mode in modes.items()
 	):
 		raise ValueError("Invalid DEPLOYMENT_COMPONENTS: use known non-Core slugs and pilot/active")
+	# Old repository variables may still mention the retired standalone editor.
+	# Accept only its previously valid modes, then exclude it from coordination.
+	if "veforall" in modes:
+		print("Ignoring retired veforall component; remove it from DEPLOYMENT_COMPONENTS", file=sys.stderr)
+		del modes["veforall"]
 	return modes
 
 

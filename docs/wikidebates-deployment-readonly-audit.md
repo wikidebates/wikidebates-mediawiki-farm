@@ -25,7 +25,7 @@ Ce relevé vérifie la cohérence avec **le commit déjà installé**, pas sa fr
 ## Vérifications complémentaires, séparées du script
 
 - Comparer le SHA relevé avec celui de la branche `main` sur GitHub et avec la version que l'on souhaite réellement déployer ; une différence ne doit jamais entraîner une mise à jour automatique.
-- Vérifier les déclarations de chargement des extensions sur les deux wikis : conserver `VEForAll`, ne pas laisser de référence active à l'ancien `VEForAllMobileDeps` supprimé du dépôt, et conserver `Flow`.
+- Vérifier les déclarations de chargement des extensions sur les deux wikis : conserver `VisualEditor`, `PageFormsWikidebates` et `Flow` ; ne laisser aucune déclaration de chargement de `VEForAll` ou `VEForAllMobileDeps`. Le code de VEForAll est fourni par PageFormsWikidebates.
 - Contrôler manuellement `LocalSettings.php`, les jobs, les éventuels crons de préparation du cache et les versions de dépendances, sans afficher de secrets dans des tickets publics.
 - **Ne pas lancer** `git clean`, `git reset --hard`, `git submodule update --force`, `composer update`, des jobs ou des purges sur la production à la suite de ce relevé sans plan de déploiement séparé.
 

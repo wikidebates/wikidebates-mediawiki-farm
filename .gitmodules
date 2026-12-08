@@ -90,10 +90,6 @@
 	path = extensions/InterwikiExtracts
 	url = https://github.com/wikimedia/mediawiki-extensions-InterwikiExtracts.git
 	branch = REL1_43
-[submodule "extensions/VEForAll"]
-	path = extensions/VEForAll
-	url = git@github.com:wikidebates/wikidebates-veforall.git
-	branch = main
 [submodule "extensions/Wikidebates"]
 	path = extensions/Wikidebates
 	url = git@github.com:wikidebates/wikidebates-core.git

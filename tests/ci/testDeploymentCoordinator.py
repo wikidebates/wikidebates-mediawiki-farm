@@ -146,17 +146,25 @@ class PolicyTests(unittest.TestCase):
 				{"context": dc.CORE_GATE, "state": "success", "description": "verified"})
 
 	def test_component_registry_and_modes_are_allowlisted(self):
-		self.assertEqual(len(dc.COMPONENTS), 9)
+		self.assertEqual(len(dc.COMPONENTS), 8)
 		self.assertEqual(dc.component_modes(""), {})
-		self.assertEqual(dc.additional_repositories('{"veforall":"pilot","vector":"active"}'),
-			"wikidebates-mediawiki-vector,wikidebates-veforall")
+		self.assertEqual(dc.additional_repositories('{"wikiseo":"pilot","vector":"active"}'),
+			"wikidebates-mediawiki-vector,WikiSEO")
 		for raw in ('[]', '{"core":"pilot"}', '{"MinervaNeue":"pilot"}', '{"vector":"disabled"}'):
 			with self.assertRaises(ValueError):
 				dc.component_modes(raw)
 
+	def test_retired_editor_cannot_be_coordinated(self):
+		self.assertNotIn("veforall", dc.COMPONENTS)
+		self.assertEqual(dc.component_modes('{"veforall":"active"}'), {})
+		self.assertEqual(dc.component_modes('{"veforall":"pilot","vector":"active"}'), {"vector": "active"})
+		self.assertEqual(dc.additional_repositories('{"veforall":"active"}'), "")
+		with self.assertRaises(ValueError):
+			dc.component_modes('{"veforall":"invalid"}')
+
 	def test_component_candidate_namespaces_do_not_collide(self):
-		branch = dc.candidate_branch(12, H, F, "veforall")
-		self.assertEqual(dc.candidate_identity(pr(ref=branch), "veforall"), (12, H, F))
+		branch = dc.candidate_branch(12, H, F, "wikiseo")
+		self.assertEqual(dc.candidate_identity(pr(ref=branch), "wikiseo"), (12, H, F))
 		self.assertIsNone(dc.candidate_identity(pr(ref=branch)))
 		self.assertIsNone(dc.candidate_identity(pr(ref=branch), "vector"))
 		self.assertEqual(dc.candidate_branch(12, H, F), f"deploy-coordinated/core-12-{H}-{F}")
@@ -174,7 +182,7 @@ class PolicyTests(unittest.TestCase):
 		self.assertEqual(dc.COMPONENTS["core"].checks, dc.CHECKS)
 		self.assertIn("seo-release", dc.COMPONENTS["wikiseo"].checks)
 		self.assertIn("interlanguage", dc.COMPONENTS["vector"].checks)
-		self.assertIn("php", dc.COMPONENTS["veforall"].checks)
+		self.assertIn("php", dc.COMPONENTS["vector"].checks)
 		for slug, component in dc.COMPONENTS.items():
 			if slug != "core":
 				self.assertTrue(set(dc.PUBLIC_CHECKS) <= set(component.checks))
@@ -242,7 +250,7 @@ class PolicyTests(unittest.TestCase):
 
 	def test_ordinary_farm_rejects_unmerged_enabled_component(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
-		v = dc.Coordinator(c.api, c.bot, "pilot", 42, dc.COMPONENTS["veforall"])
+		v = dc.Coordinator(c.api, c.bot, "pilot", 42, dc.COMPONENTS["wikiseo"])
 		farm = pr(dc.FARM)
 		with patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
 				patch.object(c, "gate") as gate, patch.object(c, "pin", return_value=A), \
