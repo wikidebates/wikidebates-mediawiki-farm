@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Deploy a reviewed static-only Farm release without issuing a new graph review.
+"""Deploy a compatible static release or an independently approved Core transition.
 
-The existing native launcher remains the sole SQL maintenance authority.
-This is deliberately not a mechanism for approving changed PHP or manifests.
+The native launcher remains the sole SQL maintenance authority. This command
+does not synthesize reviews, approve runtime observations, or edit configuration.
 """
 import argparse
 import json
@@ -22,6 +22,8 @@ CORE = "extensions/Wikidebates"
 LANGUAGES = ("fr", "en")
 SCRIPT = "maintenance/deployCompatibleGraphRelease.py"
 TEST = "tests/ci/testDeployCompatibleGraphRelease.py"
+TRANSITION = "maintenance/GraphReleaseTransition.py"
+TRANSITION_TEST = "tests/ci/testGraphReleaseTransition.py"
 MAINTENANCE_OPTIONS = ["--repair-rounds", "12", "--renew-limit", "50", "--renew-before", "604800"]
 
 
@@ -63,7 +65,7 @@ def unreviewed(entries, *, farm):
 			continue
 		allowed = path.startswith("docs/") and path.endswith(".md")
 		if farm:
-			allowed |= path in (SCRIPT, TEST, ".github/workflows/main-required-baseline.yml")
+			allowed |= path in (SCRIPT, TEST, TRANSITION, TRANSITION_TEST, ".github/workflows/main-required-baseline.yml")
 		else:
 			allowed |= path.startswith("tests/")
 			allowed |= path.startswith("modules/") and path.endswith((".js", ".css", ".less")) and \
@@ -71,6 +73,14 @@ def unreviewed(entries, *, farm):
 		if not allowed:
 			rejected.append(path)
 	return rejected
+
+
+def incompatible_paths(entries):
+	# A reviewed Core release can change ordinary code and manifests, but
+	# not other dependency pins, symlinks, gitmodules or checkout machinery.
+	return [path for path, old_mode, new_mode in entries
+		if not {old_mode, new_mode} <= {"000000", "100644", "100755"}
+		or path == ".gitmodules" or path.startswith("vendor/")]
 
 
 def require_no_collisions(root, entries):
@@ -139,15 +149,28 @@ def published(raw, now):
 		for row in rows)
 
 
+def revoked(raw):
+	rows = structured_events(raw, "maintained")
+	return len(rows) == 2 and all(row.get("revocation_only") is True
+		and row.get("checkpoint_written") is False
+		and isinstance(row.get("reviewed_maintenance_checkpoint"), dict)
+		and row["reviewed_maintenance_checkpoint"].get("status") in ("absent", "revoked") for row in rows)
+
+
 def main():
 	os.umask(0o077)
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--target", required=True, help="Exact reviewed Farm SHA or local origin/main ref (no fetch)")
 	parser.add_argument("--directory", type=Path, default=Path.home() / "wd-graph-experiment-7e7eba0/state")
 	parser.add_argument("--review-directory", type=Path, default=Path.home() / "files/wikidebates-graph-reviews")
+	parser.add_argument("--review-plan", type=Path,
+		help="Private independently approved release manifest, with fr-review.json and en-review.json beside it")
 	parser.add_argument("--apply-reviewed-compatible-release", action="store_true",
-		help="Otherwise only inspect and preflight; never issue a new review")
+		help="Apply a static release with unchanged review, or the explicit --review-plan")
 	args = parser.parse_args()
+	require(not args.apply_reviewed_compatible_release or re.fullmatch(r"[0-9a-f]{40}", args.target),
+		"Apply requires the exact reviewed Farm SHA, not a moving ref")
+	transition = runpy.run_path(str(Path(__file__).resolve().with_name("GraphReleaseTransition.py")))
 	mw = PRODUCTION.resolve(strict=True)
 	core = mw / CORE
 	wrapper = mw / "maintenance/withFarmDeploymentLock.py"
@@ -162,49 +185,112 @@ def main():
 	def git(root, *arguments):
 		return subprocess.check_output(["git", "-C", str(root), *arguments], pass_fds=(fd,))
 
-	def clean():
+	def installed():
+		return {"farm": git(mw, "rev-parse", "HEAD").decode().strip(),
+			"core": git(core, "rev-parse", "HEAD").decode().strip()}
+
+	def clean(allow_split=False):
 		for root in (mw, core):
 			require(git(root, "rev-parse", "--show-toplevel").decode().strip() == str(root),
 				"Unexpected checkout root")
-			require(not git(root, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"),
+			dirty = git(root, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked")
+			require(not dirty or (root == mw and allow_split and dirty == b" M extensions/Wikidebates\n"),
 				"Tracked checkout changes: " + str(root))
-		subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True, pass_fds=(fd,))
+		# The ordinary inspector checks every pin. In the one recorded split
+		# checkout, only the Core pin may differ; all others are checked here.
+		if not allow_split:
+			subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True, pass_fds=(fd,))
+		else:
+			for entry in git(mw, "ls-files", "--stage", "-z").split(b"\0"):
+				if not entry or not entry.startswith(b"160000 "):
+					continue
+				meta, name = entry.split(b"\t", 1)
+				_, pin, stage = meta.split()
+				require(stage == b"0", "Unmerged gitlink")
+				name = os.fsdecode(name)
+				if name == CORE:
+					continue
+				directory = mw / name
+				if name == "extensions/CrawlerProtection/build" and not (directory / ".git").exists():
+					continue
+				require(git(directory, "rev-parse", "--show-toplevel").decode().strip() == str(directory)
+					and git(directory, "rev-parse", "HEAD").strip() == pin, "Other component differs: " + name)
 
 	require(git(mw, "symbolic-ref", "--short", "HEAD").strip() == b"main", "Farm must be on main")
-	clean()
-	farm_before = git(mw, "rev-parse", "HEAD").decode().strip()
-	core_before = git(core, "rev-parse", "HEAD").decode().strip()
-	require(gitlink(git, mw, farm_before) == core_before, "Current Core gitlink differs")
+	actual = installed()
+	maintenance = core / "maintenance"
+	launcher_path = maintenance / "runArgumentGraphCampaign.py"
+	launcher = runpy.run_path(str(launcher_path))
+	private, load, save = launcher["private_dir"], launcher["load"], launcher["save"]
+	state = private(args.directory)
+	active = private(args.review_directory)
+	manifest = progress = None
+	if args.review_plan:
+		approval_path = args.review_plan.expanduser().absolute()
+		manifest = transition["validate_manifest"](transition["private_read"](approval_path, load))
+		progress = transition["load_progress"](state, manifest, load)
+		transition["check_checkout"](manifest, progress, actual)
+		require(args.target == manifest["to"]["farm"], "Target differs from independent approval")
+		farm_before, core_before = manifest["from"]["farm"], manifest["from"]["core"]
+		require(launcher.get("DEPLOYMENT_HOLD_FILE") == transition["HOLD"] and
+			callable(launcher.get("deployment_hold_allows")), "Install the reviewed Core deployment hold protocol first")
+	else:
+		require(not transition["exists"](state / transition["PROGRESS"]) and
+			not transition["exists"](state / transition["HOLD"]), "Resume the pending reviewed release instead")
+		farm_before, core_before = actual["farm"], actual["core"]
+	clean(allow_split=actual["farm"] != farm_before and actual["core"] != gitlink(git, mw, actual["farm"]))
+	require(gitlink(git, mw, farm_before) == core_before, "Predecessor Core gitlink differs")
 	require(args.target == "origin/main" or re.fullmatch(r"[0-9a-f]{40}", args.target),
 		"Use an exact reviewed SHA or local origin/main")
 	target = git(mw, "rev-parse", "--verify", args.target + "^{commit}").decode().strip()
 	core_target = gitlink(git, mw, target)
 	print("FARM=" + farm_before + " -> " + target, flush=True)
 	print("CORE=" + core_before + " -> " + core_target, flush=True)
+	if manifest:
+		require(manifest["to"] == {"farm": target, "core": core_target}, "Approved target gitlink differs")
+		# An interruption must remain resumable by the same hold-aware native
+		# launcher on either side. A launcher upgrade is a separate release.
+		p = "maintenance/runArgumentGraphCampaign.py"
+		require(git(core, "rev-parse", core_before + ":" + p) == git(core, "rev-parse", core_target + ":" + p),
+			"Deploy changes to the native launcher separately")
 	for root, old, new in ((mw, farm_before, target), (core, core_before, core_target)):
 		git(root, "merge-base", "--is-ancestor", old, new)
 	git(mw, "merge-base", "--is-ancestor", target, "refs/remotes/origin/main")
 	farm_changes = changes(git(mw, "diff", "--raw", "-z", "--no-renames", farm_before, target, "--"))
 	core_changes = changes(git(core, "diff", "--raw", "-z", "--no-renames", core_before, core_target, "--"))
 	blocked = ["Farm:" + path for path in unreviewed(farm_changes, farm=True)] + \
-		["Core:" + path for path in unreviewed(core_changes, farm=False)]
+		["Core:" + path for path in (incompatible_paths(core_changes) if manifest else unreviewed(core_changes, farm=False))]
 	if blocked:
 		print(json.dumps({"new_review_required": blocked}, ensure_ascii=True), flush=True)
 		raise RuntimeError("Independent graph review required before checkout; no files or seals changed")
-	require_no_collisions(mw, farm_changes)
-	require_no_collisions(core, core_changes)
-
-	maintenance = core / "maintenance"
-	launcher_path = maintenance / "runArgumentGraphCampaign.py"
-	launcher = runpy.run_path(str(launcher_path))
-	private, load = launcher["private_dir"], launcher["load"]
-	state = private(args.directory)
-	active = private(args.review_directory)
-	require(launcher["pending_handoff"](state) is None, "Finish the existing reviewed handoff first")
+	if actual["farm"] != target:
+		require_no_collisions(mw, farm_changes)
+	if actual["core"] != core_target:
+		require_no_collisions(core, core_changes)
+	if not manifest:
+		require(launcher["pending_handoff"](state) is None, "Finish the existing reviewed handoff first")
 	plan = load(state / "campaign.json")
 	require(plan["binding"]["mediawiki"] == str(mw), "Original campaign checkout differs")
 	paths = {language: active / (language + "-review.json") for language in LANGUAGES}
-	reviews = {language: load(paths[language]) for language in LANGUAGES}
+	reviews = {language: transition["private_read"](paths[language], load, 16384) for language in LANGUAGES}
+	targets, target_paths = {}, {}
+	if manifest:
+		transition["validate_active"](manifest, reviews, progress)
+		for lang in LANGUAGES:
+			target_paths[lang] = approval_path.parent / (lang + "-review.json")
+			require(target_paths[lang] != paths[lang], "Target review must be separately staged")
+			targets[lang] = transition["private_read"](target_paths[lang], load, 16384)
+			launcher["validate_review"](targets[lang], lang, state, plan)
+			require("web_deployment_sha256" in targets[lang] and
+				transition["digest"](targets[lang]) == manifest["next"][lang], "Target approval differs: " + lang)
+			if reviews[lang] != targets[lang]:
+				launcher["validate_handoff_pair"](reviews[lang], targets[lang], lang)
+		intent = launcher["pending_handoff"](state)
+		if intent is not None:
+			require(progress is not None, "Unrelated pending handoff")
+			transition["expected_intent"](manifest, intent, paths, targets)
+		elif progress and progress["phase"] == "revoked":
+			raise RuntimeError("Revoked deployment has no recorded native intent")
 	php, curl = shutil.which("php"), shutil.which("curl")
 	require(php and curl, "PHP and curl are required")
 	require(subprocess.check_output([php, "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"],
@@ -233,11 +319,21 @@ def main():
 		require(result.returncode == 0, label + " failed; inspect private log")
 		return (logs / (label + ".log")).read_bytes()
 
-	def observe(phase):
-		require(launcher["pending_handoff"](state) is None, "Unexpected pending review handoff")
+	def active_reviews():
+		return {language: load(paths[language]) for language in LANGUAGES}
+
+	def observe(phase, expected_runtime, *, allow_old=False):
+		current = active_reviews()
+		if manifest:
+			for lang in LANGUAGES:
+				require(transition["digest"](current[lang]) in (manifest["old"][lang], manifest["next"][lang]),
+					"Unrelated active review: " + lang)
+		else:
+			require(launcher["pending_handoff"](state) is None, "Unexpected pending review handoff")
 		for language in LANGUAGES:
-			review = reviews[language]
-			require(load(paths[language]) == review, "Active review changed: " + language)
+			review = expected_runtime[language]
+			if not allow_old:
+				require(current[language] == review, "Active review changed: " + language)
 			settings = plan["binding"]["config"][language]
 			env = os.environ | {"MW_INSTALL_PATH": str(mw), "WD_GRAPH_BASE_SETTINGS": settings["base"],
 				"WD_GRAPH_SERVER": settings["server"] or ""}
@@ -250,42 +346,9 @@ def main():
 			event = rows[0]
 			require(event.get("ready") is True and event.get("database_sha256") == review["database_sha256"] and
 				launcher["reviewed_installation_matches"](review, event) and
-				launcher["shared_review_matches"](paths[language], review, event) and
+				launcher["shared_review_matches"](paths[language], current[language], event) and
 				launcher["reviewed_runtime_matches"](review, event), "Runtime, installation or review differs: " + language)
 			print(phase.upper() + "_" + language.upper() + "=OK", flush=True)
-
-	observe("before")
-	print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
-	if not args.apply_reviewed_compatible_release:
-		return 0
-
-	# Never change a review, cache epoch, LocalSettings or cron here. The old
-	# reader contract remains approved: the eligible diff has no server code
-	# or manifest changes. Keep its seal rather than creating a planned outage.
-	# On failure, cron may renew only that same independently approved runtime.
-	try:
-		if target != farm_before:
-			run("checkout-farm", ["git", "-c", "submodule.recurse=false", "merge", "--ff-only",
-				"--no-overwrite-ignore", target])
-		if core_target != core_before:
-			run("checkout-core", ["git", "submodule", "update", "--checkout", "--no-fetch", "--", CORE])
-		clean()
-		require(git(mw, "rev-parse", "HEAD").decode().strip() == target and
-			git(core, "rev-parse", "HEAD").decode().strip() == core_target, "Installed tree differs from plan")
-		observe("after")
-	except (RuntimeError, ValueError, OSError, KeyError, subprocess.SubprocessError):
-		# An unexpected runtime or mixed checkout must not leave the old
-		# certificate live. Only the deployed exact-owned revocation path
-		# may close it; never rewrite a contract or restore SQL from history.
-		try:
-			run("revoke-after-drift", base + ["--reviewed-checkpoint-seconds", "0", "--confirm", "revoke-reviewed-graph"])
-			print("CHECKPOINTS=REVOKED_AFTER_DRIFT", flush=True)
-		except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
-			print("CHECKPOINT_REVOCATION=CHECK_PRIVATE_LOG", file=sys.stderr, flush=True)
-		raise
-	raw = run("renew", base + ["--reviewed-checkpoint-seconds", "300", "--confirm",
-		"maintain-reviewed-graph", *MAINTENANCE_OPTIONS])
-	require(published(raw, int(time.time())), "Both certificates must be renewed")
 
 	def api(language, label, params):
 		command = [curl, "-fsS", "--max-time", "25", "--proto", "=https", "--header", "Cache-Control: no-cache",
@@ -294,21 +357,132 @@ def main():
 			command.extend(["--data-urlencode", key + "=" + str(value)])
 		return json.loads(run(label + "-" + language, command, timeout=30))
 
-	for language in LANGUAGES:
-		category = "Category:Debates" if language == "en" else "Catégorie:Débats"
-		members = api(language, "sample", {"action": "query", "list": "categorymembers",
-			"cmtitle": category, "cmnamespace": "0", "cmtype": "page", "cmlimit": 10})
-		page = next((p["title"] for p in members.get("query", {}).get("categorymembers", [])
+	def canaries(prefix):
+		pages = {"fr": "L'espéranto doit-il devenir la langue universelle ?"}
+		members = api("en", prefix + "-sample", {"action": "query", "list": "categorymembers",
+			"cmtitle": "Category:Debates", "cmnamespace": "0", "cmtype": "page", "cmlimit": 10})
+		pages["en"] = next((p["title"] for p in members.get("query", {}).get("categorymembers", [])
 			if p.get("ns") == 0 and isinstance(p.get("title"), str) and not re.search(r"[|{}<>\r\n]", p["title"])), "")
-		require(page, "No public debate sample: " + language)
-		checks = [("recent", "{{#recentdebatechanges:page=" + page + "|limit=100}}", {"onglet-externe", "aucun-contenu"})]
-		checks += [(mode, "{{#recentdebates:" + mode + "|limit=5|publish=no}}",
-			{"wk-recent-debates-list", "aucun-contenu"}) for mode in ("modified", "active")]
-		for label, text, markers in checks:
-			value = api(language, label, {"action": "parse", "contentmodel": "wikitext", "text": text,
-				"prop": "text", "usearticle": 1, "redirects": 1, "useskin": "vector", "uselang": language})
-			require(panel_available(value, markers), "HTTP reader refused: " + language + "/" + label)
-			print("HTTP_" + language.upper() + "_" + label.upper() + "=OK", flush=True)
+		require(pages["en"], "No English public debate sample")
+		failures = []
+		for language, page in pages.items():
+			checks = [("recent", "{{#recentdebatechanges:page=" + page + "|limit=100}}", {"onglet-externe", "aucun-contenu"})]
+			checks += [(mode, "{{#recentdebates:" + mode + "|limit=5|publish=no}}",
+				{"wk-recent-debates-list", "aucun-contenu"}) for mode in ("modified", "active")]
+			for label, text, markers in checks:
+				try:
+					value = api(language, prefix + "-" + label, {"action": "parse", "contentmodel": "wikitext", "text": text,
+						"prop": "text", "usearticle": 1, "redirects": 1, "useskin": "vector", "uselang": language})
+					ok = panel_available(value, markers)
+				except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+					ok = False
+				print("HTTP_" + language.upper() + "_" + label.upper() + ("=OK" if ok else "=FAILED"), flush=True)
+				if not ok:
+					failures.append(language + "/" + label)
+		return failures
+
+	def checkout():
+		pair = installed()
+		if pair["farm"] != target:
+			require(pair["farm"] == farm_before, "Unexpected Farm checkout")
+			run("checkout-farm", ["git", "-c", "submodule.recurse=false", "merge", "--ff-only",
+				"--no-overwrite-ignore", target])
+		if pair["core"] != core_target:
+			require(pair["core"] == core_before, "Unexpected Core checkout")
+			run("checkout-core", ["git", "submodule", "update", "--checkout", "--no-fetch", "--", CORE])
+		clean()
+		require(installed() == {"farm": target, "core": core_target}, "Installed tree differs from plan")
+
+	def positive(label, confirm="maintain-reviewed-graph", extra=(), hold=None, *, expect_seal=True):
+		args = base + ["--reviewed-checkpoint-seconds", "300", "--confirm", confirm, *MAINTENANCE_OPTIONS, *extra]
+		if hold is not None:
+			args.extend(["--deployment-hold-id", hold])
+		raw = run(label, args)
+		if expect_seal:
+			require(published(raw, int(time.time())), "Both certificates must be renewed")
+
+	def revoke(label):
+		# No hold override is required for exact-owned revocation.
+		raw = run(label, base + ["--reviewed-checkpoint-seconds", "0", "--confirm", "revoke-reviewed-graph"])
+		require(revoked(raw), "Both exact-owned certificates must be revoked")
+		print("CHECKPOINTS=REVOKED", flush=True)
+
+	def accept(hold=None):
+		# A concurrent legitimate save may invalidate a short-lived canary.
+		# Retry the same reviewed pass once, never change the approval.
+		failures = canaries("open")
+		if failures:
+			positive("renew-before-http-retry", hold=hold)
+			failures = canaries("retry")
+		require(not failures, "HTTP acceptance failed: " + ", ".join(failures))
+
+	if manifest:
+		if actual == manifest["from"]:
+			observe("before", reviews)
+		elif actual == manifest["to"]:
+			observe("before", targets, allow_old=True)
+		print("PLAN=" + ("RESUME_REVIEWED_RELEASE" if progress else "INDEPENDENTLY_REVIEWED_RELEASE"), flush=True)
+		if not args.apply_reviewed_compatible_release:
+			return 0
+
+		def current_intent(required=False):
+			intent = launcher["pending_handoff"](state)
+			if intent is not None:
+				transition["expected_intent"](manifest, intent, paths, targets)
+			elif required:
+				raise RuntimeError("Missing independently approved native handoff")
+			return intent
+
+		def stage(hold):
+			require(installed() == manifest["from"], "Cannot stage from changed checkout")
+			transition["validate_active"](manifest, active_reviews(), None)
+			current_intent()
+			positive("stage", "stage-reviewed-graph-handoff", ["--stage-review-handoff",
+				"--fr-next-review", str(target_paths["fr"]), "--en-next-review", str(target_paths["en"])],
+				hold, expect_seal=False)
+			current_intent(required=True)
+
+		def select(hold):
+			current_intent(required=True)
+			observe("target", targets, allow_old=True)
+			positive("select", "select-reviewed-graph-handoff", ["--select-review-handoff", "forward"], hold)
+			require(active_reviews() == targets, "Selected descriptors differ")
+
+		def accept_target(hold):
+			require(installed() == manifest["to"] and active_reviews() == targets, "Selected release differs")
+			current_intent()
+			positive("renew-target", hold=hold)
+			accept(hold)
+			if current_intent() is not None:
+				positive("complete", "complete-reviewed-graph-handoff", ["--complete-review-handoff"], hold)
+
+		def verify_completed():
+			require(installed() == manifest["to"] and active_reviews() == targets and
+				current_intent() is None, "Native handoff not completed")
+			clean()
+
+		transition["coordinate"](state, manifest, progress, load, save, private,
+			{"stage": stage, "revoke": revoke, "checkout": checkout, "select": select,
+				"accept": accept_target, "verify_completed": verify_completed})
+	else:
+		observe("before", reviews)
+		print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
+		if not args.apply_reviewed_compatible_release:
+			return 0
+		# No server-side runtime changes: retain the independently approved
+		# seal. Unexpected runtime drift is never implicitly approved.
+		try:
+			checkout()
+			observe("after", reviews)
+		except BaseException:
+			try:
+				revoke("revoke-after-drift")
+			except Exception:
+				print("CHECKPOINT_REVOCATION=CHECK_PRIVATE_LOG", file=sys.stderr, flush=True)
+			raise
+		positive("renew")
+		accept()
+
 	print("DEPLOYMENT=COMPLETE", flush=True)
 	return 0
 
@@ -317,5 +491,6 @@ if __name__ == "__main__":
 	try:
 		sys.exit(main())
 	except (RuntimeError, ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
-		print("STOP: " + str(error), file=sys.stderr, flush=True)
+		message = type(error).__name__ if isinstance(error, subprocess.SubprocessError) else str(error)
+		print("STOP: " + message, file=sys.stderr, flush=True)
 		sys.exit(1)
