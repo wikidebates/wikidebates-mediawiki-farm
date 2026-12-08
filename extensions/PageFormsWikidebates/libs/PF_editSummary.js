@@ -1,0 +1,196 @@
+/** Opt-in form lifecycle for automatic net edit summaries. */
+( function ( $, mw ) {
+	'use strict';
+
+	const summaries = mw.pageFormsSummary = {};
+	const states = new WeakMap();
+	const selector = 'input[name="wpSummary"], textarea[name="wpSummary"]';
+
+	function stateFor( $form ) {
+		return $form.length ? states.get( $form[ 0 ] ) : undefined;
+	}
+
+	function observeManual( state ) {
+		const value = state.field.value;
+		if ( value === state.lastText ) {
+			return;
+		}
+		state.manualVersion++;
+		if ( !state.override && state.automatic && value === state.automatic ) {
+			state.manual = '';
+		} else if ( !state.override && state.automatic && value.startsWith( state.automatic + state.separator ) ) {
+			state.manual = value.slice( state.automatic.length + state.separator.length );
+		} else {
+			// A contributor can freely edit or clear generated text. Its
+			// ownership then becomes manual: never reconstruct what they
+			// deleted or overwrite a correction in the generated part.
+			if ( state.automatic ) {
+				state.override = true;
+			}
+			state.manual = value;
+		}
+		state.lastText = value;
+	}
+
+	function write( state, text, automatic ) {
+		state.automatic = automatic;
+		state.lastText = text;
+		if ( state.field.value !== text ) {
+			state.field.value = text;
+			state.field.dispatchEvent( new Event( 'input', { bubbles: true } ) );
+		}
+	}
+
+	function warning() {
+		if ( mw.log && typeof mw.log.warn === 'function' ) {
+			mw.log.warn( 'PageForms automatic edit summary unavailable; manual comment preserved' );
+		}
+	}
+
+	function capture( $form, state ) {
+		return mw.pageFormsSummarySnapshots.capture( $form, state.rules );
+	}
+
+	function render( $form, state ) {
+		observeManual( state );
+		if ( state.override ) {
+			return;
+		}
+		try {
+			const groups = mw.pageFormsSummarySnapshots.compare( state.baseline, capture( $form, state ), state.rules );
+			const changes = groups.map( ( group ) => Object.assign( {}, group, {
+				section: group.section === undefined ? state.section : group.section
+			} ) );
+			const translated = ( key, ...args ) => {
+				if ( mw.messages && typeof mw.messages.exists === 'function' && !mw.messages.exists( key ) ) {
+					throw new Error( 'Missing summary message' );
+				}
+				return mw.msg( key, ...args );
+			};
+			const joinList = ( values ) => mw.language && typeof mw.language.listToText === 'function' ?
+				mw.language.listToText( values ) : values.join( ', ' );
+			const result = mw.pageFormsSummaryFormat.render( changes, {
+				manual: state.manual, separator: state.separator, limit: state.limit
+			}, translated, joinList );
+			// Preserve a prefilled section marker until actual changes or a
+			// manual comment exist. It is not part of the manual comment.
+			write( state, result.text || state.prefix, result.automatic );
+		} catch ( error ) {
+			// Advisory feature only: a missing/invalid rule or message must
+			// never prevent saving or retain an obsolete automatic comment.
+			write( state, state.manual || state.prefix, '' );
+			warning();
+		}
+	}
+
+	summaries.refresh = function ( $form, force = false ) {
+		const state = stateFor( $form );
+		if ( !state || !document.documentElement.contains( state.field ) ) {
+			return;
+		}
+		const editState = $form.data( 'pfEditState' );
+		if ( !force && ( document.activeElement === state.field || ( editState && editState.phase ) ) ) {
+			return;
+		}
+		render( $form, state );
+	};
+
+	/**
+	 * Opt-in only. A server-provided declaration must be available before
+	 * PageForms binds its initial edit state. Do not initialize lazily after
+	 * the contributor has already started making changes.
+	 */
+	summaries.bind = function ( $form, config = mw.config.get( 'wgPageFormsNetSummary' ) ) {
+		if ( !$form.length || stateFor( $form ) || !config || !Array.isArray( config.rules ) || !config.rules.length ) {
+			return false;
+		}
+		const $field = $form.find( selector );
+		if ( $field.length !== 1 || $field[ 0 ].disabled || $field[ 0 ].readOnly ) {
+			return false;
+		}
+		try {
+			// Config is JSON data supplied by the site, not arbitrary
+			// executable callbacks or content from the edited page.
+			const rules = JSON.parse( JSON.stringify( config.rules ) );
+			const field = $field[ 0 ];
+			const initial = field.value;
+			const marker = /^\/\* ([^*]+) \*\/\s*$/.exec( initial );
+			const state = {
+				field,
+				rules,
+				baseline: mw.pageFormsSummarySnapshots.capture( $form, rules ),
+				section: typeof config.section === 'string' ? config.section : ( marker ? marker[ 1 ] : '' ),
+				prefix: marker ? initial : '',
+				separator: typeof config.separator === 'string' && config.separator ? config.separator : ' + ',
+				limit: field.maxLength > 0 ? field.maxLength : 500,
+				manual: marker ? '' : initial,
+				manualVersion: 0,
+				automatic: '',
+				lastText: initial,
+				override: false
+			};
+			states.set( $form[ 0 ], state );
+			$form.on( 'pfEditStateChange.pfNetSummary', () => summaries.refresh( $form ) );
+			$field.on( 'blur.pfNetSummary', () => summaries.refresh( $form ) );
+			return true;
+		} catch ( error ) {
+			warning();
+			return false;
+		}
+	};
+
+	// Used by site-provided quick comment buttons without parsing arbitrary
+	// separators inside the user's text.
+	summaries.appendManual = function ( $form, comment ) {
+		const state = stateFor( $form );
+		if ( !state || typeof comment !== 'string' || !comment ) {
+			return false;
+		}
+		observeManual( state );
+		state.manual = mw.pageFormsSummaryFormat.join( state.manual, comment, state.separator );
+		state.manualVersion++;
+		if ( state.override ) {
+			write( state, state.manual, '' );
+		} else {
+			render( $form, state );
+		}
+		return true;
+	};
+
+	summaries.ticket = function ( $form ) {
+		const state = stateFor( $form );
+		if ( !state ) {
+			return null;
+		}
+		try {
+			observeManual( state );
+			return { baseline: capture( $form, state ), manualVersion: state.manualVersion };
+		} catch ( error ) {
+			warning();
+			return null;
+		}
+	};
+
+	summaries.saved = function ( $form, ticket ) {
+		const state = stateFor( $form );
+		if ( !state || !ticket ) {
+			return undefined;
+		}
+		observeManual( state );
+		state.baseline = ticket.baseline;
+		// Only acknowledge the exact manual comment that was sent; a newer
+		// comment written during the request remains unsaved.
+		if ( state.manualVersion === ticket.manualVersion ) {
+			state.manual = '';
+			state.override = false;
+		}
+		state.automatic = '';
+		state.lastText = state.field.value;
+		if ( state.override ) {
+			write( state, state.manual, '' );
+		} else {
+			render( $form, state );
+		}
+		return state.prefix;
+	};
+}( jQuery, mediaWiki ) );
