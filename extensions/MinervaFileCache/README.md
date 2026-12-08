@@ -617,3 +617,8 @@ revision. The production Minerva fork is private: its exact tracked
 revision must be tested separately in a read-only private runner. A public
 workflow pass is not certification of the private fork. Do not copy its
 source or supply deployment credentials to a public PR workflow.
+
+Reviewed mode also rejects the early native ActionEntryPoint view/history
+shortcut. Only the exact scoped Article eligibility callback can use the
+native predicate; outage and rebuild paths remain closed. This guard
+works with the disabled or missing reviewed HTML adapter as well.

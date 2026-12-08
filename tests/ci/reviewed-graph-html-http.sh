@@ -16,7 +16,11 @@ chmod 777 "$lab"
 container=''
 cleanup() {
 	if [ -n "$container" ]; then docker rm -f "$container" >/dev/null || true; fi
-	rm -rf -- "$lab"
+	# MariaDB's image may chown its socket mount. The marked CI-only
+	# mktemp directory is the sole cleanup target; never remove a wiki path.
+	if [[ "$lab" == /tmp/wikidebates-lab-* ]]; then
+		rmdir -- "$lab" 2>/dev/null || sudo rm -rf -- "$lab"
+	fi
 }
 trap cleanup EXIT
 container="$(docker run -d --rm --name "wd-reviewed-html-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${WD_GRAPH_HTTP_LANGUAGE}" --network none -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -v "$lab:/run/mysqld" mariadb:11.8 --skip-networking --socket=/run/mysqld/mariadb.sock)"
