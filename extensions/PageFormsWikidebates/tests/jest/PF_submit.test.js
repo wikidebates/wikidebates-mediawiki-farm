@@ -294,3 +294,38 @@ test( 'save waits for an already-started lazy VisualEditor but not other offscre
 	expect( $( '#save' ).prop( 'disabled' ) ).toBe( false );
 	expect( $button.prop( 'disabled' ) ).toBe( true );
 } );
+
+test( 'canonical draft preparation precedes extension preparation, summary and save serialization', async () => {
+	const stages = [];
+	let finish;
+	mw.pageFormsDrafts.prepareCategoryFields = jest.fn( () => new Promise( resolve => {
+		stages.push( 'category' );
+		finish = resolve;
+	} ) );
+	mw.hook( 'pf.formPreparation' ).add( ( $form, pending ) => {
+		stages.push( 'extension' );
+		pending.push( Promise.resolve( true ) );
+	} );
+	const refresh = mw.pageFormsSummary.refresh;
+	jest.spyOn( mw.pageFormsSummary, 'refresh' ).mockImplementation( ( $form, force ) => {
+		if ( force ) stages.push( 'summary' );
+		return refresh( $form, force );
+	} );
+	await click();
+	expect( stages ).toEqual( [ 'category' ] );
+	expect( env.requests ).toHaveLength( 0 );
+	finish();
+	await settle();
+	expect( stages.slice( 0, 3 ) ).toEqual( [ 'category', 'extension', 'summary' ] );
+	expect( env.requests ).toHaveLength( 1 );
+	env.requests[ 0 ].deferred.resolve( success );
+	await settle();
+} );
+
+test( 'failed canonical draft preparation never submits an unsafe field value', async () => {
+	mw.pageFormsDrafts.prepareCategoryFields = jest.fn( () => Promise.reject( new Error( 'Unconfirmed marker' ) ) );
+	await click();
+	expect( env.requests ).toHaveLength( 0 );
+	unlocked();
+	expect( $( '#form_error_header' ).text() ).toBe( 'pf-form-prepare-error' );
+} );

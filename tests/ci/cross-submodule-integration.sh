@@ -5,6 +5,12 @@ if [[ "${CI:-}" != "true" || "${GITHUB_ACTIONS:-}" != "true" ]]; then
     echo "Refusing to run outside disposable GitHub Actions." >&2
     exit 2
 fi
+native_only=${WD_FARM_NATIVE_ONLY:-1}
+export WD_FARM_NATIVE_ONLY="$native_only"
+case "$native_only" in
+	0|1) ;;
+	*) exit 2 ;;
+esac
 if [[ ! -f ./includes/Defines.php || ! -d ./extensions/PageFormsWikidebates ]]; then
     echo "Expected MediaWiki farm checkout at repository root." >&2
     exit 2
@@ -57,11 +63,22 @@ for path in extensions/Scribunto extensions/VariablesLua; do
 	test ! -e "$path/extension.json"
 done
 php -r 'require "vendor/autoload.php"; if (\Composer\InstalledVersions::isInstalled("mediawiki/semantic-scribunto") || is_file("extensions/SemanticScribunto/extension.json")) { fwrite(STDERR, "Unexpected Lua execution dependency\n"); exit(1); }'
-# Verify the isolated frozen native rendering contract before real SMW integration.
+# Verify the isolated frozen native rendering contract.
 python3 extensions/Wikidebates/debatephp/tests/checkNativeCorpus.py
-# Exercise the three native hover modes against the exact Composer lock, without Lua.
-php tests/ci/nativeArgumentMap.php
-php tests/ci/nativeArgumentMap.php --archive
+if [[ "$native_only" == 1 ]]; then
+	# This job exercises the same production tree without the SMW packages.
+	php tests/ci/checkSmwRetirementLock.php --installed
+	# The original mediawiki.php fixture intentionally runs on the EN
+	# site namespace: its template callback keys are literal "Template:".
+	# Its renderer cases already include both FR and EN. Actual localized
+	# wiki namespaces are exercised independently by the FR/EN HTTP matrix.
+	MW_INSTALL_PATH="$PWD" WD_TEST_LANGUAGE=en WD_TEST_EXTENSIONS='' \
+		php extensions/Wikidebates/tests/mediawiki.php
+else
+	# Retain the existing historical store and hover compatibility cases.
+	php tests/ci/nativeArgumentMap.php
+	php tests/ci/nativeArgumentMap.php --archive
+fi
 # Verify registry defaults without historical ArgumentMap settings on all six sites.
 for lang in fr en de es it pt; do
 	MW_INSTALL_PATH="$PWD" php extensions/Wikidebates/tests/mediawikiRegistrationDefaults.php "$lang"
@@ -85,8 +102,14 @@ $wgMainCacheType = CACHE_NONE;
 $wgParserCacheType = CACHE_NONE;
 $wgMessageCacheType = CACHE_NONE;
 $wgJobRunRate = 0;
+PHP
+if [[ "$native_only" == 0 ]]; then
+	cat >> "$config/LocalSettings.php" <<'PHP'
 wfLoadExtension( 'SemanticMediaWiki' );
 enableSemantics( 'example.test' );
+PHP
+fi
+cat >> "$config/LocalSettings.php" <<'PHP'
 wfLoadExtension( 'VisualEditor' );
 wfLoadExtension( 'PageFormsWikidebates' );
 wfLoadExtension( 'Flow' );
