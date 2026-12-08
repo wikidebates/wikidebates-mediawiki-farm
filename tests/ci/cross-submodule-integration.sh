@@ -11,7 +11,6 @@ if [[ ! -f ./includes/Defines.php || ! -d ./extensions/PageFormsWikidebates ]]; 
 fi
 for path in \
     extensions/Wikidebates \
-    extensions/VEForAll \
     extensions/VisualEditor \
     extensions/Echo \
 	extensions/AbuseFilter; do
@@ -31,12 +30,10 @@ if [[ ! "$minerva_pin" =~ ^[a-f0-9]{40}$ ]]; then
     exit 1
 fi
 echo "PINNED PRIVATE skins/MinervaNeue $minerva_pin (source not tested)"
-test ! -d extensions/VEForAllMobileDeps
 
 # No database, user data or cache from FR/EN is read or modified.
 php -l extensions/Wikidebates/src/AutoParentLink.php
 php extensions/Wikidebates/tests/autoParentLinkSyntax.php
-php -l extensions/VEForAll/includes/VEForAllHooks.php
 php -l extensions/Flow/includes/Hooks.php
 php -l extensions/AbuseFilter/includes/SpecsFormatter.php
 php -l extensions/AbuseFilter/includes/Parser/AbuseFilterTokenizer.php
@@ -86,7 +83,6 @@ $wgJobRunRate = 0;
 wfLoadExtension( 'SemanticMediaWiki' );
 enableSemantics( 'example.test' );
 wfLoadExtension( 'VisualEditor' );
-wfLoadExtension( 'VEForAll' );
 wfLoadExtension( 'PageFormsWikidebates' );
 wfLoadExtension( 'Flow' );
 wfLoadExtension( 'Wikidebates' );

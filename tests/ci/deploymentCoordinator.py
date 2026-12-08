@@ -60,8 +60,6 @@ PUBLIC_CHECKS = {
 # Explicit public, direct gitlinks only. Never accept a repository or pin from an event.
 COMPONENTS = {
 	"core": CORE_COMPONENT,
-	"veforall": Component("veforall", "wikidebates/wikidebates-veforall", "extensions/VEForAll", 27838910,
-		{"jest"}, {**PUBLIC_CHECKS, **{"integrated": "farm-cross-extension-checks.yml", "php": "pageforms-integration-checks.yml"}}),
 	"wikiseo": Component("wikiseo", "wikidebates/WikiSEO", "extensions/WikiSEO", 28079197,
 		{"php84", "integration"}, {**PUBLIC_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml", "seo-release": "seo-release-benchmark.yml"}}),
 	"interlanguage": Component("interlanguage", "wikidebates/Interlanguage", "extensions/Interlanguage", 28079191,
