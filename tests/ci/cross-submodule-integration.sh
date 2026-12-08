@@ -67,10 +67,12 @@ python3 extensions/Wikidebates/debatephp/tests/checkNativeCorpus.py
 if [[ "$native_only" == 1 ]]; then
 	# This job exercises the same production tree without the SMW packages.
 	php tests/ci/checkSmwRetirementLock.php --installed
-	for lang in fr en; do
-		MW_INSTALL_PATH="$PWD" WD_TEST_LANGUAGE="$lang" WD_TEST_EXTENSIONS='' \
-			php extensions/Wikidebates/tests/mediawiki.php
-	done
+	# The original mediawiki.php fixture intentionally runs on the EN
+	# site namespace: its template callback keys are literal "Template:".
+	# Its renderer cases already include both FR and EN. Actual localized
+	# wiki namespaces are exercised independently by the FR/EN HTTP matrix.
+	MW_INSTALL_PATH="$PWD" WD_TEST_LANGUAGE=en WD_TEST_EXTENSIONS='' \
+		php extensions/Wikidebates/tests/mediawiki.php
 else
 	# Retain the existing historical store and hover compatibility cases.
 	php tests/ci/nativeArgumentMap.php
