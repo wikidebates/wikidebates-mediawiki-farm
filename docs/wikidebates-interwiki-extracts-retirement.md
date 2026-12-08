@@ -59,7 +59,7 @@ done
   original et tout son historique. Vérifier la non-transclusibilité de
   l'espace Archive. Conserver les modèles de données `Wikipedia article`,
   `Wikipedia link` et `Lien Wikipédia`, ainsi que les styles CSS.
-  Relancer l'audit enrichi de Core #379 sur les six éditions après
+  Relancer l'audit bilingue de Core #382 sur les six éditions après
   archivage. Les références dans les archives et les styles de
   `MediaWiki:Common.css` sont attendues ; aucun appel actif ne doit
   subsister. Les dépendances SQL sont un indice, pas une preuve
@@ -81,12 +81,15 @@ done
 
   Les deux dernières accolades ferment le modèle contenant l'exemple.
   Conserver tous les champs du formulaire et vérifier son affichage.
-  L'audit #379 cible le nom anglais de l'ancien bandeau, mais pas le
-  nom français `Voir aussi Wikipédia` : compléter l'inventaire par
-  une recherche de ce nom dans le wikicode courant et les liens de
-  transclusion. Si le modèle français est encore actif, ne l'archiver
-  qu'après vérification de ses autres consommateurs ; ne jamais
-  supprimer son historique.
+  Core #382 complète l'audit #379 avec les noms français, les variantes
+  longues des modèles dans les deux langues, leurs transclusions SQL et
+  l'inventaire des titres des modèles eux-mêmes, y compris les archives.
+  Les noms des formulaires ne sont pas assimilés aux titres des modèles.
+  Si le modèle français est encore actif, ne l'archiver qu'après
+  vérification de ses autres consommateurs ; ne jamais supprimer son
+  historique. Ne pas écraser une archive déjà existante. Utiliser cet
+  audit bilingue enrichi (et non la première version de #379) pour
+  vérifier le retrait sur les six éditions.
 
 - Désactiver `wfLoadExtension( 'InterwikiExtracts' )` et ses éventuels
   équivalents dans les configurations réellement utilisées, après
