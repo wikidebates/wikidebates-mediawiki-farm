@@ -610,3 +610,10 @@ Prewarm in reviewed mode uses the dedicated graph HTTP diagnostic and never
 uses the legacy local `--skip-valid` shortcut; resume checkpoints are isolated
 by reviewed configuration and cache epochs. This does not certify publication
 or authorize replay without the current Core witness.
+
+The public paired HTTP workflow uses the exact tracked Vector and
+MobileFrontend revisions plus the pinned public REL1_43 Minerva study
+revision. The production Minerva fork is private: its exact tracked
+revision must be tested separately in a read-only private runner. A public
+workflow pass is not certification of the private fork. Do not copy its
+source or supply deployment credentials to a public PR workflow.
