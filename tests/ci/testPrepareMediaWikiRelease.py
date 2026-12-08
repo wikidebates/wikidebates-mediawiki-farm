@@ -52,6 +52,44 @@ class ReleaseTests(unittest.TestCase):
 		with self.assertRaises(RuntimeError):
 			release.stable_tags(sha + "\trefs/tags/1.43.13-rc.1")
 
+	def test_manifest_merges_only_independent_constraint_changes(self):
+		old = {"require": {"guzzle": "7.15.2", "retired": "1"}, "scripts": {"test": "old"}}
+		new = copy.deepcopy(old)
+		new["require"]["guzzle"] = "7.16.5"
+		farm = {"require": {"custom": "2", "guzzle": "7.15.2"}, "scripts": {"test": "farm"},
+			"config": {"allow-plugins": {"farm": True}}}
+		expected = copy.deepcopy(farm)
+		expected["require"]["guzzle"] = "7.16.5"
+		self.assertEqual(release.merge_manifest(farm, old, new), [("require", "guzzle", "7.16.5")])
+		self.assertEqual(farm, expected)
+		self.assertEqual(release.merge_manifest(farm, old, new), [])
+		for local in ({}, {"guzzle": "8.0.0"}):
+			with self.assertRaisesRegex(RuntimeError, "Independent Composer constraint"):
+				release.merge_manifest({"require": local}, old, new)
+		for key in ("scripts", "config", "repositories"):
+			dangerous = copy.deepcopy(new)
+			dangerous[key] = {"new": "value"}
+			with self.assertRaisesRegex(RuntimeError, "Review upstream Composer section"):
+				release.merge_manifest(farm, old, dangerous)
+			self.assertEqual(farm, expected)
+		for added in (True, False):
+			changed = copy.deepcopy(new)
+			if added:
+				changed["require"]["extra"] = "1"
+			else:
+				del changed["require"]["retired"]
+			with self.assertRaisesRegex(RuntimeError, "addition/removal"):
+				release.merge_manifest(farm, old, changed)
+
+	def test_manifest_conflict_does_not_partially_update(self):
+		old = {"require": {"a": "1", "z": "1"}}
+		new = {"require": {"a": "2", "z": "2"}}
+		farm = {"require": {"a": "1", "z": "3"}}
+		saved = copy.deepcopy(farm)
+		with self.assertRaises(RuntimeError):
+			release.merge_manifest(farm, old, new)
+		self.assertEqual(farm, saved)
+
 	def test_exact_lock_update_preserves_farm_packages_and_development(self):
 		old = {"packages": [{"name": "a", "version": "1"}, {"name": "b", "version": "1"}]}
 		new = {"packages": [{"name": "a", "version": "2"}, {"name": "b", "version": "2"}]}
@@ -101,18 +139,28 @@ class ReleaseTests(unittest.TestCase):
 				p.parent.mkdir()
 				original = "define( 'MW_VERSION', '1.43.12' );\n" + "\n".join(str(i) for i in range(20)) + "\n"
 				p.write_text(original)
+				manifest = Path("composer.json")
+				manifest.write_text(json.dumps({"require": {"guzzle": "7.15.2", "retired": "1"}},
+					indent=4) + "\n")
 				release.git("add", ".")
 				release.git("commit", "-qm", "old")
 				old = release.string("rev-parse", "HEAD")
 				p.write_text(original.replace("1.43.12", "1.43.13"))
+				manifest.write_text(json.dumps({"require": {"guzzle": "7.16.5", "retired": "1"}},
+					indent=4) + "\n")
 				release.git("commit", "-qam", "new")
 				new = release.string("rev-parse", "HEAD")
 				release.git("checkout", "-q", "--detach", old)
 				p.write_text(original + "farm customization\n")
+				manifest.write_text(json.dumps({"require": {"guzzle": "7.15.2", "custom": "2"}},
+					indent=4) + "\n")
 				release.git("commit", "-qam", "farm")
 				release.apply_core(old, new, list(release.changes(old, new)))
 				self.assertIn("1.43.13", p.read_text())
 				self.assertTrue(p.read_text().endswith("farm customization\n"))
+				self.assertEqual(json.loads(manifest.read_text()),
+					{"require": {"guzzle": "7.16.5", "custom": "2"}})
+				self.assertIn("composer.json", release.string("diff", "--cached", "--name-only"))
 				release.git("reset", "--hard", old)
 				p.write_text(original.replace("1.43.12", "1.43.88"))
 				release.git("commit", "-qam", "conflict")

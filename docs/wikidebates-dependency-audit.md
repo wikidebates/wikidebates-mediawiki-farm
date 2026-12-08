@@ -47,7 +47,8 @@ autres dépendances, vérifie le plus grand tag officiel stable `1.43.x`
 (comparaison numérique). Les PR modifiant le mécanisme continuent de tester
 la préparation réelle en lecture seule, sans accès aux secrets.
 Il ouvre automatiquement une PR à partir du main exact : delta officiel
-appliqué en trois voies, paquets Composer officiels exacts et gitlinks officiels
+appliqué en trois voies, fusion structurée des contraintes Composer existantes
+sans écraser les dépendances locales, paquets officiels exacts et gitlinks officiels
 REL1_43 uniquement en avance rapide. Les forks personnalisés et les composants
 non installés restent inchangés. Un conflit, une divergence de dépendance,
 une version hors série ou une vérification impossible bloque la publication.

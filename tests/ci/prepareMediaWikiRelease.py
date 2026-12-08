@@ -137,9 +137,52 @@ def regular_paths(delta):
 	return paths
 
 
+def merge_manifest(farm, old, new):
+	"""Merge independent constraint changes, never upstream configuration or scripts."""
+	require(all(isinstance(value, dict) for value in (farm, old, new)),
+		"Expected Composer manifest objects")
+	updates = []
+	for section in sorted(old.keys() | new.keys()):
+		if old.get(section) == new.get(section) and (section in old) == (section in new):
+			continue
+		require(section in ("require", "require-dev"), "Review upstream Composer section: " + section)
+		before, after, local = old.get(section), new.get(section), farm.get(section)
+		require(all(isinstance(value, dict) for value in (before, after, local)),
+			"Review changed Composer requirement section: " + section)
+		require(before.keys() == after.keys(), "Upstream Composer requirement addition/removal requires review")
+		for name in sorted(before):
+			if before[name] == after[name]:
+				continue
+			require(isinstance(before[name], str) and isinstance(after[name], str),
+				"Review non-string Composer constraint: " + name)
+			if local.get(name) == after[name]:
+				continue
+			require(name in local and local[name] == before[name],
+				"Independent Composer constraint requires review: " + name)
+			updates.append((section, name, after[name]))
+	# Do not partially mutate the Farm manifest if a later conflict is found.
+	for section, name, constraint in updates:
+		farm[section][name] = constraint
+	return updates
+
+
 def apply_core(old, new, delta):
 	paths = regular_paths(delta)
 	require("includes/Defines.php" in paths, "Missing official version change")
+	if "composer.json" in paths:
+		paths.remove("composer.json")
+		path = Path("composer.json")
+		original = path.read_text()
+		farm = json.loads(original)
+		updates = merge_manifest(farm,
+			json.loads(git("show", old + ":composer.json")),
+			json.loads(git("show", new + ":composer.json")))
+		if updates:
+			# Preserve the existing Composer-generated four-space JSON layout.
+			path.write_text(json.dumps(farm, ensure_ascii=False, indent=4) + "\n")
+			git("add", "composer.json")
+		for section, name, constraint in updates:
+			print(f"Composer {section}/{name}: {constraint}")
 	patch = git("diff", "--binary", "--full-index", "--no-renames", old, new, "--", *paths)
 	git("apply", "--index", "--3way", "-", data=patch)
 
