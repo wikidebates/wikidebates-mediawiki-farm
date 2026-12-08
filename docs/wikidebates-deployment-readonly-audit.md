@@ -36,3 +36,21 @@ Une relation SMW enregistrée correctement peut encore être présentée sous sa
 Les fonctionnalités `WikidebatesSemanticCacheTracking` et `WikidebatesSemanticCacheEagerPurge` doivent rester dans leur état de production actuel tant que les tests de fraîcheur n'ont pas réussi sur une copie isolée. **Ce contrôle Git n'active aucun de ces mécanismes.**
 
 Une procédure et une sonde HTTP en lecture seule existent déjà dans le sous-module Wikidebates : [docs/smw-live-cache-validation.md](https://github.com/wikidebates/wikidebates-core/blob/main/docs/smw-live-cache-validation.md). Les changements de relations parentales nécessaires à la validation se font uniquement sur une préproduction isolée.
+
+
+### Graph maintenance and deployment serialization
+
+The existing exclusive lock also supports cooperating shared maintenance
+commands: `python3 maintenance/withFarmDeploymentLock.py --shared -- COMMAND ...`.
+Use exclusive mode for every operation that changes the deployed checkout or
+private graph review files; the original `-- COMMAND` syntax remains exclusive.
+An optional `--wait 10` waits up to ten seconds before returning 75 on
+contention. Do not retry a deployment by bypassing the lock.
+
+The wrapper passes the real open lock descriptor and its mode to children.
+A coordinated post-deployment maintenance command can validate and reuse the
+inherited exclusive descriptor without dropping it or creating a second lock.
+A standalone maintenance command takes a shared lock; multiple independent
+campaigns still need their own database/campaign locks. The file is never
+unlinked. This lock does not authorize graph projections or certificates,
+and cannot protect deployments that ignore it.
