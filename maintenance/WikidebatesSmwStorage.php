@@ -246,7 +246,7 @@ final class WikidebatesSmwStorage {
 		return $result;
 	}
 
-	public function drop( string $directory ): array {
+	public function drop( string $directory, bool $apply = true ): array {
 		$directory = self::privateDirectory( $directory );
 		$receipt = $directory . '/' . $this->database . '.json';
 		self::privateFile( $receipt );
@@ -268,6 +268,9 @@ final class WikidebatesSmwStorage {
 		$this->checkDependencies( $remaining );
 		self::check( $this->fingerprints( $remaining ) === array_intersect_key( $data['tables'], array_flip( $remaining ) ),
 			'Remaining storage differs from verified backup' );
+		if ( !$apply ) {
+			return [ 'verified' => $remaining, 'already_absent' => array_values( array_diff( $original, $remaining ) ) ];
+		}
 		if ( $remaining ) {
 			( $this->query )( 'DROP TABLE ' . implode( ', ', array_map( fn ( $name ) => $this->table( $name ), $remaining ) ) );
 		}
