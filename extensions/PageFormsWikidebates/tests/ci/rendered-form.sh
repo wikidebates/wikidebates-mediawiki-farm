@@ -49,7 +49,7 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out ) {
 				[
 					'id' => 'items',
 					'kind' => 'instances',
-					'selector' => '.multipleTemplateList',
+					'selector' => '.multipleTemplateList[data-pf-template="PFLayoutItem"]',
 					'label' => $fr ? 'la liste' : 'the list',
 					'keySelector' => '[name$="[Name]"]',
 					'labelSelector' => '[name$="[Name]"]',
