@@ -8,12 +8,15 @@ Composer, ni les archives, ni la configuration de production.
 
 - Core #375 doit avoir été validée, fusionnée, épinglée et déployée
   par le mécanisme de coordination habituel, sans retirer l'extension.
-- Tester le nouveau survol FR/EN sur Vector et Minerva : extrait demandé de trois phrases
+- Tester le nouveau survol FR/EN sur Vector : extrait demandé de trois phrases
   (découpage HTML approximatif de TextExtracts) de l'introduction, lien d'attribution localisé, comportement des
   articles absents, absence de requête distante au chargement initial,
   réutilisation du cache. Sur un même article, mesurer les appels froid
   et chaud à `action=wikidebateswikipediapreview`, sans vider les caches
   de production pour fabriquer une mesure froide.
+  Sur Minerva, vérifier la présence et la destination des liens Wikipédia
+  ordinaires : le démarrage Vector est seul à charger le module de survol.
+  Ne pas exiger une infobulle au survol sur Minerva, notamment sur écran tactile.
 - Examiner tous les wikis qui partagent le checkout, pas seulement FR/EN.
   Pour chacun, utiliser les paramètres CLI du wiki réellement configuré :
 
@@ -113,7 +116,8 @@ done
   équivalents dans les configurations réellement utilisées, après
   sauvegarde privée. Ne pas supprimer le dossier à ce stade. Vérifier
   l'absence de l'extension chargée sur tous les wikis et le fonctionnement
-  du survol natif dans un navigateur rechargé. Les versions historiques
+  du survol natif sur Vector et des liens ordinaires sur Minerva dans un
+  navigateur rechargé. Les versions historiques
   des modèles restent conservées en base, mais leur ancien rendu
   exécutable n'est pas garanti après retrait.
 - Confirmer l'absence de dépendance restante et le bon fonctionnement
@@ -165,3 +169,18 @@ par le mécanisme de retour arrière coordonné. Aucun retour arrière par
 réécriture de `main`.
 
 Ce lot Git ne réalise pas lui-même les opérations sur le serveur.
+
+## État des vérifications du 8 décembre 2026
+
+Le propriétaire a fourni les rapports complets : 42 861 pages courantes sur
+six éditions, inventaires stables, aucune erreur, dépendance SQL ou référence
+dynamique détectée. Les trois derniers modèles ont été archivés en conservant
+les identifiants 29, 456 et 478. Les références CSS et les archives non
+transclusibles sont à conserver. Les six éditions ne chargent plus
+InterwikiExtracts, en CLI ni selon les réponses HTTP siteinfo. Quatre appels
+à l’API native de prévisualisation FR/EN ont réussi. Ces contrôles ne prouvent
+pas le fonctionnement du client navigateur. La recette Vector/Minerva reste
+à confirmer avant fusion, puis le retrait physique doit suivre la procédure
+verrouillée ci-dessus. L’anomalie de latence est suivie séparément dans Core
+#385. HTMLTags a déjà été retiré du dépôt par Ferme #563 ; aucun fichier de
+production n’a été supprimé par ces PR.
