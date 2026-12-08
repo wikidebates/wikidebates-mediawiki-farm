@@ -764,10 +764,34 @@ def run_visual_editor_case(browser, mobile):
 			return target && !field.data('veForAllInitializing') &&
 				target.getSurface() && target.getSurface().getHtml().includes('Initial editor text');
 		}""", timeout=60000)
-		surface = page.locator('#pfForm .ve-ce-documentNode').first
-		surface.click()
-		page.keyboard.press('End')
-		page.keyboard.type(' migration verified')
+		# Click the actual paragraph, not the center of the outer editable
+		# wrapper (which can land on an empty part of the row in Chromium).
+		paragraph = page.locator('#pfForm .ve-ce-paragraphNode').first
+		paragraph.click(position={'x': 4, 'y': 8})
+		# Set the caret using VE's own selection API, without modifying content.
+		# This makes the end-of-field position independent of native End-key
+		# behavior in nested contenteditable roots across browser engines.
+		page.evaluate("""() => {
+			const target = jQuery('#pfForm textarea.visualeditor').data('veForAllTarget');
+			const surface = target.getSurface();
+			const model = surface.getModel();
+			const documentModel = model.getDocument();
+			const offset = documentModel.data.getNearestContentOffset(
+				documentModel.getDocumentRange().end, -1
+			);
+			model.setSelection(new ve.dm.LinearSelection(new ve.Range(offset)));
+			surface.getView().focus();
+		}""")
+		page.wait_for_function("""() => {
+			const paragraph = document.querySelector('#pfForm .ve-ce-paragraphNode');
+			const selection = window.getSelection();
+			return paragraph && selection && selection.isCollapsed &&
+				paragraph.contains(selection.anchorNode) &&
+				document.activeElement.closest('#pfForm .ve-ce-documentNode');
+		}""")
+		# Send text through the browser's real editing input pipeline, not by
+		# assigning innerHTML, a textarea value or the VE model directly.
+		page.keyboard.insert_text(' migration verified')
 		page.wait_for_function("""() => {
 			const target = jQuery('#pfForm textarea.visualeditor').data('veForAllTarget');
 			return target.getSurface().getHtml().includes('migration verified');
@@ -796,8 +820,18 @@ def run_visual_editor_case(browser, mobile):
 			)""")
 			diagnostics['field'] = page.evaluate("""() => {
 				const field = jQuery('#pfForm textarea.visualeditor');
+				const target = field.data('veForAllTarget');
+				const surface = target && target.getSurface();
+				const selection = window.getSelection();
 				return { count: field.length, initializing: !!field.data('veForAllInitializing'),
-					target: !!field.data('veForAllTarget'), apply: typeof jQuery.fn.applyVisualEditor };
+					target: !!target, apply: typeof jQuery.fn.applyVisualEditor,
+					active: document.activeElement && document.activeElement.outerHTML.slice(0, 500),
+					anchor: selection && selection.anchorNode && selection.anchorNode.nodeName,
+					anchorOffset: selection && selection.anchorOffset,
+					anchorText: selection && selection.anchorNode && selection.anchorNode.textContent.slice(0, 300),
+					modelHtml: surface && surface.getHtml(),
+					editableText: document.querySelector('#pfForm .ve-ce-documentNode')?.textContent,
+					textarea: field.val() };
 			}""")
 		print(json.dumps(diagnostics), flush=True)
 		(artifacts / (label + '-diagnostics.json')).write_text(json.dumps(diagnostics), encoding='utf-8')
