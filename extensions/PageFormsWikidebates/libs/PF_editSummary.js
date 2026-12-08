@@ -125,17 +125,19 @@
 			const field = $field[ 0 ];
 			const initial = field.value;
 			const sectionControl = config.sectionSelector && $form.find( config.sectionSelector ).first()[ 0 ];
-			const configuredSection = sectionControl && sectionControl.getAttribute( 'data-section' );
+			const configuredSection = ( sectionControl && sectionControl.getAttribute( 'data-section' ) ) ||
+				( config.fixedSection && typeof config.section === 'string' ? config.section : '' );
 			const prefix = !initial && configuredSection ? '/* ' + configuredSection.replace( /\/\*|\*\//g, '' ) + ' */ ' : '';
 			const marker = sectionMarker.exec( initial || prefix );
-			const replayed = mw.config.get( 'wgPageFormsNetSummaryReposted' ) === true;
+			const context = mw.config.get( 'wgPageFormsNetSummaryContext' );
+			const replayed = mw.config.get( 'wgPageFormsNetSummaryReposted' ) === true || !!( context && context.reposted );
 			const state = {
 				field,
 				rules,
 				baseline: mw.pageFormsSummarySnapshots.capture( $form, rules ),
 				baselineTrusted: !replayed,
 				fixedSection: config.fixedSection === true || !!configuredSection,
-				section: typeof config.section === 'string' ? config.section : ( marker ? marker[ 1 ] : '' ),
+				section: configuredSection || ( typeof config.section === 'string' ? config.section : ( marker ? marker[ 1 ] : '' ) ),
 				prefix: marker ? ( initial || prefix ) : '',
 				messages: Object.fromEntries( Object.entries( config.messageTexts || {} )
 					.filter( ( entry ) => typeof entry[ 1 ] === 'string' ) ),
