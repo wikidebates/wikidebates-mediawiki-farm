@@ -171,7 +171,18 @@
 					mw.hook( 'pf.formPreparation' ).fire( $form, pending );
 					return Promise.all( pending ).then( ( results ) => results.every( ( result ) => result !== false ) );
 				} )
-				.then( ( ready ) => active && ready ? window.validateAll() : false )
+				.then( ( ready ) => {
+					if ( !active || !ready ) {
+						return false;
+					}
+					// Finish the summary after source/editor synchronization
+					// and extension preparation, before validation snapshots
+					// the exact request. Preview uses the same path.
+					if ( mw.pageFormsSummary ) {
+						mw.pageFormsSummary.refresh( $form, true );
+					}
+					return window.validateAll();
+				} )
 				.then( resolve, reject );
 		} );
 		return preparation.then( ( valid ) => {
