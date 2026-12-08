@@ -383,5 +383,11 @@
 	"pf-draft-disabled": "Page Forms editing/recovery message. Local drafts disabled. This tab’s local copy was removed.",
 	"pf-draft-cleared": "Page Forms editing/recovery message. Saved on the wiki. This tab’s recovery copy was removed.",
 	"pf-category-search-limit": "Page Forms editing/recovery message. Parameters: $1 is a count, time or position; $2 is the total where present. This search spans more than $1 categories. Choose a more specific category or ask an administrator to adjust the Page Forms traversal limit.",
-	"pf-autocomplete-error": "Page Forms editing/recovery message. Suggestions could not be loaded. Please retry."
+	"pf-autocomplete-error": "Page Forms editing/recovery message. Suggestions could not be loaded. Please retry.",
+	"pf-summary-net-add": "Generic automatic edit summary for a net addition. $1 is the configured field or item label; $2 is the configured collection label.",
+	"pf-summary-net-remove": "Generic automatic edit summary for a net removal. $1 is the configured field or item label; $2 is the configured collection label.",
+	"pf-summary-net-modify": "Generic automatic edit summary for a net modification. $1 is the new label (or field label), $2 is the old label, $3 is the collection label.",
+	"pf-summary-net-replace": "Generic automatic edit summary for a net replacement. $1 is the old label, $2 is the new label, $3 is the collection label.",
+	"pf-summary-net-reorder": "Generic automatic edit summary for a change in relative order. $1 is the configured collection label.",
+	"pf-summary-net-omitted": "Indicates that automatic edit summary operations were omitted due to the length limit. $1 is the number of omitted operations."
 }
