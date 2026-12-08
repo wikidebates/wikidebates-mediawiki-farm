@@ -18,6 +18,25 @@ class WikidebatesFarmCombinedExtensionTest extends MediaWikiIntegrationTestCase 
 		}
 	}
 
+	public function testNativeOnlyRehearsalHasNoSemanticExtension(): void {
+		if ( getenv( 'WD_FARM_NATIVE_ONLY' ) !== '1' ) {
+			$this->markTestSkipped( 'Only the native-only retirement rehearsal' );
+		}
+		$registry = \MediaWiki\Registration\ExtensionRegistry::getInstance();
+		foreach ( [
+			'SemanticMediaWiki' => 'mediawiki/semantic-media-wiki',
+			'SemanticResultFormats' => 'mediawiki/semantic-result-formats',
+			'SemanticExtraSpecialProperties' => 'mediawiki/semantic-extra-special-properties'
+		] as $extension => $package ) {
+			$this->assertFalse( $registry->isLoaded( $extension ) );
+			$this->assertFalse( \Composer\InstalledVersions::isInstalled( $package ) );
+			$this->assertFileDoesNotExist( MW_INSTALL_PATH . '/extensions/' . $extension . '/extension.json' );
+		}
+		$this->assertFalse( defined( 'SMW_VERSION' ) );
+		$this->assertFalse( class_exists( \SMW\Services\ServicesFactory::class ) );
+		$this->assertTrue( \Composer\InstalledVersions::isInstalled( 'wikimedia/textcat' ) );
+	}
+
 	public function testInternalVisualEditorProvider(): void {
 		$registry = \MediaWiki\Registration\ExtensionRegistry::getInstance();
 		$this->assertFalse( $registry->isLoaded( 'VEForAll' ) );

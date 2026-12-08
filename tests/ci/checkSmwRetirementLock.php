@@ -1,0 +1,83 @@
+<?php
+
+/** CI-only evidence of a narrowly scoped removal from the exact Farm lock. */
+if ( PHP_SAPI !== 'cli' || getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ) {
+	throw new RuntimeException( 'Only run in a disposable GitHub Actions checkout' );
+}
+$root = dirname( __DIR__, 2 );
+$read = static function ( string $path ): array {
+	return json_decode( file_get_contents( $path ), true, 512, JSON_THROW_ON_ERROR );
+};
+$check = static function ( bool $condition, string $message ): void {
+	if ( !$condition ) {
+		throw new RuntimeException( $message );
+	}
+};
+$packages = [
+	'SemanticMediaWiki' => 'mediawiki/semantic-media-wiki',
+	'SemanticResultFormats' => 'mediawiki/semantic-result-formats',
+	'SemanticExtraSpecialProperties' => 'mediawiki/semantic-extra-special-properties'
+];
+$expectedRemoved = array_merge( array_values( $packages ), [
+	'jeroen/message-reporter', 'nicmart/tree', 'serialization/serialization'
+] );
+sort( $expectedRemoved, SORT_STRING );
+$manifest = $read( $root . '/composer.json' );
+$lock = $read( $root . '/composer.lock' );
+$locked = array_column( $lock['packages'], null, 'name' );
+$check( ( $manifest['require']['wikimedia/textcat'] ?? null ) === '2.0.0' &&
+	( $locked['wikimedia/textcat']['version'] ?? null ) === '2.0.0',
+	'CirrusSearch must retain the exact locked TextCat dependency' );
+foreach ( $expectedRemoved as $name ) {
+	$check( !isset( $manifest['require'][$name] ) && !isset( $locked[$name] ),
+		'Retired package is still required or locked: ' . $name );
+}
+$check( isset( $locked['mediawiki/maps'], $locked['param-processor/param-processor'],
+	$locked['data-values/geo'], $locked['jeroen/file-fetcher'] ), 'Maps dependencies must remain' );
+
+if ( $argc === 2 && $argv[1] === '--installed' ) {
+	require $root . '/vendor/autoload.php';
+	foreach ( $expectedRemoved as $name ) {
+		$check( !\Composer\InstalledVersions::isInstalled( $name ), 'Retired package is installed: ' . $name );
+	}
+	foreach ( $packages as $directory => $name ) {
+		$path = $root . '/extensions/' . $directory;
+		$check( !file_exists( $path ) && !is_link( $path ), 'Retired extension directory remains: ' . $directory );
+	}
+	foreach ( [ 'wikimedia/textcat', 'mediawiki/maps', 'param-processor/param-processor' ] as $name ) {
+		$check( \Composer\InstalledVersions::isInstalled( $name ), 'Shared package is missing: ' . $name );
+	}
+	$check( !class_exists( \SMW\Services\ServicesFactory::class ), 'SMW still autoloads' );
+	echo "SMW_RETIREMENT_INSTALLED PASS\n";
+	return;
+}
+$check( $argc === 3, 'Expected original manifest and lock, or --installed' );
+$beforeManifest = $read( $argv[1] );
+$beforeLock = $read( $argv[2] );
+$expected = $beforeManifest;
+foreach ( $packages as $name ) {
+	$check( isset( $expected['require'][$name] ), 'Unexpected original root manifest' );
+	unset( $expected['require'][$name] );
+}
+$expected['require']['wikimedia/textcat'] = '2.0.0';
+$check( $manifest == $expected, 'Unrelated Composer root settings changed' );
+$before = array_column( $beforeLock['packages'], null, 'name' );
+$removed = array_keys( array_diff_key( $before, $locked ) );
+sort( $removed, SORT_STRING );
+$check( $removed === $expectedRemoved, 'Unexpected removal set: ' . implode( ', ', $removed ) );
+$check( array_diff_key( $locked, $before ) === [], 'Unexpected new package' );
+foreach ( $locked as $name => $package ) {
+	$check( $package == $before[$name], 'Retained lock record changed: ' . $name );
+}
+$check( $lock['packages-dev'] == $beforeLock['packages-dev'], 'Development packages changed' );
+$oldMetadata = $beforeLock;
+$newMetadata = $lock;
+foreach ( [ '_readme', 'content-hash', 'packages', 'packages-dev', 'plugin-api-version' ] as $key ) {
+	unset( $oldMetadata[$key], $newMetadata[$key] );
+}
+$check( $oldMetadata == $newMetadata, 'Unrelated Composer lock settings changed' );
+echo json_encode( [
+	'status' => 'pass', 'removed' => $removed, 'retained' => count( $locked ),
+	'content_hash' => $lock['content-hash'],
+	'lock_sha256' => hash_file( 'sha256', $root . '/composer.lock' )
+], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES ) . "\n";
