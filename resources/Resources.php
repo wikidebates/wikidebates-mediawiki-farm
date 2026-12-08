@@ -132,6 +132,8 @@ return [
 	// These modules' dependencies MUST be dependency-free (having dependencies would cause recursion).
 
 	'jquery' => [
+		// Keep the oversized module's public HTTP bundle stable across batches.
+		'group' => 'wd-jquery',
 		'scripts' => [
 			'resources/lib/jquery/jquery.js'
 		],
@@ -520,6 +522,8 @@ return [
 	/* Vue */
 
 	'vue' => [
+		// Keep the oversized module's public HTTP bundle stable across batches.
+		'group' => 'wd-vue',
 		'packageFiles' => [
 			'resources/src/vue/index.js',
 			'resources/src/vue/errorLogger.js',

@@ -1,0 +1,95 @@
+{
+	"name": "Exact Farm ResourceLoader HTTP bundle validation",
+	"on": {
+		"pull_request": {
+			"paths": [
+				"resources/Resources.php",
+				"resources/src/startup/mediawiki.loader.js",
+				"skins/Vector",
+				".github/workflows/loader-http-bundles.yml"
+			]
+		},
+		"workflow_dispatch": {}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"loader-http-bundles": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 20,
+			"steps": [
+				{
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"name": "Read exact Vector pin",
+					"id": "pins",
+					"run": "set -euo pipefail\nvector=$(git ls-tree HEAD skins/Vector | awk '$1 == \"160000\" {print $3}')\n[[ \"$vector\" =~ ^[0-9a-f]{40}$ ]]\necho \"vector=$vector\" >> \"$GITHUB_OUTPUT\"\necho \"FARM $(git rev-parse HEAD); VECTOR $vector\""
+				},
+				{
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"repository": "wikidebates/wikidebates-core",
+						"ref": "3178da5b014a225db0df228e6fabd45f85e2643b",
+						"path": ".loader-lab/core",
+						"persist-credentials": false
+					}
+				},
+				{
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"repository": "wikimedia/mediawiki",
+						"ref": "1.43.12",
+						"path": ".loader-lab/mediawiki",
+						"persist-credentials": false
+					}
+				},
+				{
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"repository": "wikidebates/wikidebates-mediawiki-vector",
+						"ref": "${{ steps.pins.outputs.vector }}",
+						"path": ".loader-lab/mediawiki/skins/Vector",
+						"persist-credentials": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"coverage": "none",
+						"extensions": "mbstring, intl, xml, pdo_sqlite, sqlite3, curl",
+						"tools": "composer"
+					}
+				},
+				{
+					"uses": "actions/setup-node@v7.1.0",
+					"with": {
+						"node-version": "22",
+						"cache": "npm",
+						"cache-dependency-path": ".loader-lab/core/tests/package-lock.json"
+					}
+				},
+				{
+					"name": "Verify exact Farm loader and install dependencies",
+					"run": "set -euo pipefail\ncmp resources/src/startup/mediawiki.loader.js .loader-lab/mediawiki/resources/src/startup/mediawiki.loader.js\n# Copy only the candidate resource definitions into the disposable upstream wiki.\ncp resources/Resources.php .loader-lab/mediawiki/resources/Resources.php\ncmp resources/Resources.php .loader-lab/mediawiki/resources/Resources.php\nphp -l .loader-lab/mediawiki/resources/Resources.php\ncomposer install --working-dir=.loader-lab/mediawiki --no-interaction --prefer-dist --no-progress\nnpm ci --prefix .loader-lab/core/tests --ignore-scripts\nnode .loader-lab/core/tests/node_modules/playwright-core/cli.js install --with-deps chromium"
+				},
+				{
+					"name": "Assert standalone public HTTP cache reuse on exact candidate, FR and EN",
+					"env": {
+						"MW_INSTALL_PATH": "${{ github.workspace }}/.loader-lab/mediawiki",
+						"WD_NATIVE_SEARCH_DISPOSABLE": "1",
+						"WD_LOADER_STORE_TEST": "1",
+						"WD_LOADER_STORE_MODE": "isolated"
+					},
+					"run": "set -euo pipefail\nbash .loader-lab/core/tests/nativeSearchHttp/run.sh fr vector-2022\nbash .loader-lab/core/tests/nativeSearchHttp/run.sh en vector-2022"
+				}
+			]
+		}
+	}
+}
