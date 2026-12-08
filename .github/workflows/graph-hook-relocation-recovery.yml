@@ -6,7 +6,8 @@
 				"maintenance/InspectGraphHookRelocation.php",
 				"maintenance/recoverGraphReleaseHookRelocation.py",
 				"tests/ci/testGraphHookRelocationRecovery.py",
-				".github/workflows/graph-hook-relocation-recovery.yml"
+				".github/workflows/graph-hook-relocation-recovery.yml",
+				"tests/ci/testGraphHookRelocation.php"
 			]
 		},
 		"workflow_dispatch": {}
@@ -35,6 +36,20 @@
 				{
 					"name": "Lint and verify recovery gates",
 					"run": "php -l maintenance/InspectGraphHookRelocation.php\npython3 -m py_compile maintenance/recoverGraphReleaseHookRelocation.py\npython3 tests/ci/testGraphHookRelocationRecovery.py"
+				},
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"repository": "wikidebates/wikidebates-core",
+						"ref": "928be9a504254b64b3a0ab904145655e6126b7d6",
+						"path": "relocation-core-fixture",
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"name": "Test the real pinned closure fingerprint in two roots",
+					"run": "WD_GRAPH_FINGERPRINT_SOURCE=\"$PWD/relocation-core-fixture/src/ArgumentGraph/GraphHookFingerprint.php\" php tests/ci/testGraphHookRelocation.php"
 				}
 			]
 		}

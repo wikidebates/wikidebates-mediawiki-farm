@@ -191,9 +191,9 @@ def main():
 		print("RELOCATION=PROVEN_NOT_APPROVED", flush=True)
 		return
 	print("Exact reviewed #597 target unchanged; both seals unsealed; path-only proof complete.", flush=True)
-	with open("/dev/tty", "r+", encoding="utf-8") as tty:
+	with open("/dev/tty", "w", encoding="utf-8") as tty:
 		tty.write("Type APPROUVER-HOOKS to approve the installed FR/EN fingerprints: ")
-		tty.flush()
+	with open("/dev/tty", "r", encoding="utf-8") as tty:
 		require(tty.readline().strip() == "APPROUVER-HOOKS", "Approval declined")
 	# Preserve original approval and all provenance. Save replacement plan
 	# and supersession receipt before atomically rebinding the revoked record.
