@@ -11,6 +11,9 @@
 		return $form.length ? states.get( $form[ 0 ] ) : undefined;
 	}
 
+	// Allows a site adapter to avoid starting a second automatic generator.
+	summaries.isBound = ( $form ) => !!stateFor( $form );
+
 	function observeManual( state ) {
 		const value = state.field.value;
 		if ( value === state.lastText ) {
@@ -60,9 +63,13 @@
 		try {
 			const groups = mw.pageFormsSummarySnapshots.compare( state.baseline, capture( $form, state ), state.rules );
 			const changes = groups.map( ( group ) => Object.assign( {}, group, {
-				section: group.section === undefined ? state.section : group.section
+				section: state.section && state.fixedSection ? state.section : ( group.section === undefined ? state.section : group.section )
 			} ) );
 			const translated = ( key, ...args ) => {
+				if ( Object.prototype.hasOwnProperty.call( state.messages, key ) ) {
+					return state.messages[ key ].replace( /\$(\d+)/g, ( match, index ) =>
+						args[ Number( index ) - 1 ] === undefined ? match : String( args[ Number( index ) - 1 ] ) );
+				}
 				if ( mw.messages && typeof mw.messages.exists === 'function' && !mw.messages.exists( key ) ) {
 					throw new Error( 'Missing summary message' );
 				}
@@ -115,15 +122,21 @@
 			const rules = JSON.parse( JSON.stringify( config.rules ) );
 			const field = $field[ 0 ];
 			const initial = field.value;
-			const marker = sectionMarker.exec( initial );
+			const sectionControl = config.sectionSelector && $form.find( config.sectionSelector ).first()[ 0 ];
+			const configuredSection = sectionControl && sectionControl.getAttribute( 'data-section' );
+			const prefix = !initial && configuredSection ? '/* ' + configuredSection.replace( /\/\*|\*\//g, '' ) + ' */ ' : '';
+			const marker = sectionMarker.exec( initial || prefix );
 			const replayed = mw.config.get( 'wgPageFormsNetSummaryReposted' ) === true;
 			const state = {
 				field,
 				rules,
 				baseline: mw.pageFormsSummarySnapshots.capture( $form, rules ),
 				baselineTrusted: !replayed,
+				fixedSection: config.fixedSection === true || !!configuredSection,
 				section: typeof config.section === 'string' ? config.section : ( marker ? marker[ 1 ] : '' ),
-				prefix: marker ? initial : '',
+				prefix: marker ? ( initial || prefix ) : '',
+				messages: Object.fromEntries( Object.entries( config.messageTexts || {} )
+					.filter( ( entry ) => typeof entry[ 1 ] === 'string' ) ),
 				separator: typeof config.separator === 'string' && config.separator ? config.separator : ' + ',
 				limit: field.maxLength > 0 ? field.maxLength : 500,
 				manual: marker && !replayed ? '' : initial,
@@ -133,6 +146,9 @@
 				override: replayed
 			};
 			states.set( $form[ 0 ], state );
+			if ( prefix && !replayed ) {
+				write( state, prefix, '' );
+			}
 			$form.on( 'pfEditStateChange.pfNetSummary', () => summaries.refresh( $form ) );
 			$field.on( 'blur.pfNetSummary', () => summaries.refresh( $form ) );
 			return true;
