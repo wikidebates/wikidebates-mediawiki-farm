@@ -196,7 +196,8 @@
 				"pf-summary-net-add-value",
 				"pf-summary-net-remove-value",
 				"pf-summary-net-modify-value",
-				"pf-summary-net-replace-value"
+				"pf-summary-net-replace-value",
+				"pf-summary-net-move"
 			],
 			"targets": [
 				"desktop",
