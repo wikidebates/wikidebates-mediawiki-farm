@@ -5,6 +5,8 @@ on:
       - 'maintenance/inspectFarmDeployment.sh'
       - 'maintenance/withFarmDeploymentLock.py'
       - 'tests/ci/testFarmDeploymentLock.py'
+      - 'maintenance/WikidebatesGraphReviewSettings.php'
+      - 'tests/ci/testGraphReviewSettings.php'
       - 'docs/wikidebates-deployment-readonly-audit.md'
       - '.github/workflows/deployment-inspector-checks.yml'
   push:
@@ -14,6 +16,8 @@ on:
       - 'maintenance/inspectFarmDeployment.sh'
       - 'maintenance/withFarmDeploymentLock.py'
       - 'tests/ci/testFarmDeploymentLock.py'
+      - 'maintenance/WikidebatesGraphReviewSettings.php'
+      - 'tests/ci/testGraphReviewSettings.php'
       - 'docs/wikidebates-deployment-readonly-audit.md'
       - '.github/workflows/deployment-inspector-checks.yml'
   workflow_dispatch:
@@ -29,6 +33,14 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+      - name: Check private graph review settings helper
+        run: |
+          php -l maintenance/WikidebatesGraphReviewSettings.php
+          php tests/ci/testGraphReviewSettings.php
       - name: Check bash syntax
         run: bash -n maintenance/inspectFarmDeployment.sh
       - name: Test shared deployment lock
