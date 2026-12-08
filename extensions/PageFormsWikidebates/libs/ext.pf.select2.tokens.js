@@ -360,7 +360,8 @@ const Sortable = require( 'ext.pageforms.sortable' );
 		opts.width = '100%';
 		// Single native metadata values and single canonical page titles may
 		// contain the form delimiter.
-		const singleCanonicalTitle = this.usesCanonicalCategoryValues() &&
+		const singleCanonicalTitle = ( this.usesCanonicalCategoryValues() ||
+			autocomplete_opts.autocompletedatatype === 'page_titles' ) &&
 			Number( $( input_id ).attr( 'maxvalues' ) ) === 1;
 		opts.tokenSeparators = $( input_id ).attr( 'data-wd-metadata-scalar' ) === '1' || singleCanonicalTitle ?
 			[] : this.getDelimiter( $( input_id ) );

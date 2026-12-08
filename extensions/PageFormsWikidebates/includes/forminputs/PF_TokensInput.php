@@ -248,7 +248,10 @@ class PFTokensInput extends PFFormInput {
 		// Preserve literal native metadata and page-title values as well as
 		// canonical category values; legacy widgets still use label mapping.
 		$canonicalCategory = !empty( $other_args['wd canonical category'] );
-		if ( $metadataScalar || ( $canonicalCategory && (int)( $other_args['max values'] ?? 0 ) === 1 ) ) {
+		$singlePageTitle = $remoteDataType === 'page_titles' &&
+			(int)( $other_args['max values'] ?? 0 ) === 1;
+		if ( $metadataScalar || $singlePageTitle ||
+			( $canonicalCategory && (int)( $other_args['max values'] ?? 0 ) === 1 ) ) {
 			$cur_values = [ trim( (string)$cur_value ) ];
 		} elseif ( $canonicalCategory || in_array( $remoteDataType, [ 'page_titles', 'page_metadata' ], true ) ) {
 			$cur_values = array_map( 'trim', explode( $delimiter, (string)$cur_value ) );
