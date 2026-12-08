@@ -86,7 +86,6 @@
 	path = extensions/HitCounters
 	url = git@github.com:wikidebates/wikidebates-hitcounters.git
 	branch = main
-	branch = REL1_43
 [submodule "extensions/Wikidebates"]
 	path = extensions/Wikidebates
 	url = git@github.com:wikidebates/wikidebates-core.git
