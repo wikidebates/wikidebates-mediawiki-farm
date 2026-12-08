@@ -1,0 +1,42 @@
+{
+	"name": "Hook relocation recovery (isolated policy fixtures)",
+	"on": {
+		"pull_request": {
+			"paths": [
+				"maintenance/InspectGraphHookRelocation.php",
+				"maintenance/recoverGraphReleaseHookRelocation.py",
+				"tests/ci/testGraphHookRelocationRecovery.py",
+				".github/workflows/graph-hook-relocation-recovery.yml"
+			]
+		},
+		"workflow_dispatch": {}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"test": {
+			"runs-on": "ubuntu-24.04",
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"coverage": "none"
+					}
+				},
+				{
+					"name": "Lint and verify recovery gates",
+					"run": "php -l maintenance/InspectGraphHookRelocation.php\npython3 -m py_compile maintenance/recoverGraphReleaseHookRelocation.py\npython3 tests/ci/testGraphHookRelocationRecovery.py"
+				}
+			]
+		}
+	}
+}
