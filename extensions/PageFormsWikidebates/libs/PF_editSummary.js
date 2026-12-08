@@ -24,6 +24,8 @@
 			state.manual = '';
 		} else if ( !state.override && state.automatic && value.startsWith( state.automatic + state.separator ) ) {
 			state.manual = value.slice( state.automatic.length + state.separator.length );
+		} else if ( !state.override && !state.automatic && state.prefix && value.startsWith( state.prefix ) ) {
+			state.manual = value.slice( state.prefix.length );
 		} else {
 			// A contributor can freely edit or clear generated text. Its
 			// ownership then becomes manual: never reconstruct what they
@@ -82,11 +84,11 @@
 			}, translated, joinList );
 			// Preserve a prefilled section marker until actual changes or a
 			// manual comment exist. It is not part of the manual comment.
-			write( state, result.text || state.prefix, result.automatic );
+			write( state, result.automatic ? result.text : state.prefix + state.manual, result.automatic );
 		} catch ( error ) {
 			// Advisory feature only: a missing/invalid rule or message must
 			// never prevent saving or retain an obsolete automatic comment.
-			write( state, state.manual || state.prefix, '' );
+			write( state, state.prefix + state.manual, '' );
 			warning();
 		}
 	}
@@ -192,7 +194,8 @@
 			typeof ownership.separator === 'string' && ownership.separator !== '' &&
 			( !ownership.override || ownership.automatic === '' ) &&
 			( text === mw.pageFormsSummaryFormat.join( ownership.automatic, ownership.manual, ownership.separator ) ||
-				( !ownership.override && !ownership.automatic && !ownership.manual && sectionMarker.test( text ) ) );
+				( !ownership.override && !ownership.automatic && ( text === state.prefix + ownership.manual ||
+					( !ownership.manual && sectionMarker.test( text ) ) ) ) );
 		const markerOnly = state.baselineTrusted && ( text === '' || text === state.prefix );
 		state.manual = valid ? ownership.manual : ( markerOnly ? '' : text );
 		state.override = valid ? ownership.override : !markerOnly;
