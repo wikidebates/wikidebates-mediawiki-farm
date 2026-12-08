@@ -8,7 +8,8 @@
 		remove: 'pf-summary-net-remove',
 		modify: 'pf-summary-net-modify',
 		replace: 'pf-summary-net-replace',
-		reorder: 'pf-summary-net-reorder'
+		reorder: 'pf-summary-net-reorder',
+		move: 'pf-summary-net-move'
 	};
 
 	// The comment box is plain text, but MediaWiki interprets section markers.
@@ -75,7 +76,7 @@
 						continue;
 					}
 				}
-				const fallback = type === 'replace' && !group.showValues ? defaults.modify :
+				const fallback = type === 'move' ? defaults.move : type === 'replace' && !group.showValues ? defaults.modify :
 					( group.showValues && type !== 'reorder' ? defaults[ type ] + '-value' : defaults[ type ] );
 				const key = messages[ type ] || fallback;
 				if ( !key ) {
@@ -83,7 +84,8 @@
 				}
 				const oldLabel = display( operation.before, group );
 				const newLabel = display( operation.after, group );
-				const params = type === 'reorder' ? [ label ] :
+				const params = type === 'move' ? [ newLabel, singleLine( operation.from ), singleLine( operation.to ) ] :
+					type === 'reorder' ? [ label ] :
 					type === 'add' ? [ newLabel, label ] :
 						type === 'remove' ? [ oldLabel, label ] :
 							type === 'replace' ? [ oldLabel, newLabel, label ] :
@@ -105,8 +107,8 @@
 			}
 			sections.get( item.section ).push( item.text );
 		}
-		return Array.from( sections, ( [ section, texts ] ) =>
-			( section ? '/* ' + section + ' */ ' : '' ) + texts.join( separator )
+		return Array.from( sections, ( [ section, texts ], index ) =>
+			( section ? ( index === 0 ? '/* ' + section + ' */ ' : section + ': ' ) : '' ) + texts.join( separator )
 		).join( separator );
 	}
 
