@@ -189,6 +189,22 @@ Le manifeste comporte exactement les champs suivants :
 }
 ```
 
+Pour la transition unique depuis un profil obsolete ou non reproductible
+(par exemple les anciens identifiants d'objets PHP des closures), une
+approbation independante peut explicitement utiliser `"version": 2` et
+ajouter `"predecessor": "revocation-only"` au manifeste. Ce mode n'est
+jamais choisi automatiquement apres un echec. Il conserve les controles
+de base, schema, capture et source de revue partagee du predecesseur,
+mais n'exige pas de renouveler son ancien runtime. Le hold durable est
+ecrit avant la revocation exacte. Apres le fast-forward, le lanceur Core
+doit constater les deux bases non scellees et la compatibilite exacte
+des deux descripteurs cibles independamment approuves avant son
+`--bootstrap-review-handoff`. Un arret avant cette creation d'intention
+est reprenable avec le meme manifeste et les deux anciens descripteurs ;
+une selection interrompue reutilise l'intention native existante.
+Aucun descripteur n'est genere et aucun controle du runtime cible n'est
+assoupli. Utiliser le format v1 pour les transitions ordinaires.
+
 Les SHA Git ont 40 caracteres hexadecimaux. Les digests des objets
 JSON sont calcules sur la serialisation ASCII canonique
 `json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)`

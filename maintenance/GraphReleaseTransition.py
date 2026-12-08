@@ -30,9 +30,18 @@ def digest(value):
 		.encode("ascii")).hexdigest()
 
 
+def revocation_only_predecessor(manifest):
+	# Deliberate, independently reviewed upgrade from an obsolete runtime.
+	# Never infer this mode from a failed predecessor observation.
+	return manifest["version"] == 2
+
+
 def validate_manifest(value):
-	require(isinstance(value, dict) and set(value) == {"version", "from", "to", "old", "next"}
-		and type(value["version"]) is int and value["version"] == 1, "Invalid release approval manifest")
+	fields = {"version", "from", "to", "old", "next"}
+	require(isinstance(value, dict) and type(value.get("version")) is int and (
+		(value["version"] == 1 and set(value) == fields) or
+		(value["version"] == 2 and set(value) == fields | {"predecessor"} and
+			value["predecessor"] == "revocation-only")), "Invalid release approval manifest")
 	for name in ("from", "to"):
 		pair = value[name]
 		require(isinstance(pair, dict) and set(pair) == {"farm", "core"} and
@@ -111,6 +120,19 @@ def validate_active(manifest, active, record):
 		require(digests == manifest["old"], "Initial release requires both approved predecessor reviews")
 	elif record["phase"] in ("selected", "accepted"):
 		require(digests == manifest["next"], "Selected release requires both target reviews")
+
+
+def validate_native_progress(manifest, record, active, intent, paths, targets):
+	bootstrap = revocation_only_predecessor(manifest)
+	if intent is not None:
+		require(record is not None and not (bootstrap and record["phase"] == "prepared"),
+			"Unrelated pending handoff")
+		expected_intent(manifest, intent, paths, targets)
+	elif record and record["phase"] == "revoked":
+		# Bootstrap creates native intent only after installing the separately
+		# approved target. Until then both predecessor reviews must be exact.
+		require(bootstrap and {lang: digest(active[lang]) for lang in LANGUAGES} == manifest["old"],
+			"Revoked deployment has no recorded native intent")
 
 
 def expected_intent(manifest, intent, paths, targets):

@@ -61,7 +61,7 @@ class TransitionTests(unittest.TestCase):
 		self.calls.append("stage")
 		self.assertEqual(self.pair, self.manifest["from"])
 		self.assertEqual(self.active, self.old)
-		self.intent = True
+		self.intent = not T["revocation_only_predecessor"](self.manifest)
 		if self.failed == "stage":
 			raise RuntimeError("stage interrupted")
 
@@ -80,6 +80,11 @@ class TransitionTests(unittest.TestCase):
 	def select(self, hold):
 		self.verify_hold(hold)
 		self.calls.append("select")
+		if T["revocation_only_predecessor"](self.manifest) and not self.intent:
+			self.assertFalse(self.sealed)
+			self.assertEqual(self.pair, self.manifest["to"])
+			self.assertEqual(self.active, self.old)
+			self.intent = True
 		self.assertTrue(self.intent)
 		self.active["en"] = self.new["en"]
 		if self.failed == "select":
@@ -127,6 +132,49 @@ class TransitionTests(unittest.TestCase):
 		self.coordinate()
 		self.assertEqual(self.calls, ["stage", "revoke-predecessor", "checkout", "select", "accept", "verify"])
 		self.assert_complete()
+
+	def test_bootstrap_requires_explicit_manifest_and_resumes_after_checkout(self):
+		self.manifest = T["validate_manifest"](self.manifest | {"version": 2, "predecessor": "revocation-only"})
+		for bad in (self.manifest | {"predecessor": "auto"}, self.manifest | {"version": 1},
+			{key: value for key, value in self.manifest.items() if key != "predecessor"}):
+			with self.assertRaises(RuntimeError):
+				T["validate_manifest"](bad)
+		self.failed = "checkout"
+		with self.assertRaises(RuntimeError):
+			self.coordinate()
+		record = self.progress()
+		self.assertEqual(record["phase"], "revoked")
+		self.assertFalse(self.intent)
+		self.verify_hold(record["hold_id"])
+		T["validate_native_progress"](self.manifest, record, self.active, None, self.paths, self.new)
+		with self.assertRaises(RuntimeError):
+			T["validate_native_progress"](self.manifest, record, self.new, None, self.paths, self.new)
+		self.failed = "select"
+		with self.assertRaises(RuntimeError):
+			self.coordinate()
+		self.assertTrue(self.intent)
+		self.assertEqual(self.progress()["phase"], "revoked")
+		self.failed = None
+		self.coordinate()
+		self.assert_complete()
+
+	def test_revocation_only_still_checks_db_installation_and_shared_review(self):
+		review = {"database_sha256": "expected"}
+		event = {"ready": True, "database_sha256": "expected", "installation": True, "shared": True, "runtime": False}
+		launcher = {
+			"reviewed_installation_matches": lambda review, event: event["installation"],
+			"shared_review_matches": lambda path, current, event: event["shared"],
+			"reviewed_runtime_matches": lambda review, event: event["runtime"],
+		}
+		check = D["preflight_evidence"]
+		with self.assertRaises(RuntimeError):
+			check(launcher, review, review, self.paths["fr"], event)
+		self.assertEqual(check(launcher, review, review, self.paths["fr"], event, revocation_only=True),
+			"REVOCATION_ONLY_RUNTIME_MISMATCH")
+		for change in ({"database_sha256": "foreign"}, {"ready": False}, {"installation": False}, {"shared": False}):
+			with self.assertRaises(RuntimeError):
+				check(launcher, review, review, self.paths["fr"], event | change, revocation_only=True)
+		self.assertEqual(check(launcher, review, review, self.paths["fr"], event | {"runtime": True}), "OK")
 
 	def test_interrupted_checkout_reuses_hold_and_does_not_repeat_stage(self):
 		self.failed = "checkout"

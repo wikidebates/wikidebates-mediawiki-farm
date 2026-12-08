@@ -157,6 +157,16 @@ def revoked(raw):
 		and row["reviewed_maintenance_checkpoint"].get("status") in ("absent", "revoked") for row in rows)
 
 
+def preflight_evidence(launcher, review, current, path, event, *, revocation_only=False):
+	require(event.get("ready") is True and event.get("database_sha256") == review["database_sha256"],
+		"Database or readiness differs")
+	require(launcher["reviewed_installation_matches"](review, event) and
+		launcher["shared_review_matches"](path, current, event), "Installation or shared review differs")
+	matches = launcher["reviewed_runtime_matches"](review, event)
+	require(matches or revocation_only, "Independently reviewed runtime differs")
+	return "OK" if matches else "REVOCATION_ONLY_RUNTIME_MISMATCH"
+
+
 def main():
 	os.umask(0o077)
 	parser = argparse.ArgumentParser(description=__doc__)
@@ -225,10 +235,11 @@ def main():
 	state = private(args.directory)
 	active = private(args.review_directory)
 	manifest = progress = None
-	finished = False
+	finished = bootstrap = False
 	if args.review_plan:
 		approval_path = args.review_plan.expanduser().absolute()
 		manifest = transition["validate_manifest"](transition["private_read"](approval_path, load))
+		bootstrap = transition["revocation_only_predecessor"](manifest)
 		progress = transition["load_progress"](state, manifest, load)
 		if progress is None and actual == manifest["to"]:
 			progress = transition["load_completed"](state, manifest, load)
@@ -292,11 +303,8 @@ def main():
 			if reviews[lang] != targets[lang]:
 				launcher["validate_handoff_pair"](reviews[lang], targets[lang], lang)
 		intent = launcher["pending_handoff"](state)
-		if intent is not None:
-			require(progress is not None and not finished, "Unrelated pending handoff")
-			transition["expected_intent"](manifest, intent, paths, targets)
-		elif progress and progress["phase"] == "revoked":
-			raise RuntimeError("Revoked deployment has no recorded native intent")
+		require(not finished or intent is None, "Unrelated pending handoff")
+		transition["validate_native_progress"](manifest, progress, reviews, intent, paths, targets)
 	php, curl = shutil.which("php"), shutil.which("curl")
 	require(php and curl, "PHP and curl are required")
 	require(subprocess.check_output([php, "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"],
@@ -328,7 +336,13 @@ def main():
 	def active_reviews():
 		return {language: load(paths[language]) for language in LANGUAGES}
 
-	def observe(phase, expected_runtime, *, allow_old=False):
+	def observe(phase, expected_runtime, *, allow_old=False, revocation_only=False):
+		# The exception is usable solely for the exact predecessor of an
+		# explicitly approved v2 bootstrap. Never relax target admission.
+		if revocation_only:
+			require(bootstrap and installed() == manifest["from"] and not allow_old and
+				{lang: transition["digest"](expected_runtime[lang]) for lang in LANGUAGES} == manifest["old"],
+				"Revocation-only observation outside approved predecessor")
 		current = active_reviews()
 		if manifest:
 			for lang in LANGUAGES:
@@ -350,11 +364,12 @@ def main():
 			rows = structured_events(raw, "preflight")
 			require(len(rows) == 1, "Missing initialized preflight: " + language)
 			event = rows[0]
-			require(event.get("ready") is True and event.get("database_sha256") == review["database_sha256"] and
-				launcher["reviewed_installation_matches"](review, event) and
-				launcher["shared_review_matches"](paths[language], current[language], event) and
-				launcher["reviewed_runtime_matches"](review, event), "Runtime, installation or review differs: " + language)
-			print(phase.upper() + "_" + language.upper() + "=OK", flush=True)
+			try:
+				status = preflight_evidence(launcher, review, current[language], paths[language], event,
+					revocation_only=revocation_only)
+			except RuntimeError as error:
+				raise RuntimeError(str(error) + ": " + language) from error
+			print(phase.upper() + "_" + language.upper() + "=" + status, flush=True)
 
 	def api(language, label, params):
 		command = [curl, "-fsS", "--max-time", "25", "--proto", "=https", "--header", "Cache-Control: no-cache",
@@ -424,11 +439,12 @@ def main():
 
 	if manifest:
 		if actual == manifest["from"]:
-			observe("before", reviews)
+			observe("before", reviews, revocation_only=bootstrap)
 		elif actual == manifest["to"]:
 			observe("before", targets, allow_old=True)
 		print("PLAN=" + ("ALREADY_REVIEWED_RELEASE" if finished else
-			("RESUME_REVIEWED_RELEASE" if progress else "INDEPENDENTLY_REVIEWED_RELEASE")), flush=True)
+			("RESUME_REVIEWED_RELEASE" if progress else
+				("INDEPENDENTLY_REVIEWED_BOOTSTRAP" if bootstrap else "INDEPENDENTLY_REVIEWED_RELEASE"))), flush=True)
 		if not args.apply_reviewed_compatible_release:
 			return 0
 
@@ -443,16 +459,31 @@ def main():
 		def stage(hold):
 			require(installed() == manifest["from"], "Cannot stage from changed checkout")
 			transition["validate_active"](manifest, active_reviews(), None)
-			current_intent()
+			intent = current_intent()
+			if bootstrap:
+				# Only revocation is allowed against the obsolete predecessor.
+				# The manifest and hold are durable before this stage. Native
+				# intent is created by the existing unsealed bootstrap protocol
+				# after target checkout and independent runtime verification.
+				require(intent is None, "Unexpected native intent before bootstrap checkout")
+				return
 			positive("stage", "stage-reviewed-graph-handoff", ["--stage-review-handoff",
 				"--fr-next-review", str(target_paths["fr"]), "--en-next-review", str(target_paths["en"])],
 				hold, expect_seal=False)
 			current_intent(required=True)
 
 		def select(hold):
-			current_intent(required=True)
+			intent = current_intent(required=not bootstrap)
 			observe("target", targets, allow_old=True)
-			positive("select", "select-reviewed-graph-handoff", ["--select-review-handoff", "forward"], hold)
+			if bootstrap and intent is None:
+				transition["validate_active"](manifest, active_reviews(), None)
+				# Core independently requires unsealed installation on both
+				# databases before persisting the exact bootstrap intent.
+				positive("bootstrap", "bootstrap-reviewed-graph-handoff", ["--bootstrap-review-handoff",
+					"--fr-next-review", str(target_paths["fr"]), "--en-next-review", str(target_paths["en"])], hold)
+			else:
+				positive("select", "select-reviewed-graph-handoff", ["--select-review-handoff", "forward"], hold)
+			current_intent(required=True)
 			require(active_reviews() == targets, "Selected descriptors differ")
 
 		def accept_target(hold):
