@@ -68,7 +68,10 @@
 					const matching = group.operations.filter( ( item ) => item.type === type );
 					if ( matching.length > 1 ) {
 						grouped.add( type );
-						const labels = matching.map( ( item ) => display( item[ type === 'add' ? 'after' : 'before' ], group ) );
+						const labels = matching.map( ( item ) => {
+							const value = display( item[ type === 'add' ? 'after' : 'before' ], group );
+							return messages.quote && group.showValues ? translate( messages.quote, value ) : value;
+						} );
 						const text = translate( manyKey, joinList( labels ), matching.length, label );
 						if ( text ) {
 							result.push( { section, text, count: matching.length } );

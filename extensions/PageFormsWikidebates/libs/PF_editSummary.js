@@ -162,6 +162,22 @@
 		}
 	};
 
+	// Advisory normalization of a verified original derived field. The
+	// controller supplies its original value/key, never an edited snapshot.
+	summaries.confirmDerivedInitial = function ( $form, element, oldValue, oldKey ) {
+		const state = stateFor( $form );
+		if ( !state || !state.baselineTrusted || !element || element.form !== $form[ 0 ] ) {
+			return false;
+		}
+		const changed = mw.pageFormsSummarySnapshots.confirmDerivedInitial(
+			state.baseline, state.rules, element, oldValue, oldKey
+		);
+		if ( changed ) {
+			summaries.refresh( $form );
+		}
+		return changed;
+	};
+
 	/**
 	 * Persist ownership, not the initial comparison snapshot. This metadata
 	 * accompanies the existing local draft and is never sent to the server.

@@ -198,3 +198,26 @@ test( 'the save-and-continue suffix cannot truncate the manual comment', async (
 	context.requests[ 0 ].deferred.resolve( { status: 200, target: 'Original page', form: { title: 'Item' }, revision: 42 } );
 	await settle();
 } );
+
+test( 'a preloaded site message uses the correct parameters and literal dollar signs', async () => {
+	await start( true, { wgPageFormsNetSummary: {
+		rules: [ { id: 'name', kind: 'scalar', selector: '#unique', label: 'name', showValues: true, replace: true,
+			messages: { replace: 'site-replace' } } ],
+		messageTexts: { 'site-replace': 'De « $1 » à « $2 »' }
+	} } );
+	expect( change( 'New $1 & text' ) ).toBe( 'De « Original » à « New $1 & text » + A & B + C' );
+} );
+
+test( 'a focused section prefix is presentation, not an unsaved contribution', async () => {
+	await start( false );
+	$( '#wpSummary' ).val( '' );
+	const $form = context.$form;
+	$form.removeData( 'pfEditState' ).off( '.pfEditState' );
+	context.values.wgPageFormsNetSummary = { ...config, fixedSection: true };
+	mw.pageFormsEditState.bind( $form );
+	expect( $( '#wpSummary' ).val() ).toBe( '/* Présentation */ ' );
+	expect( mw.pageFormsEditState.isDirty( $form ) ).toBe( false );
+	$( '#wpSummary' ).val( '/* Présentation */ Manual' );
+	expect( change( 'Final' ) ).toBe( replace( 'Original', 'Final' ) + ' + Manual' );
+	expect( change( 'Original' ) ).toBe( '/* Présentation */ Manual' );
+} );

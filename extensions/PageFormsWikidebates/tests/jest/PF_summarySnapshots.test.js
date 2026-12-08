@@ -239,3 +239,35 @@ test( 'an empty placeholder and ordered label fallbacks are opt-in', () => {
 	$list.children().first().remove();
 	expect( compare( before, rules ) ).toEqual( [] );
 } );
+
+test( 'verified original derived values normalize only the matching instance and key', () => {
+	const $a = row( 'A', '0a', 'A' ), $b = row( 'B', '1a', 'Custom' );
+	list( $a, $b );
+	const rules = [ Object.assign( {}, instanceRule, { derivedSelector: 'textarea' } ) ];
+	const before = capture( rules );
+	const field = $a.find( 'textarea' )[ 0 ];
+	field.setAttribute( 'data-pf-summary-derived', 'A' );
+	expect( snapshots.confirmDerivedInitial( before, rules, field, 'A', 'B' ) ).toBe( false );
+	expect( snapshots.confirmDerivedInitial( before, rules, field, 'wrong', 'A' ) ).toBe( false );
+	expect( snapshots.confirmDerivedInitial( before, rules, field, 'A', 'A' ) ).toBe( true );
+	expect( compare( before, rules ) ).toEqual( [] );
+	$a.find( 'textarea' ).val( 'New custom' );
+	expect( compare( before, rules )[ 0 ].operations.map( ( change ) => change.type ) ).toEqual( [ 'modify' ] );
+	$a.find( 'textarea' ).val( 'A' );
+	$b.find( 'textarea' ).val( 'Another custom' );
+	expect( compare( before, rules )[ 0 ].operations[ 0 ].after.key ).toBe( 'B' );
+} );
+
+test( 'asynchronous confirmation of a derived baseline does not acknowledge another change', () => {
+	const $row = row( 'A', '0a', 'A' );
+	list( $row );
+	const rules = [ Object.assign( {}, instanceRule, { derivedSelector: 'textarea' } ) ];
+	const before = capture( rules );
+	const field = $row.find( 'textarea' )[ 0 ];
+	$row.find( 'input' ).val( 'B' );
+	field.value = 'B';
+	field.setAttribute( 'data-pf-summary-derived', 'B' );
+	expect( snapshots.confirmDerivedInitial( before, rules, field, 'A', 'A' ) ).toBe( true );
+	expect( compare( before, rules )[ 0 ].operations ).toHaveLength( 1 );
+	expect( compare( before, rules )[ 0 ].operations[ 0 ] ).toMatchObject( { type: 'replace', before: { key: 'A' }, after: { key: 'B' } } );
+} );

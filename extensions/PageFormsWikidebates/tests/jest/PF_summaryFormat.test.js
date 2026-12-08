@@ -123,3 +123,13 @@ test( 'formats a movement with both roles, in each language', () => {
 	expect( format.render( changes, {}, translator( en ) ).text )
 		.toBe( 'Moved “A” from arguments pour to arguments contre' );
 } );
+
+test( 'plural grouping can quote each label with a localized site message', () => {
+	const changes = [ group( [
+		{ type: 'add', after: { value: 'A' } },
+		{ type: 'add', after: { value: 'B' } }
+	], { kind: 'collection', section: '', messages: { addMany: 'site-many', quote: 'site-quote' } } ) ];
+	const catalogue = Object.assign( {}, fr, { 'site-many': 'Ajout : $1', 'site-quote': '« $1 »' } );
+	expect( format.render( changes, {}, translator( catalogue ), ( values ) => values.join( ' et ' ) ).text )
+		.toBe( 'Ajout : « A » et « B »' );
+} );

@@ -103,6 +103,13 @@
 		return element.type === 'select-multiple' && submitted === original + '[]' ? submitted : original;
 	}
 
+	function fieldName( element, $instance, rule ) {
+		const original = nameOf( element );
+		const template = $instance.parent( '.multipleTemplateList' ).attr( 'data-pf-template' );
+		return rule.moveGroup && template && original.startsWith( template + '[' ) ?
+			original.slice( template.length ) : original;
+	}
+
 	function activeLists( $scope ) {
 		return $scope.find( '.multipleTemplateList' ).filter( function () {
 			return !$( this ).closest( inactive ).length;
@@ -117,11 +124,9 @@
 		const ignored = new Set( rule.ignoreFields || [] );
 		ownFields( $instance ).each( function () {
 			const original = nameOf( this );
-			// A move family can compare the same parameter schema across
-			// differently named templates. The rule must opt in explicitly.
-			const template = $instance.parent( '.multipleTemplateList' ).attr( 'data-pf-template' );
-			const name = rule.moveGroup && template && original.startsWith( template + '[' ) ?
-				original.slice( template.length ) : original;
+			// A move family explicitly opts into comparing the same parameter
+			// schema across differently named templates.
+			const name = fieldName( this, $instance, rule );
 			if ( ignored.has( original ) || ignored.has( name ) ) {
 				return;
 			}
@@ -217,6 +222,40 @@
 			}
 		}
 		return result;
+	};
+
+	/**
+	 * A field controller may asynchronously verify that an initially stored
+	 * value was already the derived default. Normalize only the exact old
+	 * value of the exact old instance and semantic key. This is not a new
+	 * baseline capture: changes to every other field remain visible.
+	 */
+	snapshots.confirmDerivedInitial = function ( baseline, rules, element, oldValue, oldKey ) {
+		if ( !element || typeof oldValue !== 'string' || !oldValue ||
+			typeof oldKey !== 'string' || !oldKey ) {
+			return false;
+		}
+		const $instance = $( element ).closest( '.multipleTemplateInstance' );
+		const $list = $instance.parent( '.multipleTemplateList' );
+		if ( !$instance.length || !$list.length ) {
+			return false;
+		}
+		let changed = false;
+		for ( const rule of rules ) {
+			if ( rule.kind !== 'instances' || !rule.derivedSelector ||
+				!$( element ).is( rule.derivedSelector ) || !$list.is( rule.selector ) ) {
+				continue;
+			}
+			const scope = baseline.find( ( item ) => item.rule === rule.id && item.scope === identity( $list[ 0 ] ) );
+			const record = scope && scope.value.find( ( item ) => item.id === identity( $instance[ 0 ] ) && item.key === oldKey );
+			const name = fieldName( element, $instance, rule );
+			const field = record && record.value.fields.find( ( item ) => item[ 0 ] === name );
+			if ( field && field[ 1 ].length === 1 && field[ 1 ][ 0 ] === oldValue ) {
+				field[ 1 ] = [];
+				changed = true;
+			}
+		}
+		return changed;
 	};
 
 	snapshots.compare = function ( before, after, rules ) {
