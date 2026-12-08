@@ -1,5 +1,5 @@
 {
-	"name": "TEST ONLY - Anonymous production ResourceLoader header observation",
+	"name": "TEST ONLY - Anonymous production lazy Vector search header observation",
 	"on": {
 		"pull_request": {
 			"paths": [
@@ -47,7 +47,7 @@
 					"run": "npm ci --prefix .loader-audit/core/tests --include=dev --ignore-scripts\nnode --check tests/ci/publicLoaderHeaderAudit.cjs\nnode .loader-audit/core/tests/node_modules/playwright-core/cli.js install --with-deps chromium"
 				},
 				{
-					"name": "Observe at most eight ordinary anonymous navigations (no retries)",
+					"name": "Observe at most four anonymous navigations with actual search focus (no queries or retries)",
 					"run": "NODE_PATH=\"$PWD/.loader-audit/core/tests/node_modules\" node tests/ci/publicLoaderHeaderAudit.cjs"
 				}
 			]

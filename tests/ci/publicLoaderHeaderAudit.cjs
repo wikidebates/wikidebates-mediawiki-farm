@@ -93,7 +93,16 @@ async function sample( context, url, expectedSkin, round ) {
 		if ( !identity.anonymous || identity.skin !== expectedSkin ) {
 			return { round, http, status: 'unverified-skin-or-session' };
 		}
-		// Natural module-store debounce; never force a module or click a control.
+		// Real lazy search interaction only; no search text, forced module
+		// loads, API calls or form submissions. Observe whatever the UI loads.
+		const search = page.locator( '.vector-search-box input[name="search"]:visible' ).first();
+		if ( !await search.isVisible() ) return { round, http, status: 'unverified-search-control' };
+		await search.click( { timeout: 5000 } );
+		await page.waitForFunction( () => mw.loader.getState( 'skins.vector.search' ) === 'ready',
+			null, { timeout: 10000 } );
+		const moduleStates = await page.evaluate( () => Object.fromEntries(
+			[ 'jquery', 'vue' ].map( name => [ name, mw.loader.getState( name ) ] ) ) );
+		// Natural module-store debounce; never force a module.
 		await page.waitForTimeout( 3500 );
 		const bundles = Array.from( rows, ( [ id, row ] ) => ( {
 			...row,
@@ -102,7 +111,7 @@ async function sample( context, url, expectedSkin, round ) {
 				row.response.serviceWorker ? 'service-worker' :
 				row.response.disk || cached.has( id ) ? 'browser-cache' : 'network'
 		} ) );
-		return { round, http, status: 'observed', skin: identity.skin, moduleStates: identity.modules, truncated, bundles };
+		return { round, http, status: 'observed', skin: identity.skin, moduleStates, truncated, bundles };
 	} catch ( error ) {
 		// Browser failures can contain URLs, headers or other context. Never dump them.
 		return { round, status: 'unverified', reason: error.name === 'TimeoutError' ? 'timeout' : 'browser-error' };
@@ -118,7 +127,7 @@ async function sample( context, url, expectedSkin, round ) {
 	const results = [];
 	try {
 		for ( const [ language, url ] of targets ) {
-			for ( const skin of [ 'vector-2022', 'minerva' ] ) {
+			for ( const skin of [ 'vector-2022' ] ) {
 				const mobile = skin === 'minerva';
 				const context = await browser.newContext( {
 					viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 },
@@ -137,7 +146,7 @@ async function sample( context, url, expectedSkin, round ) {
 		}
 		console.log( 'WD_PUBLIC_LOADER_HEADERS ' + JSON.stringify( {
 			browser: browser.version(), measuredAt: new Date().toISOString(),
-			maxNavigations: 8, results
+			scenario: 'real-vector-search-focus', maxNavigations: 4, results
 		} ) );
 	} finally {
 		await browser.close();
