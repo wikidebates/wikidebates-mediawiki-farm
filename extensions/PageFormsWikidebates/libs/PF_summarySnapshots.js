@@ -128,7 +128,9 @@
 		const nested = activeLists( $instance ).filter( function () {
 			return $( this ).closest( '.multipleTemplateInstance' )[ 0 ] === $instance[ 0 ];
 		} ).map( function () {
-			return { instances: $( this ).children( '.multipleTemplateInstance' ).map( function () {
+			return { instances: $( this ).children( '.multipleTemplateInstance' ).filter( function () {
+				return !$( this ).closest( inactive ).length;
+			} ).map( function () {
 				return content( $( this ), rule, depth + 1, quota );
 			} ).get() };
 		} ).get();
@@ -170,6 +172,16 @@
 	 * An absent or ambiguous scalar/group is not assumed to be empty.
 	 */
 	snapshots.capture = function ( $form, rules ) {
+		const ruleIds = new Set();
+		for ( const rule of rules ) {
+			if ( !rule || typeof rule.id !== 'string' || !rule.id || ruleIds.has( rule.id ) ||
+				![ 'scalar', 'collection', 'instances' ].includes( rule.kind ) ||
+				typeof rule.selector !== 'string' || !rule.selector ||
+				typeof rule.label !== 'string' || !rule.label ) {
+				throw new TypeError( 'Invalid net summary rule' );
+			}
+			ruleIds.add( rule.id );
+		}
 		const result = [];
 		const quota = { remaining: 10000 };
 		for ( const rule of rules ) {
