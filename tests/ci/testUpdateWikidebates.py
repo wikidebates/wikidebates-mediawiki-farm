@@ -104,6 +104,13 @@ class Admission(unittest.TestCase):
 		self.assertTrue(M["static_release"]([("docs/example.md", "100644", "100644")], [], set()))
 		self.assertFalse(M["static_release"]([], [], {"extensions/Foo"}))
 		self.assertFalse(M["static_release"]([("includes/User.php", "100644", "100644")], [], set()))
+		core = M["CORE"]
+		link = [(core, "160000", "160000")]
+		self.assertTrue(M["static_release"](link, [("modules/main.js", "100644", "100644")], {core}))
+		self.assertTrue(M["static_release"](link, [], {core}))
+		self.assertFalse(M["static_release"](link, None, {core}))
+		self.assertFalse(M["static_release"](link, [("src/Graph.php", "100644", "100644")], {core}))
+		self.assertFalse(M["static_release"](link, [("extension.json", "100644", "100644")], {core}))
 
 	def test_schema(self):
 		self.assertEqual(M["migration_paths"]([("sql/tables.sql", "100644", "100644"),
@@ -198,6 +205,21 @@ class CommandPolicy(unittest.TestCase):
 			with self.assertRaisesRegex(RuntimeError, "Graph compatibility changed"):
 				M["approve_release"](target, False)
 			self.assertEqual(M["approve_release"](target, False, exact_review=True), "explicit-exact-command:" + target)
+
+	def test_combined_checkout_identity_with_real_git(self):
+		with tempfile.TemporaryDirectory() as temp:
+			root = Path(temp).resolve()
+			def git(where, *cmd):
+				return subprocess.check_output(["git", "-C", str(where), *cmd], stderr=subprocess.DEVNULL)
+			git(root, "init", "-q")
+			git(root, "config", "user.name", "Test")
+			git(root, "config", "user.email", "test@example.invalid")
+			git(root, "commit", "--allow-empty", "-qm", "test")
+			self.assertEqual(M["checkout_identity"](git, root), git(root, "rev-parse", "HEAD").decode().strip())
+			child = root / "not-a-repository"
+			child.mkdir()
+			with self.assertRaises(RuntimeError):
+				M["checkout_identity"](git, child)
 
 	def test_graph_classification_requires_both_wikis(self):
 		match = lambda review, observation: review["compat"] == observation["compat"]
