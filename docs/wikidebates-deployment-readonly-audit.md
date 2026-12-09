@@ -285,7 +285,14 @@ trois nouvelles executions ordinaires FR/EN completes, les delais de
 renouvellement croissants et un certificat encore frais. Il ne lance
 lui-meme aucune maintenance. L'operateur doit exclure les invocations
 manuelles simultanees : les rapports du lanceur n'attestent pas a eux
-seuls l'identite du processus parent. Un resultat insuffisant doit etre
+seuls l'identite du processus parent.
+Le controle prend aussi le verrou prive `journal-wakeup-exclusion.lock`
+pendant toute la fenetre de preuve : le surveillant compatible ne peut pas
+lancer de maintenance anticipee. Le cron ordinaire ne prend pas ce verrou
+et continue normalement. Si un reveil est deja en cours, le controle
+retourne `CRON=OPTIONAL_WAKEUP_BUSY` sans produire de preuve ; recommencer
+apres sa fin. Le verrou ne remplace ni le verrou du lanceur ni celui du
+deploiement. Ne pas supprimer ce fichier, meme entre deux executions. Un resultat insuffisant doit etre
 diagnostique, jamais remplace par un renouvellement manuel presente
 comme une preuve cron.
 
