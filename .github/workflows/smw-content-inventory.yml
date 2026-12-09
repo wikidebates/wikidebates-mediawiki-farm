@@ -1,0 +1,42 @@
+{
+	"name": "Retired SMW content inventory fixtures",
+	"on": {
+		"pull_request": {
+			"paths": [
+				"maintenance/InspectRetiredSmwContent.php",
+				"maintenance/WikidebatesSmwContentInventory.php",
+				"tests/ci/testSmwContentInventory.php",
+				".github/workflows/smw-content-inventory.yml"
+			]
+		},
+		"workflow_dispatch": {}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"inventory": {
+			"runs-on": "ubuntu-24.04",
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"coverage": "none"
+					}
+				},
+				{
+					"name": "Lint and run lexical regression fixtures",
+					"run": "php -l maintenance/InspectRetiredSmwContent.php\nphp -l maintenance/WikidebatesSmwContentInventory.php\nphp tests/ci/testSmwContentInventory.php"
+				}
+			]
+		}
+	}
+}
