@@ -39,6 +39,21 @@ CHECKS = {
 	"seo-release": "seo-release-benchmark.yml",
 }
 CORE_REQUIRED = {"php (8.4)", "mediawiki-143 (8.4)", "javascript", "browser"}
+PATCH_RELEASE_PREFIX = "auto-mediawiki/"
+PATCH_RELEASE_CHECKS = {
+	**CHECKS,
+	"composer-security": "composer-security-audit.yml",
+	"php": "pageforms-integration-checks.yml",
+	"interlanguage": "interlanguage-php-checks.yml",
+	"loader-http-bundles": "loader-http-bundles.yml",
+	"native-only-retirement (fr)": "smw-retirement-rehearsal.yml",
+	"native-only-retirement (en)": "smw-retirement-rehearsal.yml",
+}
+
+
+def patch_release_identity(ref):
+	match = re.fullmatch(PATCH_RELEASE_PREFIX + r"(1\.43\.(?:0|[1-9][0-9]*))-(" + SHA + r")-(" + SHA + r")", ref)
+	return match.groups() if match else None
 
 
 @dataclass(frozen=True)
@@ -386,7 +401,7 @@ class Coordinator:
 		self.validate_candidate(pr, number, head, base)
 		return pr
 
-	def farm_tests(self, pr, merge):
+	def farm_tests(self, pr, merge, checks_required=None):
 		head = pr["head"]["sha"]
 		allowed = {head, merge}
 		all_checks = {}
@@ -394,7 +409,7 @@ class Coordinator:
 			for check in self.api.pages(FARM, f"/commits/{sha}/check-runs?filter=latest", "check_runs"):
 				all_checks[check["id"]] = check
 		now = datetime.now(timezone.utc)
-		for name, workflow in self.component.checks.items():
+		for name, workflow in (self.component.checks if checks_required is None else checks_required).items():
 			checks = [check for check in all_checks.values() if check["name"] == name
 				and (check.get("app") or {}).get("id") == 15368 and check.get("head_sha") in allowed]
 			if not checks:
@@ -525,6 +540,16 @@ class Coordinator:
 				self.gate(self.repo, core_pr, CORE_GATE, "pending", str(error), target)
 			print(f"{self.component.slug} #{number}: {error}")
 
+	def verify_patch_release(self, pr, base, merge):
+		identity = patch_release_identity(pr["head"]["ref"])
+		if (not identity or pr["user"]["login"] != self.bot or pr.get("draft")
+				or repo_name(pr["head"].get("repo")) != FARM or identity[1] != base):
+			raise Blocked("Invalid automatic MediaWiki patch release identity")
+		head = self.commit(FARM, pr["head"]["sha"])
+		if parent_shas(head) != [base] or head["tree"]["sha"] != identity[2]:
+			raise Blocked("Automatic MediaWiki candidate changed")
+		self.farm_tests(pr, merge, PATCH_RELEASE_CHECKS)
+
 	def ordinary_farm(self, pr, peers=()):
 		# The gate is branch-wide. Ordinary Farm PRs are not coordinated, but
 		# must never introduce an unmerged Core pin, even if created manually.
@@ -539,11 +564,25 @@ class Coordinator:
 				if pin != coordinator.pin(base) and not coordinator.ancestor(
 						coordinator.repo, pin, coordinator.main(coordinator.repo)):
 					raise Blocked("Gitlink not reachable from main: " + coordinator.pin_path)
+			patch_release = pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX)
+			if patch_release:
+				self.verify_patch_release(pr, base, merge)
 			live = self.pr(FARM, pr["number"])
 			if (self.main(FARM) != base or live["state"] != "open" or live["head"]["sha"] != pr["head"]["sha"]
-					or live.get("merge_commit_sha") != merge):
+					or live.get("merge_commit_sha") != merge or (patch_release and live.get("draft"))):
 				raise Blocked("Farm PR or main changed")
-			self.gate(FARM, pr, FARM_GATE, "success", "Ordinary Farm PR: coordinated pins are safe", merge=merge)
+			self.gate(FARM, pr, FARM_GATE, "success",
+				"Exact automatic MediaWiki release passed all checks" if patch_release else "Ordinary Farm PR: coordinated pins are safe",
+				merge=merge)
+			if patch_release and self.mode == "active":
+				if self.main(FARM) != base:
+					raise Blocked("Farm main changed before patch release merge")
+				result = self.write(FARM, f"/pulls/{pr['number']}/merge", {
+					"sha": pr["head"]["sha"], "merge_method": "merge",
+				}, "PUT")
+				if not result.get("merged"):
+					raise RuntimeError("GitHub did not merge automatic MediaWiki patch release")
+				print(f"Merged MediaWiki patch release Farm #{pr['number']}: {result['sha']}")
 		except Blocked as error:
 			self.gate(FARM, pr, FARM_GATE, "pending", str(error))
 
