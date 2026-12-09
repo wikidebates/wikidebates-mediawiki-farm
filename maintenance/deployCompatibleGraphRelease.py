@@ -68,6 +68,8 @@ def unreviewed(entries, *, farm):
 			allowed |= path in (SCRIPT, TEST, TRANSITION, TRANSITION_TEST,
 				"maintenance/inspectGraphRelease.py", "maintenance/InspectRetiredSmwResidues.php",
 				"tests/ci/testInspectGraphRelease.py",
+				"maintenance/updateWikidebates.py", "maintenance/ObserveFarmRelease.php",
+				"tests/ci/testUpdateWikidebates.py",
 				# Explicitly reviewed CLI-only retired-cache storage scope.
 				"maintenance/WikidebatesSmwStorage.php", "maintenance/RetireSmwTables.php",
 				"maintenance/retireSmwTables.py", "tests/ci/testSmwStorageRetirement.php",
