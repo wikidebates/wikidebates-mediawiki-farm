@@ -1,9 +1,9 @@
 {
-	"name": "TEST ONLY - independently rendered browser and language variants FR EN",
+	"name": "DO NOT MERGE - real shared HTML profile prototype FR EN",
 	"on": {
 		"push": {
 			"branches": [
-				"test/reviewed-html-variant-equivalence-20261209"
+				"test/reviewed-html-profile-prototype-20261209"
 			]
 		}
 	},
@@ -11,7 +11,7 @@
 		"contents": "read"
 	},
 	"concurrency": {
-		"group": "test-reviewed-html-variant-study-${{ github.ref }}",
+		"group": "test-reviewed-html-profile-prototype-${{ github.ref }}",
 		"cancel-in-progress": true
 	},
 	"jobs": {
@@ -56,9 +56,9 @@
 					"name": "Run isolated real HTTP tests",
 					"env": {
 						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}",
-						"WD_TEST_VARIANT_STUDY": "1"
+						"WD_TEST_VARIANT_PROFILE": "1"
 					},
-					"run": "bash tests/ci/reviewed-graph-html-http.sh"
+					"run": "php -l extensions/Wikidebates/tests/argumentGraphHtmlVariantPrototype.php\nphp -l extensions/Wikidebates/src/Reading/GraphHtmlCache.php\nbash tests/ci/reviewed-graph-html-http.sh"
 				},
 				{
 					"name": "Retain HTTP measurements and diagnostics",
