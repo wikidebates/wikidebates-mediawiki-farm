@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""One interactive, resumable update command for the reviewed Wikidebates farm.
+"""One non-interactive, resumable update command for the reviewed Wikidebates farm.
 
 Fetch and freeze main, prepare exact Git/Composer trees privately, observe both
 readers before any revocation, then use the existing native handoff. No schema
-migration, force checkout, automatic approval or modification of LocalSettings.
+migration, force checkout, implicit graph recertification or modification of LocalSettings.
 """
 import argparse
+import atexit
+from contextlib import contextmanager
+from functools import cache
 import fcntl
 import hashlib
 import json
@@ -263,6 +266,110 @@ def stable_config(old, new):
 		"Native graph semantics differ; separate review required")
 
 
+def approve_release(target, compatible, *, interactive=False, exact_review=False):
+	"""An ordinary invocation approves only a compatible, merged release."""
+	require(SHA.fullmatch(target), "Approval requires the exact target")
+	if interactive:
+		confirm(target, "Approve the independently reviewed exact release?")
+		mode = "interactive"
+	elif compatible:
+		mode = "ordinary-command"
+	else:
+		require(exact_review,
+			"Graph compatibility changed; review the exact diff and CI, then use --yes --target " + target)
+		mode = "explicit-exact-command"
+	print("APPROVAL=" + mode + " TARGET=" + target, flush=True)
+	return mode + ":" + target
+
+
+def release_class(launcher, reviews, observations):
+	# A stable candidate alone does not establish compatibility. Both
+	# databases and active shared descriptors were checked by observe().
+	return ("COMPATIBLE_APPLICATION" if all(
+		launcher["reviewed_runtime_matches"](reviews[lang], observations[lang])
+		for lang in LANGS) else "GRAPH_RECERTIFICATION")
+
+
+def recent_renewals(state, load, reviews, paths, launcher, now):
+	"""Diagnostic only; never use historical receipts to accept a deployment.
+	The files do not establish whether cron or a manual invocation ran them.
+	"""
+	samples = []
+	cutoff = now - 450
+	earliest = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(cutoff))
+	latest = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+	for folder in (state / "maintenance-runs").iterdir():
+		if not I["STAMP"].fullmatch(folder.name) or not earliest <= folder.name[:16] <= latest:
+			continue
+		try:
+			sample = I["renewal_sample"](folder, load, reviews, paths, launcher, cutoff)
+			if not sample or sample["started"] > now:
+				continue
+			for lang in LANGS:
+				I["check_installation"](launcher, reviews[lang], paths[lang],
+					I["read_event"](folder / (lang + "-preflight.jsonl"), "preflight"))
+			samples.append(sample)
+		except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+			continue
+	return I["successive_samples"](samples, now)
+
+
+class Timings:
+	def __init__(self, path):
+		self.path = path
+		self.started = time.monotonic()
+		self.rows = {}
+
+	@contextmanager
+	def measure(self, name):
+		start = time.monotonic()
+		try:
+			yield
+		finally:
+			row = self.rows.setdefault(name, {"calls": 0, "seconds": 0.0})
+			row["calls"] += 1
+			row["seconds"] += time.monotonic() - start
+
+	def report(self):
+		record = {"total_seconds": round(time.monotonic() - self.started, 3),
+			"phases": {name: {"calls": row["calls"], "seconds": round(row["seconds"], 3)}
+				for name, row in self.rows.items()}, "nested_phases_overlap": True}
+		try:
+			self.path.write_text(json.dumps(record) + "\n")
+		except OSError:
+			print("TIMINGS=PRIVATE_LOG_UNAVAILABLE", file=sys.stderr, flush=True)
+		print("TIMINGS=" + json.dumps(record, separators=(",", ":")), flush=True)
+
+
+def checkout_identity(git, repo):
+	root, revision = git(repo, "rev-parse", "--show-toplevel", "HEAD").splitlines()
+	require(os.fsdecode(root) == str(repo) and SHA.fullmatch(revision.decode()),
+		"Unexpected checkout root or revision: " + str(repo))
+	return revision.decode()
+
+
+def verify_checkout(git, mw, old_ref, target, old_pins, new_pins, mixed=False):
+	installed = checkout_identity(git, mw)
+	require(installed in (old_ref, target), "Unexpected Farm checkout")
+	require(not git(mw, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"),
+		"Tracked Farm changes")
+	for path, pin in old_pins.items():
+		sub = mw / path
+		if path == "extensions/CrawlerProtection/build" and not (sub / ".git").exists() and pin == new_pins[path]:
+			continue
+		wanted = {pin, new_pins[path]} if mixed and installed == target else {pin if installed == old_ref else new_pins[path]}
+		require(checkout_identity(git, sub) in wanted, "Unexpected submodule checkout: " + path)
+		require(not git(sub, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"),
+			"Tracked submodule changes: " + path)
+	# Preserve the independent inspector's required-file checks without
+	# rerunning its root/pin/status queries on the same locked checkout.
+	if not mixed:
+		for name in ("extensions/Flow/extension.json", "extensions/Interlanguage/extension.json",
+			"extensions/PageFormsWikidebates/extension.json", "extensions/Wikidebates/src/AutoParentLink.php"):
+			require((mw / name).is_file(), "Missing required file: " + name)
+	print("GIT_CHECK=OK", flush=True)
+
+
 def main():
 	os.umask(0o077)
 	parser = argparse.ArgumentParser(description=__doc__)
@@ -270,13 +377,22 @@ def main():
 	modes.add_argument("--check", action="store_true", help="Fetch and list the exact delta; no live changes")
 	modes.add_argument("--rehearse", action="store_true", help="Stage and observe without approval or live changes")
 	modes.add_argument("--prepare", action="store_true", help=argparse.SUPPRESS)
+	modes.add_argument("--verify-cron", action="store_true", help="Explicitly observe three new passive cron renewals; no deployment")
+	approval = parser.add_mutually_exclusive_group()
+	approval.add_argument("--yes", action="store_true", help="Approve a compatible release or an explicitly reviewed --target")
+	approval.add_argument("--interactive", action="store_true", help="Require exact interactive approval")
 	parser.add_argument("--target", help="Optional exact merged Farm SHA; default origin/main")
-	parser.add_argument("--no-cron-check", action="store_true", help="Do not wait for passive cron evidence after success")
+	parser.add_argument("--no-cron-check", action="store_true", help="Skip the non-blocking recent maintenance diagnostic (legacy option)")
 	args = parser.parse_args()
 	require(args.target is None or SHA.fullmatch(args.target), "Use an exact 40-character target SHA")
 	mw = D["PRODUCTION"].resolve(strict=True)
 	core = mw / CORE
 	wrapper = mw / "maintenance/withFarmDeploymentLock.py"
+	if args.verify_cron:
+		require(args.target is None and not args.yes and not args.interactive and not args.no_cron_check,
+			"--verify-cron is a separate read-only action")
+		require("WD_FARM_DEPLOY_LOCK_FD" not in os.environ, "Do not observe cron under the deployment lock")
+		return subprocess.call([sys.executable, str(mw / "maintenance/inspectGraphRelease.py"), "--verify-cron"])
 	if "WD_FARM_DEPLOY_LOCK_FD" not in os.environ:
 		require(not args.prepare, "Internal preparation flag")
 		pending_path = Path.home() / "files/wikidebates-updates/pending.json"
@@ -290,10 +406,7 @@ def main():
 			result = locked(True, ["--prepare"])
 			if result or not os.path.lexists(pending_path):
 				return result
-		result = locked(False)
-		if result or args.no_cron_check:
-			return result
-		return subprocess.call([sys.executable, str(mw / "maintenance/inspectGraphRelease.py"), "--verify-cron"])
+		return locked(False)
 	lock_mode = "shared" if args.check or args.rehearse or args.prepare else "exclusive"
 	require(os.environ.get("WD_FARM_DEPLOY_LOCK_MODE") == lock_mode, "Unexpected Farm lock mode")
 	H = runpy.run_path(str(wrapper))
@@ -312,27 +425,34 @@ def main():
 	logs = Path(tempfile.mkdtemp(prefix="run-", dir=root))
 	print("PRIVATE_LOGS=" + str(logs), flush=True)
 	counter = 0
+	timings = Timings(logs / "timings.json")
+	atexit.register(timings.report)
 
 	def run(label, command, *, cwd=mw, env=None, timeout=None):
 		nonlocal counter
 		counter += 1
 		log = logs / ("%04d-" % counter + label + ".log")
-		with log.open("xb") as out:
+		with timings.measure(label), log.open("xb") as out:
 			result = subprocess.run(command, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT,
 				pass_fds=(fd,), timeout=timeout)
 		require(result.returncode == 0, label + " failed; inspect private log")
 		return log.read_bytes()
 
 	def git(repo, *cmd, env=None):
-		return subprocess.check_output(["git", "-C", str(repo), *cmd], env=env, pass_fds=(fd,))
+		with timings.measure("git"):
+			return subprocess.check_output(["git", "-C", str(repo), *cmd], env=env, pass_fds=(fd,))
 
 	def head(repo=mw):
 		return git(repo, "rev-parse", "HEAD").decode().strip()
 
+	@cache
 	def tree(repo, ref):
+		require(SHA.fullmatch(ref), "Tree cache requires an immutable SHA")
 		return tree_entries(git(repo, "ls-tree", "-r", "-z", "--full-tree", ref))
 
+	@cache
 	def delta(repo, old, new):
+		require(SHA.fullmatch(old) and SHA.fullmatch(new), "Delta cache requires immutable SHAs")
 		return D["changes"](git(repo, "diff", "--raw", "-z", "--no-renames", old, new, "--"))
 
 	def current():
@@ -340,6 +460,18 @@ def main():
 
 	def pair():
 		return {"farm": head(), "core": head(core)}
+
+	def cron_diagnostic():
+		if args.no_cron_check:
+			return
+		print("CRON_OBSERVATION=DEFERRED", flush=True)
+		try:
+			with timings.measure("recent-maintenance"):
+				evidence = recent_renewals(state, load, current(), paths, L, time.time())
+			print("RECENT_COMPATIBLE_MAINTENANCE=" + ("THREE_RENEWALS" if evidence else "NOT_YET_AVAILABLE"), flush=True)
+		except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+			print("RECENT_COMPATIBLE_MAINTENANCE=UNAVAILABLE", flush=True)
+		print("Cron origin not established by receipts; use --verify-cron for fresh passive observation.", flush=True)
 
 	require(git(mw, "symbolic-ref", "--short", "HEAD").strip() == b"main", "Farm must be on main")
 	resume = T["exists"](pending)
@@ -395,21 +527,8 @@ def main():
 		return 0
 
 	def clean(mixed=False):
-		require(head() in (old_ref, target) and git(mw, "rev-parse", "--show-toplevel").decode().strip() == str(mw),
-			"Unexpected Farm checkout")
-		require(not git(mw, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"),
-			"Tracked Farm changes")
-		for path, pin in old_pins.items():
-			sub = mw / path
-			if path == "extensions/CrawlerProtection/build" and not (sub / ".git").exists() and pin == new_pins[path]:
-				continue
-			require(git(sub, "rev-parse", "--show-toplevel").decode().strip() == str(sub), "Missing submodule: " + path)
-			wanted = {pin, new_pins[path]} if mixed and head() == target else {pin if head() == old_ref else new_pins[path]}
-			require(head(sub) in wanted, "Unexpected submodule checkout: " + path)
-			require(not git(sub, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked"),
-				"Tracked submodule changes: " + path)
-		if not mixed:
-			subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True, pass_fds=(fd,))
+		with timings.measure("checkout-verification"):
+			verify_checkout(git, mw, old_ref, target, old_pins, new_pins, mixed)
 
 	def new_folder():
 		path = root / (old_ref + "-" + target)
@@ -432,11 +551,13 @@ def main():
 		require(not args.prepare and lock_mode == "exclusive" and static_release(farm_delta, [], changed_pins),
 			"Unexpected static release state")
 		clean()
-		result = subprocess.call([sys.executable, str(HERE / "deployCompatibleGraphRelease.py"),
-			"--target", target, "--apply-reviewed-compatible-release"], cwd=mw, pass_fds=(fd,))
+		with timings.measure("static-deployment"):
+			result = subprocess.call([sys.executable, str(HERE / "deployCompatibleGraphRelease.py"),
+				"--target", target, "--apply-reviewed-compatible-release"], cwd=mw, pass_fds=(fd,))
 		if result == 0:
 			pending.unlink()
 			T["sync_directory"](root)
+			cron_diagnostic()
 		return result
 	if resume:
 		require(not args.prepare and lock_mode == "exclusive", "Apply the recorded approval under exclusive lock")
@@ -450,7 +571,7 @@ def main():
 		# shared lock, so a failed HTTP check is resumable even after checkout.
 		if static_release(farm_delta, [], changed_pins) and not args.rehearse:
 			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
-			confirm(target, "Exact static release; existing reviews remain unchanged.")
+			approve_release(target, True, interactive=args.interactive)
 			folder = new_folder()
 			save(pending, {"kind": "static", "folder": folder.name, "runner": freeze(folder),
 				"from": old_ref, "target": target})
@@ -464,7 +585,15 @@ def main():
 	require(not any(p in CONFIGS for p, _, _ in farm_delta), "Local hook/config changes require separate review")
 	if not resume:
 		for path in sorted(changed_pins):
-			run("fetch-" + path.replace("/", "-"), ["git", "-C", str(mw / path), "fetch", "--no-recurse-submodules", "origin", new_pins[path]])
+			# The merged Farm tree is the exact pin authority. A local
+			# commit object needs no download; ancestry is checked below.
+			sub = mw / path
+			try:
+				local = git(sub, "cat-file", "-t", new_pins[path]).strip() == b"commit"
+			except subprocess.CalledProcessError:
+				local = False
+			if not local:
+				run("fetch-" + path.replace("/", "-"), ["git", "-C", str(sub), "fetch", "--no-recurse-submodules", "origin", new_pins[path]])
 	for path in sorted(changed_pins):
 		sub = mw / path
 		git(sub, "merge-base", "--is-ancestor", old_pins[path], new_pins[path])
@@ -487,6 +616,7 @@ def main():
 		"PHP 8.4, Composer and curl required")
 	old_lock, new_lock = (json.loads(git(mw, "show", ref + ":composer.lock")) for ref in (old_ref, target))
 	composer_changed = any(old_tree.get(name) != new_tree.get(name) for name in LOCK_FILES)
+	print("COMPOSER_PLAN=" + ("INSTALL_EXACT_LOCK" if composer_changed else "REUSE_INSTALLED_PACKAGES"), flush=True)
 	campaign = load(state / "campaign.json")
 	require(campaign["binding"]["mediawiki"] == str(mw), "Unexpected campaign checkout")
 	selectors = {}
@@ -614,12 +744,14 @@ def main():
 		folder = new_folder()
 		stage = private(folder / "candidate")
 		print("PREPARING_EXACT_RELEASE=" + str(stage), flush=True)
-		materialize(mw, target, stage, omit_optional=True)
+		with timings.measure("materialize"):
+			materialize(mw, target, stage, omit_optional=True)
 		config_links(stage, mw, configuration)
 		if composer_changed:
 			composer_install(stage, target, new_lock, dev)
 		else:
-			shutil.copytree(mw / "vendor", stage / "vendor", symlinks=True)
+			with timings.measure("vendor-copy"):
+				shutil.copytree(mw / "vendor", stage / "vendor", symlinks=True)
 			verify_composer(stage, new_lock, dev)
 		require((stage / "vendor").stat().st_dev == (mw / "vendor").stat().st_dev == folder.stat().st_dev,
 			"Staged vendor and backup must be on the production filesystem")
@@ -640,12 +772,15 @@ def main():
 			cleanup_stage(stage)
 			print("REHEARSAL=COMPLETE; no deployment or approval", flush=True)
 			return 0
-		# Operator approval binds the actual reviewed Git diff, stable staged
-		# evidence and unchanged SQL installation, never an observation alone.
+		classification = release_class(L, old, targets)
+		print("PLAN=" + classification, flush=True)
+		# Ordinary command approval is limited to the already compatible
+		# maintenance contract. A changed contract needs explicit review.
 		print("Review exact code and CI: https://github.com/wikidebates/wikidebates-mediawiki-farm/compare/" +
 			old_ref + "..." + target, flush=True)
 		print("No schema migration will be run. Confirm only after reviewing the diff, component pins and tests.", flush=True)
-		confirm(target, "Both private candidate preflights passed. Approve this exact runtime and release?")
+		operator = approve_release(target, classification == "COMPATIBLE_APPLICATION",
+			interactive=args.interactive, exact_review=args.yes and args.target == target)
 		clean()
 		collisions()
 		require(current() == old and file_hashes(mw, CONFIGS) == configuration, "Predecessor changed during review")
@@ -660,7 +795,7 @@ def main():
 			ev = {"language": lang, "from": {"farm": old_ref, "core": old_core},
 				"to": {"farm": target, "core": new_core}, "old": T["digest"](old[lang]),
 				"configuration": configuration, "pins": new_pins, "candidate": targets[lang], "prepared_vendor": prepared_vendor,
-				"operator": "DEPLOYER " + target[:12], "scope": "exact independently reviewed release"}
+				"operator": operator, "scope": "exact merged release with explicit command or interactive approval"}
 			web = ev | {"kind": "web"}
 			reader = ev | {"kind": "reader", "web_deployment_sha256": T["digest"](web)}
 			new[lang] = old[lang] | {"maintenance_runtime_sha256": targets[lang]["runtime_sha256"],
@@ -863,9 +998,11 @@ def main():
 			"checkout": checkout, "select": select, "accept": accept, "verify_completed": verify_completed})
 	verify_completed()
 	require(T["load_completed"](state, manifest, load) is not None, "Missing durable acceptance")
-	cleanup_stage(stage)
+	with timings.measure("cleanup-stage"):
+		cleanup_stage(stage)
 	pending.unlink()
 	T["sync_directory"](root)
+	cron_diagnostic()
 	print("MEDIAWIKI=" + new_version, flush=True)
 	print("DEPLOYMENT=COMPLETE", flush=True)
 	return 0

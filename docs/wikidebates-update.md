@@ -13,7 +13,12 @@ checkout ou révocation. C'est la recette préalable sur le vrai serveur.
 `--target SHA` permet de viser une livraison fusionnée
 précise. Sans cible, main est figé au début de la commande. Aucun
 `git pull`, `composer update` ou `git submodule update --remote` additionnel.
-Le mode normal exige une confirmation interactive liée au SHA exact.
+Le mode normal vaut approbation explicite de la cible fusionnée compatible,
+sans lecture du terminal ni saisie du SHA. `--interactive` conserve la
+confirmation historique. Si les observations FR/EN ne correspondent plus
+au contrat de maintenance approuvé, la commande s'arrête avant le hold :
+examiner le diff et la CI, puis utiliser `--yes --target SHA` pour la cible
+exactement revue. Les migrations non admises restent refusées.
 
 Une livraison Farm strictement statique réutilise le coordinateur
 compatible existant. Une livraison avec PHP, gitlinks ou Composer est
@@ -28,19 +33,27 @@ soumis à la même revue explicite ; les valeurs sensibles restent privées. Le 
 ce n'est pas une sandbox pour du PHP non fiable.
 
 Examiner le diff exact et les résultats CI (et la validation du vrai
-Minerva privé si applicable) avant la confirmation. Le programme construit
+Minerva privé si applicable) avant toute approbation exceptionnelle. Le lancement ordinaire est lui-même
+l'accord opérateur pour un contrat compatible. Le programme construit
 alors les descripteurs à partir de cette approbation explicite, du diff
 identifié et des observations, jamais d'un runtime simplement constaté.
 Il enregistre les preuves, le runner figé et le plan avant le hold.
-La préparation, les téléchargements et la confirmation ont lieu sous le
+La préparation, les téléchargements et l'approbation ont lieu sous le
 verrou partagé : le cron ordinaire peut continuer. Le verrou exclusif n'est
 pris que pour la reprise du plan figé, sa revalidation et son application.
 Les certificats ne sont révoqués qu'après ce point. Le coordinateur
 natif effectue la transition, avec checkout fast-forward, mise à jour des
 pins exacts, vérification des dépendances et comparaison du runtime
 installé à la cible approuvée. Les six panneaux dynamiques et les six
-versions HTTP sont contrôlés, puis le hold est libéré. Après sortie du
-verrou, trois nouvelles exécutions ordinaires du cron sont observées.
+versions HTTP sont contrôlés, puis le hold est libéré. La surveillance du cron n'est plus bloquante après acceptation. Un diagnostic
+facultatif examine uniquement les reçus privés des 450 dernières secondes,
+compatibles avec les deux descripteurs actifs, bases, schémas et captures.
+Il ne certifie ni l'origine cron ni l'état SQL présent. Il ne remplace jamais
+les contrôles SQL/HTTP du déploiement. `--verify-cron` observe à la demande
+trois nouveaux renouvellements, sans installer. `--no-cron-check` désactive
+le diagnostic. Les mesures monotones par phase sont conservées dans
+`timings.json` dans les journaux privés existants ; les phases imbriquées
+peuvent se chevaucher.
 
 En cas d'arrêt, relancer **la même commande**. Le journal privé
 `~/files/wikidebates-updates/pending.json` désigne la cible et le runner
@@ -63,3 +76,16 @@ non prises en charge gardent leur procédure dédiée. Aucun déploiement
 automatique sur production ni changement de cron. PHP 8.4 et Python 3.13,
 Composer 2, Git et curl sont requis. Une CI verte ne remplace pas la
 recette privée ni les contrôles HTTP réels.
+
+### Alias Git local
+
+Depuis la racine du checkout de production, une fois la nouvelle version du
+programme installée :
+
+```sh
+git config --local alias.maj '!python3 maintenance/updateWikidebates.py'
+git maj
+```
+
+Les options sont transmises à l'outil (`git maj --check`, `git maj --verify-cron`).
+Aucune nouvelle infrastructure cron ou modification des caches.
