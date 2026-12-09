@@ -180,12 +180,20 @@ def preflight_evidence(launcher, review, current, path, event, *, revocation_onl
 	return "OK" if matches else "REVOCATION_ONLY_RUNTIME_MISMATCH"
 
 
+def static_checkout_endpoints(actual, before, target):
+	"""Only the recorded predecessor, exact target, or Farm-first split."""
+	split = {"farm": target["farm"], "core": before["core"]}
+	require(actual in (before, target, split), "Checkout differs from recorded static release")
+	return actual == split and split != before and split != target
+
+
 def main():
 	os.umask(0o077)
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--target", required=True, help="Exact reviewed Farm SHA or local origin/main ref (no fetch)")
 	parser.add_argument("--directory", type=Path, default=Path.home() / "wd-graph-experiment-7e7eba0/state")
 	parser.add_argument("--review-directory", type=Path, default=Path.home() / "files/wikidebates-graph-reviews")
+	parser.add_argument("--static-from", help="Exact recorded predecessor for a resumable static release")
 	parser.add_argument("--review-plan", type=Path,
 		help="Private independently approved release manifest, with fr-review.json and en-review.json beside it")
 	parser.add_argument("--apply-reviewed-compatible-release", action="store_true",
@@ -193,6 +201,8 @@ def main():
 	args = parser.parse_args()
 	require(not args.apply_reviewed_compatible_release or re.fullmatch(r"[0-9a-f]{40}", args.target),
 		"Apply requires the exact reviewed Farm SHA, not a moving ref")
+	require(args.static_from is None or (re.fullmatch(r"[0-9a-f]{40}", args.static_from) and
+		args.apply_reviewed_compatible_release and not args.review_plan), "Invalid static predecessor option")
 	transition = runpy.run_path(str(Path(__file__).resolve().with_name("GraphReleaseTransition.py")))
 	mw = PRODUCTION.resolve(strict=True)
 	core = mw / CORE
@@ -241,6 +251,10 @@ def main():
 
 	require(git(mw, "symbolic-ref", "--short", "HEAD").strip() == b"main", "Farm must be on main")
 	actual = installed()
+	require(args.target == "origin/main" or re.fullmatch(r"[0-9a-f]{40}", args.target),
+		"Use an exact reviewed SHA or local origin/main")
+	target = git(mw, "rev-parse", "--verify", args.target + "^{commit}").decode().strip()
+	core_target = gitlink(git, mw, target)
 	maintenance = core / "maintenance"
 	launcher_path = maintenance / "runArgumentGraphCampaign.py"
 	launcher = runpy.run_path(str(launcher_path))
@@ -267,13 +281,13 @@ def main():
 	else:
 		require(not transition["exists"](state / transition["PROGRESS"]) and
 			not transition["exists"](state / transition["HOLD"]), "Resume the pending reviewed release instead")
-		farm_before, core_before = actual["farm"], actual["core"]
+		farm_before = args.static_from or actual["farm"]
+		core_before = gitlink(git, mw, farm_before) if args.static_from else actual["core"]
+		if args.static_from:
+			static_checkout_endpoints(actual, {"farm": farm_before, "core": core_before},
+				{"farm": target, "core": core_target})
 	clean(allow_split=actual["farm"] != farm_before and actual["core"] != gitlink(git, mw, actual["farm"]))
 	require(gitlink(git, mw, farm_before) == core_before, "Predecessor Core gitlink differs")
-	require(args.target == "origin/main" or re.fullmatch(r"[0-9a-f]{40}", args.target),
-		"Use an exact reviewed SHA or local origin/main")
-	target = git(mw, "rev-parse", "--verify", args.target + "^{commit}").decode().strip()
-	core_target = gitlink(git, mw, target)
 	print("FARM=" + farm_before + " -> " + target, flush=True)
 	print("CORE=" + core_before + " -> " + core_target, flush=True)
 	if manifest:
@@ -423,7 +437,8 @@ def main():
 				"--no-overwrite-ignore", target])
 		if pair["core"] != core_target:
 			require(pair["core"] == core_before, "Unexpected Core checkout")
-			run("checkout-core", ["git", "submodule", "update", "--checkout", "--no-fetch", "--", CORE])
+			run("checkout-core", ["git", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
+				"submodule", "update", "--checkout", "--no-fetch", "--", CORE])
 		clean()
 		require(installed() == {"farm": target, "core": core_target}, "Installed tree differs from plan")
 

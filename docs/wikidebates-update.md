@@ -17,11 +17,17 @@ Le mode normal vaut approbation explicite de la cible fusionnée compatible,
 sans lecture du terminal ni saisie du SHA. `--interactive` conserve la
 confirmation historique. Si les observations FR/EN ne correspondent plus
 au contrat de maintenance approuvé, la commande s'arrête avant le hold :
-examiner le diff et la CI, puis utiliser `--yes --target SHA` pour la cible
-exactement revue. Les migrations non admises restent refusées.
+examiner le diff et la CI, puis utiliser `--yes` pour approuver explicitement
+l'instantané fusionné figé au début de la commande. `--target SHA` reste
+facultatif si l'on souhaite imposer précisément la version revue. Les migrations
+non admises restent refusées même avec `--yes`.
 
-Une livraison Farm strictement statique réutilise le coordinateur
-compatible existant. Une livraison avec PHP, gitlinks ou Composer est
+Une livraison Farm/Core strictement statique réutilise le coordinateur
+compatible existant : seuls les chemins explicitement admis par la politique
+statique existante et, le cas échéant, l'unique gitlink Core sont concernés.
+Une interruption entre le checkout Farm et Core est reprise uniquement pour
+les deux extrémités exactes enregistrées. Une livraison avec PHP, autres
+gitlinks ou Composer est
 préparée dans un dossier privé hors webroot à partir des objets Git exacts,
 y compris les sous-modules épinglés, et du verrou Composer. Les fichiers
 locaux de configuration sont référencés sans les publier. Les deux
@@ -83,9 +89,16 @@ Depuis la racine du checkout de production, une fois la nouvelle version du
 programme installée :
 
 ```sh
-git config --local alias.maj '!python3 maintenance/updateWikidebates.py'
+git config --local alias.maj '!python3 maintenance/updateWikidebates.py --yes'
 git maj
 ```
 
-Les options sont transmises à l'outil (`git maj --check`, `git maj --verify-cron`).
+Cet alias signifie que lancer `git maj` constitue l'approbation opérateur de
+la livraison fusionnée, y compris d'une recertification admise après revue
+GitHub. Il ne rend pas les mises à jour automatiques, ne remplace ni la revue
+GitHub ni la certification SQL, et ne permet aucune migration refusée.
+`git maj --interactive` rétablit l'approbation historique si nécessaire.
+Les options de lecture restent indépendantes (`git maj --check`,
+`git maj --rehearse`, `git maj --verify-cron`). `UPDATE_TOTAL_SECONDS` mesure
+la commande complète, y compris la prise des verrous.
 Aucune nouvelle infrastructure cron ou modification des caches.

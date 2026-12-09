@@ -232,7 +232,11 @@ def migration_paths(changes):
 
 
 def static_release(farm_delta, core_delta, changed_pins):
-	return not changed_pins and not core_delta and not D["unreviewed"](farm_delta, farm=True)
+	if D["unreviewed"](farm_delta, farm=True):
+		return False
+	if not changed_pins:
+		return not core_delta
+	return changed_pins == {CORE} and core_delta is not None and not D["unreviewed"](core_delta, farm=False)
 
 
 def config_links(stage, live, expected):
@@ -276,7 +280,7 @@ def approve_release(target, compatible, *, interactive=False, exact_review=False
 		mode = "ordinary-command"
 	else:
 		require(exact_review,
-			"Graph compatibility changed; review the exact diff and CI, then use --yes --target " + target)
+			"Graph compatibility changed; review the exact diff and CI, then use --yes (optional --target " + target + ")")
 		mode = "explicit-exact-command"
 	print("APPROVAL=" + mode + " TARGET=" + target, flush=True)
 	return mode + ":" + target
@@ -378,9 +382,11 @@ def main():
 	modes.add_argument("--rehearse", action="store_true", help="Stage and observe without approval or live changes")
 	modes.add_argument("--prepare", action="store_true", help=argparse.SUPPRESS)
 	modes.add_argument("--verify-cron", action="store_true", help="Explicitly observe three new passive cron renewals; no deployment")
-	approval = parser.add_mutually_exclusive_group()
-	approval.add_argument("--yes", action="store_true", help="Approve a compatible release or an explicitly reviewed --target")
-	approval.add_argument("--interactive", action="store_true", help="Require exact interactive approval")
+	# An alias may include --yes; a later --interactive explicitly overrides it.
+	parser.add_argument("--yes", dest="approval", action="store_const", const="yes",
+		help="Approve the exact merged snapshot selected by this invocation, including recertification")
+	parser.add_argument("--interactive", dest="approval", action="store_const", const="interactive",
+		help="Require exact interactive approval instead")
 	parser.add_argument("--target", help="Optional exact merged Farm SHA; default origin/main")
 	parser.add_argument("--no-cron-check", action="store_true", help="Skip the non-blocking recent maintenance diagnostic (legacy option)")
 	args = parser.parse_args()
@@ -389,7 +395,7 @@ def main():
 	core = mw / CORE
 	wrapper = mw / "maintenance/withFarmDeploymentLock.py"
 	if args.verify_cron:
-		require(args.target is None and not args.yes and not args.interactive and not args.no_cron_check,
+		require(args.target is None and not args.no_cron_check,
 			"--verify-cron is a separate read-only action")
 		require("WD_FARM_DEPLOY_LOCK_FD" not in os.environ, "Do not observe cron under the deployment lock")
 		return subprocess.call([sys.executable, str(mw / "maintenance/inspectGraphRelease.py"), "--verify-cron"])
@@ -400,13 +406,17 @@ def main():
 			return subprocess.call([sys.executable, str(wrapper), "--wait", "60",
 				*(["--shared"] if shared else []), "--", sys.executable, str(Path(__file__).resolve()),
 				*sys.argv[1:], *extra])
-		if args.check or args.rehearse:
-			return locked(True)
-		if not os.path.lexists(pending_path):
-			result = locked(True, ["--prepare"])
-			if result or not os.path.lexists(pending_path):
-				return result
-		return locked(False)
+		started = time.monotonic()
+		try:
+			if args.check or args.rehearse:
+				return locked(True)
+			if not os.path.lexists(pending_path):
+				result = locked(True, ["--prepare"])
+				if result or not os.path.lexists(pending_path):
+					return result
+			return locked(False)
+		finally:
+			print("UPDATE_TOTAL_SECONDS=%.3f" % (time.monotonic() - started), flush=True)
 	lock_mode = "shared" if args.check or args.rehearse or args.prepare else "exclusive"
 	require(os.environ.get("WD_FARM_DEPLOY_LOCK_MODE") == lock_mode, "Unexpected Farm lock mode")
 	H = runpy.run_path(str(wrapper))
@@ -547,13 +557,37 @@ def main():
 		T["sync_directory"](runner)
 		return file_hashes(runner, RUNNER_FILES)
 
+	@cache
+	def admit_component(path):
+		sub = mw / path
+		if not resume:
+			# The merged Farm tree is the exact pin authority. A local
+			# commit object needs no download; ancestry is checked below.
+			try:
+				local = git(sub, "cat-file", "-t", new_pins[path]).strip() == b"commit"
+			except subprocess.CalledProcessError:
+				local = False
+			if not local:
+				run("fetch-" + path.replace("/", "-"), ["git", "-C", str(sub), "fetch", "--no-recurse-submodules", "origin", new_pins[path]])
+		git(sub, "merge-base", "--is-ancestor", old_pins[path], new_pins[path])
+		changes = delta(sub, old_pins[path], new_pins[path])
+		require(not migration_paths(changes), "Schema or unsupported component changes: " + path)
+		require(pins(tree(sub, old_pins[path])) == pins(tree(sub, new_pins[path])), "Nested pin changes require separate release: " + path)
+		print("CHANGED_COMPONENT=" + path + " " + json.dumps([p for p, _, _ in changes]), flush=True)
+		return changes
+
+	def is_static():
+		if changed_pins == {CORE} and not D["unreviewed"](farm_delta, farm=True):
+			return static_release(farm_delta, admit_component(CORE), changed_pins)
+		return static_release(farm_delta, None, changed_pins)
+
 	if resume and pointer["kind"] == "static":
-		require(not args.prepare and lock_mode == "exclusive" and static_release(farm_delta, [], changed_pins),
-			"Unexpected static release state")
-		clean()
+		require(not args.prepare and lock_mode == "exclusive", "Unexpected static release state")
+		clean(mixed=head() == target and head(core) != new_core)
+		require(is_static(), "Recorded release is no longer statically admissible")
 		with timings.measure("static-deployment"):
 			result = subprocess.call([sys.executable, str(HERE / "deployCompatibleGraphRelease.py"),
-				"--target", target, "--apply-reviewed-compatible-release"], cwd=mw, pass_fds=(fd,))
+				"--target", target, "--static-from", old_ref, "--apply-reviewed-compatible-release"], cwd=mw, pass_fds=(fd,))
 		if result == 0:
 			pending.unlink()
 			T["sync_directory"](root)
@@ -566,12 +600,12 @@ def main():
 		if old_ref == target and not args.rehearse:
 			print("UPDATE=UP_TO_DATE", flush=True)
 			return 0
-		# Existing strict static policy remains the fast path (Farm-only,
-		# no split gitlink checkout). Persist approval before releasing the
-		# shared lock, so a failed HTTP check is resumable even after checkout.
-		if static_release(farm_delta, [], changed_pins) and not args.rehearse:
+		# Reuse the existing narrow Core/Farm static allowlist. Persist the
+		# exact endpoints before release of the shared lock, including the
+		# possible interrupted Farm-first gitlink checkout.
+		if not args.rehearse and is_static():
 			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
-			approve_release(target, True, interactive=args.interactive)
+			approve_release(target, True, interactive=args.approval == "interactive")
 			folder = new_folder()
 			save(pending, {"kind": "static", "folder": folder.name, "runner": freeze(folder),
 				"from": old_ref, "target": target})
@@ -583,24 +617,8 @@ def main():
 		require(old_tree.get(name) == new_tree.get(name), "Deploy coordinator changes separately: " + name)
 	require(not migration_paths(farm_delta), "Schema, vendor tree, symlink or gitmodule change requires separate release")
 	require(not any(p in CONFIGS for p, _, _ in farm_delta), "Local hook/config changes require separate review")
-	if not resume:
-		for path in sorted(changed_pins):
-			# The merged Farm tree is the exact pin authority. A local
-			# commit object needs no download; ancestry is checked below.
-			sub = mw / path
-			try:
-				local = git(sub, "cat-file", "-t", new_pins[path]).strip() == b"commit"
-			except subprocess.CalledProcessError:
-				local = False
-			if not local:
-				run("fetch-" + path.replace("/", "-"), ["git", "-C", str(sub), "fetch", "--no-recurse-submodules", "origin", new_pins[path]])
 	for path in sorted(changed_pins):
-		sub = mw / path
-		git(sub, "merge-base", "--is-ancestor", old_pins[path], new_pins[path])
-		changes = delta(sub, old_pins[path], new_pins[path])
-		require(not migration_paths(changes), "Schema or unsupported component changes: " + path)
-		require(pins(tree(sub, old_pins[path])) == pins(tree(sub, new_pins[path])), "Nested pin changes require separate release: " + path)
-		print("CHANGED_COMPONENT=" + path + " " + json.dumps([p for p, _, _ in changes]), flush=True)
+		admit_component(path)
 	require(tree(core, old_core).get("maintenance/runArgumentGraphCampaign.py") ==
 		tree(core, new_core).get("maintenance/runArgumentGraphCampaign.py"), "Deploy native launcher changes separately")
 
@@ -730,6 +748,10 @@ def main():
 				require(file.is_file() and (alias or not file.is_symlink()) and I["blob_id"](file) == oid,
 					"Staged tracked file changed: " + path)
 
+	def verify_candidate(stage):
+		with timings.measure("stage-verification"):
+			verify_staged(mw, target, stage, omit_optional=True)
+
 	if not resume:
 		clean()
 		collisions()
@@ -755,7 +777,7 @@ def main():
 			verify_composer(stage, new_lock, dev)
 		require((stage / "vendor").stat().st_dev == (mw / "vendor").stat().st_dev == folder.stat().st_dev,
 			"Staged vendor and backup must be on the production filesystem")
-		verify_staged(mw, target, stage, omit_optional=True)
+		verify_candidate(stage)
 		targets = {}
 		for lang in LANGS:
 			targets[lang] = twice(lang, "candidate", stage, True)
@@ -763,7 +785,7 @@ def main():
 			print(json.dumps({"language": lang, "changed_runtime_parts": [k for k in before[lang]["runtime_parts"]
 				if before[lang]["runtime_parts"][k] != targets[lang]["runtime_parts"][k]],
 				"candidate_compatibility": targets[lang]["maintenance_compatibility_sha256"]}), flush=True)
-		verify_staged(mw, target, stage, omit_optional=True)
+		verify_candidate(stage)
 		if args.rehearse:
 			if old_ref == target:
 				require(all(before[lang] == targets[lang] for lang in LANGS), "Staged predecessor does not reproduce live runtime")
@@ -780,7 +802,7 @@ def main():
 			old_ref + "..." + target, flush=True)
 		print("No schema migration will be run. Confirm only after reviewing the diff, component pins and tests.", flush=True)
 		operator = approve_release(target, classification == "COMPATIBLE_APPLICATION",
-			interactive=args.interactive, exact_review=args.yes and args.target == target)
+			interactive=args.approval == "interactive", exact_review=args.approval == "yes")
 		clean()
 		collisions()
 		require(current() == old and file_hashes(mw, CONFIGS) == configuration, "Predecessor changed during review")
@@ -853,7 +875,7 @@ def main():
 		collisions()
 		for lang in LANGS:
 			require(L["reviewed_runtime_matches"](old[lang], observe(lang, "revalidate-before-hold")), "Predecessor runtime changed before hold")
-		verify_staged(mw, target, stage, omit_optional=True)
+		verify_candidate(stage)
 		verify_vendor(mw / "vendor", old_lock, dev)
 		if composer_changed:
 			verify_vendor(folder / "vendor-before", old_lock, dev)
