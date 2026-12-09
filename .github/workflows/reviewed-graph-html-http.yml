@@ -1,5 +1,5 @@
 {
-	"name": "TEST ONLY - hardened native chronology separation FR EN",
+	"name": "TEST ONLY - full graph and native chronology regressions FR EN",
 	"on": {
 		"push": {
 			"branches": [
@@ -55,8 +55,7 @@
 				{
 					"name": "Run isolated real HTTP tests",
 					"env": {
-						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}",
-						"WD_TEST_CHRONOLOGY_COLD": "1"
+						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
 					},
 					"run": "bash tests/ci/reviewed-graph-html-http.sh"
 				},
