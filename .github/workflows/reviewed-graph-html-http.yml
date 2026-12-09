@@ -1,9 +1,9 @@
 {
-	"name": "TEST ONLY - native chronology cold-cache diagnostic (FR EN)",
+	"name": "TEST ONLY - native chronology snapshot separation (FR EN)",
 	"on": {
 		"push": {
 			"branches": [
-				"test/cache-chronology-cold"
+				"test/cache-native-chronology-snapshot"
 			]
 		}
 	},
@@ -11,7 +11,7 @@
 		"contents": "read"
 	},
 	"concurrency": {
-		"group": "test-chronology-cold-${{ github.ref }}",
+		"group": "test-chronology-snapshot-${{ github.ref }}",
 		"cancel-in-progress": true
 	},
 	"jobs": {
