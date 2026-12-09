@@ -58,7 +58,7 @@
 						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}",
 						"WD_TEST_PROFILE_REUSE": "1"
 					},
-					"run": "php -l extensions/Wikidebates/src/Reading/GraphHtmlProfile.php\nphp -l extensions/Wikidebates/src/Reading/GraphHtmlCache.php\nbash tests/ci/reviewed-graph-html-http.sh"
+					"run": "php -l extensions/Wikidebates/src/Reading/GraphHtmlCache.php\nphp -l extensions/Wikidebates/tests/argumentGraphHttpMaintenance.php\nphp -l extensions/Wikidebates/tests/argumentGraphHttpSettings.php\nbash tests/ci/reviewed-graph-html-http.sh"
 				},
 				{
 					"name": "Retain HTTP measurements and diagnostics",
