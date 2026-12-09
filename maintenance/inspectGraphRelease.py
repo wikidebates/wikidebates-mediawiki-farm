@@ -7,6 +7,7 @@ release. Use the separately approved deployment command for those operations.
 """
 import argparse
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -116,6 +117,28 @@ def check_installation(launcher, review, path, event):
 	require(launcher["reviewed_installation_matches"](review, event),
 		"Schema/capture/checkpoint metadata differs")
 	require(launcher["shared_review_matches"](path, review, event), "Shared descriptor differs")
+
+
+WAKEUP_EXCLUSION_VERSION = 1
+
+def acquire_wakeup_exclusion(state):
+	"""Same private lock for optional wakeups and the passive cron proof.
+
+	Never acquire the ordinary launcher or the deployment lock here:
+	the minute cron must continue throughout the proof.
+	"""
+	path = state / "journal-wakeup-exclusion.lock"
+	fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+	try:
+		info = os.fstat(fd)
+		require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+			info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600,
+			"Invalid private wakeup exclusion lock")
+		fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+		return fd
+	except BaseException:
+		os.close(fd)
+		raise
 
 
 def renewal_sample(folder, load, reviews, paths, launcher, since):
@@ -303,35 +326,44 @@ def main():
 		require(120 <= args.wait <= 300, "Cron observation wait must be 120-300 seconds")
 		require("WD_FARM_DEPLOY_LOCK_FD" not in os.environ and "WD_FARM_DEPLOY_LOCK_MODE" not in os.environ,
 			"Do not hold the deployment lock while observing cron")
-		pair = installed()
-		unchanged(pair)
-		subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True)
-		runner = cron_runner(subprocess.check_output(["crontab", "-l"]), state)
-		since = time.time()
-		deadline = time.monotonic() + args.wait
-		print("CRON_OBSERVATION=PASSIVE; do not invoke maintenance manually during this check", flush=True)
-		while time.monotonic() < deadline:
+		try:
+			wakeup_guard = acquire_wakeup_exclusion(state)
+		except BlockingIOError:
+			print("CRON=OPTIONAL_WAKEUP_BUSY", flush=True)
+			return 75
+		try:
+			pair = installed()
 			unchanged(pair)
-			samples = []
-			for folder in (state / "maintenance-runs").iterdir():
-				try:
-					sample = renewal_sample(folder, load, reviews, paths, launcher, since)
-					if sample:
-						samples.append(sample)
-				except (OSError, RuntimeError, ValueError, KeyError):
-					continue
-			group = successive_samples(samples, time.time())
-			if group is not None:
-				require(cron_runner(subprocess.check_output(["crontab", "-l"]), state) == runner,
-					"Reviewed cron runner changed during observation")
-				subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True)
+			subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True)
+			runner = cron_runner(subprocess.check_output(["crontab", "-l"]), state)
+			since = time.time()
+			deadline = time.monotonic() + args.wait
+			print("CRON_OBSERVATION=PASSIVE; do not invoke maintenance manually during this check", flush=True)
+			while time.monotonic() < deadline:
 				unchanged(pair)
-				print(json.dumps({"periodic_renewal_evidence": group, "requires_no_simultaneous_manual_invocations": True}))
-				print("CRON=THREE_FRESH_ORDINARY_RENEWALS", flush=True)
-				return 0
-			time.sleep(min(5, max(0, deadline - time.monotonic())))
-		print("CRON=INSUFFICIENT_FRESH_RENEWAL_EVIDENCE", flush=True)
-		return 1
+				samples = []
+				for folder in (state / "maintenance-runs").iterdir():
+					try:
+						sample = renewal_sample(folder, load, reviews, paths, launcher, since)
+						if sample:
+							samples.append(sample)
+					except (OSError, RuntimeError, ValueError, KeyError):
+						continue
+				group = successive_samples(samples, time.time())
+				if group is not None:
+					require(cron_runner(subprocess.check_output(["crontab", "-l"]), state) == runner,
+						"Reviewed cron runner changed during observation")
+					subprocess.run(["bash", str(mw / "maintenance/inspectFarmDeployment.sh")], cwd=mw, check=True)
+					unchanged(pair)
+					print(json.dumps({"periodic_renewal_evidence": group, "requires_no_simultaneous_manual_invocations": True,
+						"automatic_wakeup_excluded": True}))
+					print("CRON=THREE_FRESH_ORDINARY_RENEWALS", flush=True)
+					return 0
+				time.sleep(min(5, max(0, deadline - time.monotonic())))
+			print("CRON=INSUFFICIENT_FRESH_RENEWAL_EVIDENCE", flush=True)
+			return 1
+		finally:
+			os.close(wakeup_guard)
 
 	require(args.adopt_hold or args.audit_retirement or
 		(isinstance(args.target, str) and SHA.fullmatch(args.target)), "Use exact merged Farm SHA")

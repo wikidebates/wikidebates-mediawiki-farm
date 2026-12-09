@@ -195,6 +195,28 @@ class InspectionTests(unittest.TestCase):
 		with self.assertRaises(RuntimeError):
 			sample(folder, load, reviews, paths, launcher, stamp - 1)
 
+	def test_optional_wakeup_and_passive_proof_exclude_each_other(self):
+		acquire = M["acquire_wakeup_exclusion"]
+		self.assertEqual(M["WAKEUP_EXCLUSION_VERSION"], 1)
+		fd = acquire(self.root)
+		try:
+			with self.assertRaises(BlockingIOError):
+				acquire(self.root)
+		finally:
+			os.close(fd)
+		fd = acquire(self.root)
+		os.close(fd)
+		path = self.root / "journal-wakeup-exclusion.lock"
+		self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+		path.chmod(0o644)
+		with self.assertRaises(RuntimeError):
+			acquire(self.root)
+		path.unlink()
+		path.symlink_to(self.root / "unrelated")
+		with self.assertRaises(OSError):
+			acquire(self.root)
+		self.assertFalse((self.root / "unrelated").exists())
+
 	def test_cron_runner_private_and_exact(self):
 		state = self.root
 		path = state / "reviewed.sh"
