@@ -1,9 +1,9 @@
 {
-	"name": "TEST ONLY - reviewed HTML profile candidate FR EN",
+	"name": "TEST ONLY - full graph HTML and profile regression FR EN",
 	"on": {
 		"push": {
 			"branches": [
-				"test/reviewed-html-profile-candidate-20261209"
+				"test/reviewed-html-profile-full-20261209"
 			]
 		}
 	},
@@ -11,7 +11,7 @@
 		"contents": "read"
 	},
 	"concurrency": {
-		"group": "test-reviewed-html-profile-candidate-${{ github.ref }}",
+		"group": "test-reviewed-html-profile-full-${{ github.ref }}",
 		"cancel-in-progress": true
 	},
 	"jobs": {
@@ -55,8 +55,7 @@
 				{
 					"name": "Run isolated real HTTP tests",
 					"env": {
-						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}",
-						"WD_TEST_PROFILE_REUSE": "1"
+						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
 					},
 					"run": "php -l extensions/Wikidebates/src/Reading/GraphHtmlCache.php\nphp -l extensions/Wikidebates/tests/argumentGraphHttpMaintenance.php\nphp -l extensions/Wikidebates/tests/argumentGraphHttpSettings.php\nbash tests/ci/reviewed-graph-html-http.sh"
 				},
