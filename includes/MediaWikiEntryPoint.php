@@ -77,6 +77,23 @@ use Wikimedia\Stats\StatsFactory;
 abstract class MediaWikiEntryPoint {
 	use ProtectedHookAccessorTrait;
 
+	/**
+	 * Exact, request-local provenance of the native chronology response header.
+	 * Never persisted; neither the response nor chronology protection is changed.
+	 * @var \WeakMap<object,string>|null
+	 */
+	private static ?\WeakMap $nativeChronologyResponseHeaders = null;
+
+	/** @internal Used only to evaluate reviewed local HTML storage. */
+	public static function nativeChronologyResponseHeader( object $output ): ?string {
+		return self::$nativeChronologyResponseHeaders[$output] ?? null;
+	}
+
+	private static function responseCookieHeaders(): array {
+		return array_values( array_filter( headers_list(),
+			static fn ( string $line ): bool => preg_match( '/\ASet-Cookie\s*:/iD', $line ) === 1 ) );
+	}
+
 	private IContextSource $context;
 	private Config $config;
 	private ?int $outputCaptureLevel = null;
@@ -343,7 +360,18 @@ abstract class MediaWikiEntryPoint {
 				$expires = $now + ChronologyProtector::POSITION_COOKIE_TTL;
 				$options = [ 'prefix' => '' ];
 				$value = ChronologyProtector::makeCookieValueFromCPIndex( $cpIndex, $now, $cpClientId );
+				// Only observe native emission for an active reviewed HTML capture.
+				$observeChronology = class_exists( \MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::class ) &&
+					\MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::candidate( $output );
+				$beforeCookies = $observeChronology ? self::responseCookieHeaders() : null;
 				$request->response()->setCookie( 'cpPosIndex', $value, $expires, $options );
+				$afterCookies = $beforeCookies === [] ? self::responseCookieHeaders() : [];
+				if ( $beforeCookies === [] && count( $afterCookies ) === 1 &&
+					str_starts_with( trim( substr( $afterCookies[0], strpos( $afterCookies[0], ':' ) + 1 ) ),
+						'cpPosIndex=' . urlencode( $value ) . ';' ) ) {
+					self::$nativeChronologyResponseHeaders ??= new \WeakMap();
+					self::$nativeChronologyResponseHeaders[$output] = $afterCookies[0];
+				}
 			}
 
 			if ( $isCrossWikiRedirect ) {

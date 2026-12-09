@@ -51,6 +51,20 @@ class CompatibilityTests(unittest.TestCase):
 		php = self.commit()
 		self.assertEqual(M["unreviewed"](self.diff(old, php), farm=False), ["src/WikipediaPreview.php"])
 
+	def test_recorded_static_split_states(self):
+		before = {"farm": "a" * 40, "core": "b" * 40}
+		target = {"farm": "c" * 40, "core": "d" * 40}
+		split = {"farm": target["farm"], "core": before["core"]}
+		check = M["static_checkout_endpoints"]
+		self.assertFalse(check(before, before, target))
+		self.assertFalse(check(target, before, target))
+		self.assertTrue(check(split, before, target))
+		for invalid in ({"farm": before["farm"], "core": target["core"]},
+			{"farm": "e" * 40, "core": before["core"]},
+			{"farm": target["farm"], "core": "e" * 40}):
+			with self.assertRaises(RuntimeError):
+				check(invalid, before, target)
+
 	def test_manifest_and_other_runtime_paths_refused(self):
 		paths = ["extension.json", "i18n/fr.json", "modules/dynamic.php", "debatephp/src/Argument.php",
 			"maintenance/runArgumentGraphCampaign.py", "vendor/composer/autoload.php"]
