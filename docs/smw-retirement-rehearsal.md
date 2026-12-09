@@ -7,9 +7,15 @@ paquets de production conservés et les dépendances de développement
 gardent leurs enregistrements verrouillés. TextCat 2.0.0 reste une
 dépendance explicite de la Ferme pour CirrusSearch.
 
-Les deux blobs Composer sont identiques aux fichiers générés par
-la répétition FR/EN réussie (Actions 48143943130). La CI vérifie aussi
-la désinstallation réelle depuis le verrou historique exact, puis
+Les deux blobs Composer du retrait initial (#557, b5552bc5f637) sont
+identiques aux fichiers générés par la répétition FR/EN réussie
+(Actions 48143943130). La preuve historique compare ces deux verrous
+immuables et vérifie exactement les suppressions et la conservation des
+autres enregistrements. Sur chaque nouveau candidat, la CI vérifie
+séparément l'absence des dépendances retirées (y compris de développement)
+et la présence des dépendances communes requises, sans figer les correctifs
+Composer non liés. Elle installe réellement l'ancien verrou, puis le verrou
+du candidat courant et vérifie la désinstallation physique. Elle
 exécute les tests HTTP MariaDB FR/EN et les tests combinés avec
 PageForms, VisualEditor, Flow et AbuseFilter. Les tests combinés
 utilisent désormais le runtime natif sans SMW par défaut. Les anciens

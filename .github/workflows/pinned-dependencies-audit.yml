@@ -22,7 +22,12 @@
 				".github/workflows/mediawiki-patch-release.yml",
 				"tests/ci/prepareMediaWikiRelease.py",
 				"tests/ci/testPrepareMediaWikiRelease.py",
-				"tests/ci/notifyMediaWikiRelease.py"
+				"tests/ci/notifyMediaWikiRelease.py",
+				"tests/ci/deploymentCoordinator.py",
+				"tests/ci/checkSmwRetirementLock.php",
+				"tests/ci/rehearse-smw-retirement.sh",
+				"tests/ci/interlanguage-integration.sh",
+				"tests/ci/summarizeSeoReleaseBenchmark.py"
 			]
 		},
 		"push": {
@@ -43,7 +48,12 @@
 				".github/workflows/mediawiki-patch-release.yml",
 				"tests/ci/prepareMediaWikiRelease.py",
 				"tests/ci/testPrepareMediaWikiRelease.py",
-				"tests/ci/notifyMediaWikiRelease.py"
+				"tests/ci/notifyMediaWikiRelease.py",
+				"tests/ci/deploymentCoordinator.py",
+				"tests/ci/checkSmwRetirementLock.php",
+				"tests/ci/rehearse-smw-retirement.sh",
+				"tests/ci/interlanguage-integration.sh",
+				"tests/ci/summarizeSeoReleaseBenchmark.py"
 			]
 		}
 	},

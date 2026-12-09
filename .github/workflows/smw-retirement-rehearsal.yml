@@ -10,7 +10,8 @@
 				"tests/ci/checkSmwRetirementLock.php",
 				"tests/ci/cross-submodule-integration.sh",
 				"tests/phpunit/integration/WikidebatesFarmCombinedExtensionTest.php",
-				".github/workflows/smw-retirement-rehearsal.yml"
+				".github/workflows/smw-retirement-rehearsal.yml",
+				"includes/Defines.php"
 			]
 		}
 	},

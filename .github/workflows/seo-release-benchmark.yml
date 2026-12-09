@@ -12,7 +12,8 @@
 				"tests/ci/summarizeSeoReleaseBenchmark.py",
 				"tests/ci/testSeoReleaseBenchmark.py",
 				".github/workflows/seo-release-benchmark.yml",
-				"includes/Defines.php"
+				"includes/Defines.php",
+				"tests/ci/prepareMediaWikiRelease.py"
 			]
 		},
 		"workflow_dispatch": {}

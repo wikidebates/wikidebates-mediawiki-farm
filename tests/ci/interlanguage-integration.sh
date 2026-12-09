@@ -272,8 +272,14 @@ python3 - <<'PY'
 import json
 import os
 from html.parser import HTMLParser
+from pathlib import Path
+import sys
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, str(Path.cwd() / 'tests' / 'ci'))
+from prepareMediaWikiRelease import version
+expected_generator = 'MediaWiki ' + version(Path('includes/Defines.php').read_text())
 
 def api(port, **params):
 	params.update(format='json', formatversion=1)
@@ -294,7 +300,7 @@ def expect_link(port, title, language, other_title):
 
 for port, lang in ((18782, 'fr'), (18781, 'en'), (18783, 'de'), (18784, 'es'), (18785, 'it'), (18786, 'pt')):
 	site = api(port, action='query', meta='siteinfo')['query']['general']
-	assert site['generator'] == 'MediaWiki 1.43.12', site['generator']
+	assert site['generator'] == expected_generator, (expected_generator, site['generator'])
 	assert site['lang'] == lang, site
 	print('PASS exact MediaWiki version and language', site['generator'], lang)
 
