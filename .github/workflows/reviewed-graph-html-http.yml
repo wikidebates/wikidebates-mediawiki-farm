@@ -1,19 +1,9 @@
 {
-	"name": "Reviewed graph HTML HTTP (FR EN / Vector / upstream Minerva / MariaDB)",
+	"name": "TEST ONLY - existing reviewed cache coverage inspection FR EN",
 	"on": {
-		"pull_request": {
-			"paths": [
-				".github/workflows/reviewed-graph-html-http.yml",
-				"tests/ci/reviewed-graph-html-http.sh",
-				"includes/page/Article.php",
-				"includes/Output/OutputPage.php",
-				"includes/cache/HTMLFileCache.php",
-				"extensions/MinervaFileCache/**",
-				"extensions/Wikidebates",
-				"skins/Vector",
-				"skins/MinervaNeue",
-				"extensions/MobileFrontend",
-				"includes/Defines.php"
+		"push": {
+			"branches": [
+				"test/reviewed-cache-coverage-20261209"
 			]
 		}
 	},
@@ -21,7 +11,7 @@
 		"contents": "read"
 	},
 	"concurrency": {
-		"group": "${{ github.workflow }}-${{ github.event.pull_request.number }}",
+		"group": "test-reviewed-cache-coverage-${{ github.ref }}",
 		"cancel-in-progress": true
 	},
 	"jobs": {
@@ -67,7 +57,7 @@
 					"env": {
 						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
 					},
-					"run": "bash tests/ci/reviewed-graph-html-http.sh"
+					"run": "php -l extensions/Wikidebates/maintenance/ReviewedCacheCoverage.php\nphp -l extensions/Wikidebates/maintenance/inspectReviewedCacheCoverage.php\nbash tests/ci/reviewed-graph-html-http.sh"
 				},
 				{
 					"name": "Retain HTTP measurements and diagnostics",
