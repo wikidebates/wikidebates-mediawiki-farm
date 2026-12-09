@@ -1,0 +1,54 @@
+{
+	"name": "Retired SMW SQL storage backup, deletion and restore (MariaDB)",
+	"on": {
+		"pull_request": {
+			"paths": [
+				"maintenance/WikidebatesSmwStorage.php",
+				"maintenance/RetireSmwTables.php",
+				"maintenance/retireSmwTables.py",
+				"tests/ci/testSmwStorageRetirement.php",
+				".github/workflows/smw-storage-retirement.yml",
+				"tests/ci/testSmwRetirementMigrationEvidence.py"
+			]
+		},
+		"workflow_dispatch": {}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"retirement": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 10,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mysqli",
+						"coverage": "none"
+					}
+				},
+				{
+					"name": "Lint maintenance entrypoints",
+					"run": "php -l maintenance/WikidebatesSmwStorage.php\nphp -l maintenance/RetireSmwTables.php\nphp -l tests/ci/testSmwStorageRetirement.php\npython3 -m py_compile maintenance/retireSmwTables.py\npython3 tests/ci/testSmwRetirementMigrationEvidence.py"
+				},
+				{
+					"name": "Install actual database dump and restore client",
+					"run": "sudo apt-get update -qq\nsudo apt-get install -y --no-install-recommends mariadb-client"
+				},
+				{
+					"name": "Exercise disposable MariaDB backup, drop and restore",
+					"run": "set -euo pipefail\nlab=\"$(mktemp -d /tmp/wd-smw-retirement-XXXXXXXX)\"\nbackup=\"$(mktemp -d \"$RUNNER_TEMP/smw-sql-XXXXXXXX\")\"\nchmod 777 \"$lab\"\ncontainer=''\ncleanup() {\n\tif [ -n \"$container\" ]; then docker rm -f \"$container\" >/dev/null || true; fi\n\tif [[ \"$lab\" == /tmp/wd-smw-retirement-* ]]; then\n\t\trmdir -- \"$lab\" 2>/dev/null || sudo rm -rf -- \"$lab\"\n\tfi\n}\ntrap cleanup EXIT\ncontainer=\"$(docker run -d --rm --name \"wd-smw-drop-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\" --network none -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -v \"$lab:/run/mysqld\" mariadb:11.8 --skip-networking --socket=/run/mysqld/mariadb.sock)\"\nready=0\nfor i in $(seq 1 90); do\n\tif docker logs \"$container\" 2>&1 | grep -q 'MariaDB init process done' && [ -S \"$lab/mariadb.sock\" ] && php -r 'mysqli_report(MYSQLI_REPORT_OFF); $m=@new mysqli(\"localhost\",\"root\",\"\",\"\",0,$argv[1]); exit($m->connect_errno?1:0);' \"$lab/mariadb.sock\"; then\n\t\tready=1\n\t\tbreak\n\tfi\n\tsleep 1\ndone\nif [ \"$ready\" -ne 1 ]; then docker logs \"$container\"; exit 1; fi\nphp tests/ci/testSmwStorageRetirement.php \"$lab/mariadb.sock\" \"$backup\""
+				}
+			]
+		}
+	}
+}

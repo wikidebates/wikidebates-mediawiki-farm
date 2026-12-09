@@ -12,7 +12,8 @@
 				"extensions/Wikidebates",
 				"skins/Vector",
 				"skins/MinervaNeue",
-				"extensions/MobileFrontend"
+				"extensions/MobileFrontend",
+				"includes/Defines.php"
 			]
 		}
 	},

@@ -5,8 +5,11 @@ Hashes are required to be stable within each version; cross-version
 differences are reported for review rather than equated with regressions.
 """
 import json
+from pathlib import Path
 import statistics
 import sys
+
+from prepareMediaWikiRelease import VERSION, version
 
 CASES = (
 	"ordinary-empty", "ordinary-persisted", "ordinary-text", "ordinary-local-file",
@@ -16,15 +19,17 @@ VERSIONS = ("baseline", "optimized")
 PREFIX = "WD_COMBINED_SEO "
 
 
-def summarize(rows):
+def summarize(rows, expected_mediawiki):
 	expected = {(case, version, r) for case in CASES for version in VERSIONS for r in (1, 2)}
 	actual = {(r["case"], r["version"], r["round"]) for r in rows}
 	if actual != expected or len(rows) != len(expected):
 		raise ValueError("Missing or repeated benchmark processes")
-	if {r["mediawiki"] for r in rows} != {"1.43.12"} or any(
+	if not isinstance(expected_mediawiki, str) or not VERSION.fullmatch(expected_mediawiki):
+		raise ValueError("Expected an exact stable MediaWiki 1.43.x candidate")
+	if {r["mediawiki"] for r in rows} != {expected_mediawiki} or any(
 		r["database"] != "sqlite" or not r["php"].startswith("8.4.") for r in rows
 	):
-		raise ValueError("Expected MediaWiki 1.43.12, PHP 8.4 and disposable SQLite")
+		raise ValueError(f"Expected MediaWiki {expected_mediawiki}, PHP 8.4 and disposable SQLite")
 	if len({r["php"] for r in rows}) != 1:
 		raise ValueError("Different PHP versions")
 	report = []
@@ -47,7 +52,7 @@ def summarize(rows):
 			})
 		before, after = metrics
 		report.append({
-			"case": case, "reference": before, "candidate": after,
+			"case": case, "mediawiki": expected_mediawiki, "reference": before, "candidate": after,
 			"cpu_change_percent": 100 * (after["cpu_us"] / before["cpu_us"] - 1),
 			"same_output": before["sha256"] == after["sha256"],
 			"first_sql_increased": after["first_sql"] > before["first_sql"],
@@ -59,8 +64,9 @@ def summarize(rows):
 def main():
 	with open(sys.argv[1], encoding="utf-8") as stream:
 		rows = [json.loads(line[len(PREFIX):]) for line in stream if line.startswith(PREFIX)]
-	report = summarize(rows)
-	print("### SEO release: historical pair vs exact candidate farm gitlinks")
+	expected_mediawiki = version((Path(__file__).resolve().parents[2] / "includes/Defines.php").read_text())
+	report = summarize(rows, expected_mediawiki)
+	print(f"### SEO release: historical pair vs exact candidate farm gitlinks on MediaWiki {expected_mediawiki}")
 	print("| Case | CPU ref/new µs | CPU change | Wall ref/new µs | Peak ref/new KiB | SQL first ref/new | SQL warm ref/new | Same output |")
 	print("|---|---:|---:|---:|---:|---:|---:|---|")
 	for row in report:

@@ -90,3 +90,226 @@ journal remain mandatory for descriptor changes. This helper neither edits
 LocalSettings nor writes any SQL state. Test on both languages before
 replacing the existing configuration, and keep the original private
 configuration for rollback.
+
+
+## Deploiements compatibles avec le graphe SQL
+
+Le 8 decembre 2026, la reprise des lecteurs FR/EN a etabli deux causes
+distinctes des interruptions : les changements de runtime PHP invalident
+l'approbation de maintenance ; les restrictions PHP-FPM `open_basedir`
+peuvent rendre un fichier prive accessible au CLI mais pas aux lecteurs web.
+Les descripteurs de production sont desormais dans le repertoire prive
+`~/files/wikidebates-graph-reviews`, accessible aux deux SAPI, hors document
+root. Ne pas assouplir les droits ni copier ces fichiers dans le depot.
+
+Le cron court lance le mainteneur versionne chaque minute ; il renouvelle
+des certificats de 300 secondes. Le succes de son installation n'atteste
+pas son execution periodique : verifier les derniers rapports prives dans
+`state/maintenance-runs` et les lecteurs HTTP.
+
+### Parcours compatible, sans nouvelle approbation
+
+`maintenance/deployCompatibleGraphRelease.py` est une commande opt-in
+pour une livraison deja revue et validee par la CI et le coordinateur
+GitHub. Elle ne choisit pas de nouvelle livraison et ne fait aucun fetch.
+Apres avoir recupere les objets Git requis sans changer le checkout, on
+peut examiner la cible locale :
+
+```sh
+python3 maintenance/deployCompatibleGraphRelease.py --target origin/main
+```
+
+Le script prend le verrou exclusif existant. Il verifie le fast-forward,
+les gitlinks, les arbres reels et les collisions avec des fichiers locaux
+(y compris ignores). Il accepte seulement des changements statiques
+JS/CSS/LESS ordinaires sous modules/, de tests/documentation et les
+fichiers d'orchestration explicitement listes. Les autres gitlinks, PHP,
+manifestes, traductions et chemins inconnus necessitent une revue separee.
+Les SHA identifient les arbres a deployer, pas une liste de versions
+autorisant automatiquement le runtime.
+
+Il observe ensuite, pour les deux wikis, les descripteurs de lecture
+existants, l'installation SQL, le fichier source partage et l'empreinte
+de compatibilite initialisee. Le mode par defaut ne change ni le checkout
+ni la base, ni les certificats, ni le cron ; seuls des rapports prives
+sont crees. Si la cible deja revue est compatible, appliquer explicitement
+le meme SHA affiche :
+
+```sh
+python3 maintenance/deployCompatibleGraphRelease.py --target SHA_REVU \
+	--apply-reviewed-compatible-release
+```
+
+La commande ne change que les fichiers suivis de cette livraison
+fast-forward, avec le pin Core exact, puis recommence les deux preflights,
+renouvelle les certificats via le mainteneur officiel et verifie les six
+panneaux HTTP anonymes (contributions recentes, portails modifies et actifs).
+Aucun descripteur n'est genere ou modifie. Les certificats existants
+restent valides pendant une mise a jour purement statique ; en cas de
+derive inattendue apres checkout, le script tente la revocation exacte
+par le mainteneur. Aucun rollback Git force, purge, changement de config
+ou de cron. Un echec HTTP n'est pas une validation du deploiement : garder
+les logs prives, verifier le serveur ; le cron ne peut renouveler que le
+runtime deja approuve. Seul `DEPLOYMENT=COMPLETE` atteste les controles de
+cette commande, pas les requetes futures.
+
+### Transition entre deux runtimes independamment approuves
+
+Le meme outil peut orchestrer un changement PHP du Core, si les deux
+descripteurs cibles ont ete independamment revus avant le deploiement.
+L'approbation n'est jamais construite a partir du seul runtime observe.
+Le coordinateur GitHub et la CI doivent avoir valide la livraison exacte ;
+le manifeste local lie cette livraison aux descripteurs approuves par
+l'operateur. Ce fichier prive n'est pas une signature ni un substitut a
+la revue.
+
+Conditions prealables :
+
+- Le lanceur Core doit deja supporter le protocole de hold de Core #390.
+  Le lanceur et le verrou doivent etre identiques aux deux extremites.
+  Le premier deploiement de ce protocole est une operation distincte.
+- Objets Git disponibles localement, cible exacte, fast-forward et pin
+  Core correspondant. Pas de changement d'autre sous-module, de
+  dependances Composer, de schema SQL, de configuration ni de permissions
+  de fichiers. Ces operations gardent leur procedure specifique.
+- Dans un nouveau repertoire prive canonique 0700, preparer
+  `release.json`, `fr-review.json` et `en-review.json` (0600).
+  Les descripteurs cibles sont distincts des fichiers actifs et valides
+  pour la campagne existante ; ne jamais les copier dans Git.
+
+Le manifeste comporte exactement les champs suivants :
+
+```json
+{
+	"version": 1,
+	"from": {"farm": "SHA_FERME_ACTUEL", "core": "SHA_CORE_ACTUEL"},
+	"to": {"farm": "SHA_FERME_CIBLE", "core": "SHA_CORE_CIBLE"},
+	"old": {"fr": "DIGEST_REVUE_FR_ACTUELLE", "en": "DIGEST_REVUE_EN_ACTUELLE"},
+	"next": {"fr": "DIGEST_REVUE_FR_CIBLE", "en": "DIGEST_REVUE_EN_CIBLE"}
+}
+```
+
+Pour la transition unique depuis un profil obsolete ou non reproductible
+(par exemple les anciens identifiants d'objets PHP des closures), une
+approbation independante peut explicitement utiliser `"version": 2` et
+ajouter `"predecessor": "revocation-only"` au manifeste. Ce mode n'est
+jamais choisi automatiquement apres un echec. Il conserve les controles
+de base, schema, capture et source de revue partagee du predecesseur,
+mais n'exige pas de renouveler son ancien runtime. Le hold durable est
+ecrit avant la revocation exacte. Apres le fast-forward, le lanceur Core
+doit constater les deux bases non scellees et la compatibilite exacte
+des deux descripteurs cibles independamment approuves avant son
+`--bootstrap-review-handoff`. Un arret avant cette creation d'intention
+est reprenable avec le meme manifeste et les deux anciens descripteurs ;
+une selection interrompue reutilise l'intention native existante.
+Aucun descripteur n'est genere et aucun controle du runtime cible n'est
+assoupli. Utiliser le format v1 pour les transitions ordinaires.
+
+Les SHA Git ont 40 caracteres hexadecimaux. Les digests des objets
+JSON sont calcules sur la serialisation ASCII canonique
+`json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)`
+avec SHA-256 (64 caracteres hexadecimaux, sans saut de ligne). Les valeurs
+ci-dessus sont seulement des exemples de champs, pas un manifeste valide.
+
+Preflight seul :
+
+```sh
+python3 maintenance/deployCompatibleGraphRelease.py \
+	--target SHA_FERME_CIBLE --review-plan /chemin/prive/release.json
+```
+
+Apres revue du preflight, ajouter `--apply-reviewed-compatible-release`
+pour executer exactement ce plan. Le SHA doit etre fixe : `origin/main`
+est reserve a l'inspection statique.
+
+Sous le verrou exclusif, le script cree un etat prive de progression et
+un hold durable ; le cron ordinaire ne peut plus renouveler de certificat
+pendant la transition. Le lanceur officiel enregistre la transition,
+revoque les anciens certificats, puis le script effectue le fast-forward.
+Il verifie le runtime installe, selectionne seulement les descripteurs
+approuves, renouvelle les certificats et controle les six reponses HTTP.
+Une seconde tentative HTTP avec le meme contrat est possible en cas
+d'edition concurrente. Le hold n'est libere qu'apres la completion native
+et l'enregistrement durable du recu.
+
+En cas d'interruption, conserver le manifeste, les descripteurs cibles,
+le hold et les journaux prives. Reexecuter exactement la meme commande
+pour reprendre l'etape enregistree (y compris apres une mise a jour de la
+Ferme interrompue avant le checkout Core). Un echec tente une revocation
+exacte des certificats ; le hold reste actif et les certificats de duree
+bornee expirent si cette revocation est impossible. Il n'y a pas de
+retour arriere automatique, ni de suppression du hold par delai.
+Un recu termine peut etre reverifie sans recréer la transition.
+Ne jamais effacer manuellement le hold ou le journal pour contourner
+une erreur. Les deploiements et commandes SQL qui ignorent ces verrous
+restent hors de cette protection.
+
+
+### Observation d'une cible avant approbation et preuve du cron
+
+Le nouvel outil `maintenance/inspectGraphRelease.py` observe un Core
+fusionne, identifie par le gitlink d'un SHA Ferme deja recupere depuis
+`origin/main`. Il prend le verrou partage de deploiement, exige un
+checkout coherent et des descripteurs actifs inchanges, extrait le Core
+dans un repertoire prive temporaire, et verifie chaque fichier contre
+son objet Git exact. Le manifeste cible est charge dans deux processus
+CLI independants par wiki, via le wrapper de configuration existant.
+Aucun fichier de production, descripteur, certificat ou index n'est
+modifie. Le fichier prive `observations.json` et les logs contiennent
+les observations (non approuvees) et le delta de chemins Git.
+
+```sh
+python3 maintenance/inspectGraphRelease.py --target SHA_FERME_FUSIONNE
+```
+
+Le mode cible n'accepte que les changements Core ordinaires et les
+changements Ferme explicitement reconnus par le parcours compatible,
+pas d'autre gitlink, configuration, migration SQL ou Composer. Un hook
+defini dans le Core lui-meme peut avoir une identite sensible au chemin
+de staging ; ne pas assimiler cette observation au runtime installe
+sans verifier ce point. Les quatre closures LocalSettings observees
+en production gardent leur emplacement. Le deploiement recontrole
+toujours les digests approuves avec le vrai checkout. Une observation,
+meme stable et associee a une CI verte, ne genere aucune approbation.
+
+Apres une transition acceptee, sans conserver le verrou ni lancer
+manuellement une maintenance pendant le controle :
+
+```sh
+python3 maintenance/inspectGraphRelease.py --verify-cron
+```
+
+Le controle verifie un unique runner prive de minute, son contenu et
+son entree cron inchanges, les descripteurs et la livraison inchanges,
+trois nouvelles executions ordinaires FR/EN completes, les delais de
+renouvellement croissants et un certificat encore frais. Il ne lance
+lui-meme aucune maintenance. L'operateur doit exclure les invocations
+manuelles simultanees : les rapports du lanceur n'attestent pas a eux
+seuls l'identite du processus parent. Un resultat insuffisant doit etre
+diagnostique, jamais remplace par un renouvellement manuel presente
+comme une preuve cron.
+
+
+### Adoption unique du lanceur et inventaire post-retrait
+
+Si l'ancienne livraison de production precede Core #390 / Ferme #591,
+`inspectGraphRelease.py --adopt-hold` installe uniquement cette livraison
+CLI deja revue, sous le verrou exclusif. Les deux blobs exacts du lanceur
+sont verifies, ainsi que l'ascendance et les seuls changements permis
+(lanceur, son test et sa documentation, gitlink Core). Aucun nouveau
+certificat, descripteur, code PHP, cache ou index n'est modifie. La reprise
+d'un checkout interrompu entre Farm et Core est bornee a ce gitlink ; les
+autres composants restent controles. Si le nouveau lanceur est deja
+installe dans un descendant coherent, aucune operation n'est necessaire.
+Ne pas revenir a un ancien commit ni essayer de renouveler un ancien
+profil non reproductible pour cette adoption.
+
+`inspectGraphRelease.py --audit-retirement` effectue un inventaire
+strictement en lecture seule sur les six wikis : extensions chargees,
+tables SMW/SRF/SESP/Maps, jobs SQL historiques et deuxieme categorie
+`wd_smw_*` (anciens caches propres a Wikidebates, non couverts par
+les 85 tables SQLStore retirees). Le controle signale aussi des chemins
+de dossiers historiques. Il ne supprime rien. Une table de cache
+residuelle doit faire l'objet d'une revue et d'une sauvegarde distinctes ;
+ne pas appliquer le retrait SQLStore a des noms arbitraires. Les files
+de jobs externes et la configuration privee restent a verifier.

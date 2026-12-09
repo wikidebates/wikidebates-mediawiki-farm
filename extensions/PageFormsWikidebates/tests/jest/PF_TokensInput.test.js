@@ -396,3 +396,45 @@ test( 'scalar metadata does not tokenize commas or the former list delimiter', (
 	const token = element.data( 'pfTokensInstance' );
 	expect( token.buildAjaxRequestData( { term: 'Little, Brown' } ).substr ).toBe( 'Little, Brown' );
 } );
+
+test( 'single canonical category tokens retain a literal delimiter, while category lists retain tokenization', () => {
+	element.data( 'pfTokensInstance' ).destroy( element );
+	element.attr( {
+		autocompletedatatype: 'category',
+		autocompletesettings: 'Arguments,list,;',
+		'data-wd-category-title': 'v2',
+		maxvalues: '1'
+	} );
+	new pageforms.select2.tokens().apply( element );
+	expect( element.data( 'select2' ).options.get( 'tokenSeparators' ) ).toEqual( [] );
+	element.data( 'pfTokensInstance' ).destroy( element );
+	element.removeAttr( 'maxvalues' );
+	new pageforms.select2.tokens().apply( element );
+	expect( element.data( 'select2' ).options.get( 'tokenSeparators' ) ).toContain( ';' );
+} );
+
+test.each( [ [ 'arguments', ';' ], [ 'arguments', '@@@' ], [ 'debates', ';' ] ] )(
+	'single native page title (%s, %s) never tokenizes its delimiter', ( kind, delimiter ) => {
+		element.data( 'pfTokensInstance' ).destroy( element );
+		element.attr( {
+			autocompletedatatype: 'page_titles',
+			autocompletesettings: kind + ',list,' + delimiter,
+			maxvalues: '1'
+		} );
+		new pageforms.select2.tokens().apply( element );
+		widget = element.data( 'select2' );
+		expect( widget.options.get( 'tokenSeparators' ) ).toEqual( [] );
+		expect( String( widget.options.get( 'maximumSelectionLength' ) ) ).toBe( '1' );
+		const title = "L'argument " + delimiter + ' (A)';
+		const token = element.data( 'pfTokensInstance' );
+		expect( token.buildAjaxRequestData( { term: title } ) ).toEqual( {
+			format: 'json', action: 'pfautocomplete', limit: 10, substr: title, page_titles: kind
+		} );
+		expect( token.normalizeRemoteResults( { pfautocomplete: [ { title } ] } )[0].id ).toBe( title );
+		element.data( 'pfTokensInstance' ).destroy( element );
+		element.removeAttr( 'maxvalues' );
+		new pageforms.select2.tokens().apply( element );
+		widget = element.data( 'select2' );
+		expect( widget.options.get( 'tokenSeparators' ) ).toBe( delimiter );
+	}
+);

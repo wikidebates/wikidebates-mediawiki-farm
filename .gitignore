@@ -123,6 +123,8 @@ secrets/
 
 # Configurations locales / secrets
 LocalSettings*.php
+# Shared code only; never track LocalSettings.php or its backups.
+!/LocalSettingsHooks.php
 LocalSettings*.php.*
 LocalSettings*.bak
 LocalSettings*.old

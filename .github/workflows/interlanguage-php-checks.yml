@@ -15,7 +15,9 @@
 				"extensions/MobileFrontend",
 				"skins/Vector",
 				"skins/MinervaNeue",
-				"ops/interlanguage/**"
+				"ops/interlanguage/**",
+				"includes/Defines.php",
+				"tests/ci/prepareMediaWikiRelease.py"
 			]
 		},
 		"pull_request": {
@@ -29,7 +31,9 @@
 				"extensions/MobileFrontend",
 				"skins/Vector",
 				"skins/MinervaNeue",
-				"ops/interlanguage/**"
+				"ops/interlanguage/**",
+				"includes/Defines.php",
+				"tests/ci/prepareMediaWikiRelease.py"
 			]
 		},
 		"workflow_dispatch": null

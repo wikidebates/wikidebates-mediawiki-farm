@@ -34,7 +34,7 @@
         "ext-openssl": "*",
         "ext-xml": "*",
         "ext-xmlreader": "*",
-        "guzzlehttp/guzzle": "7.15.2",
+        "guzzlehttp/guzzle": "7.16.5",
         "justinrainbow/json-schema": "5.3.4",
         "liuggio/statsd-php-client": "1.0.18",
         "mck89/peast": "1.17.4",
@@ -86,11 +86,8 @@
         "wikimedia/wrappedstring": "4.0.1",
         "wikimedia/xmp-reader": "0.10.2",
         "zordius/lightncandy": "1.2.6",
-        "mediawiki/semantic-media-wiki": "^7.3",
-        "mediawiki/semantic-result-formats": "^6.0",
-        "mediawiki/maps": "15.1.0",
-        "mediawiki/semantic-extra-special-properties": "^5.0",
-        "pimple/pimple": "^3.5"
+        "pimple/pimple": "^3.5",
+        "wikimedia/textcat": "2.0.0"
     },
     "require-dev": {
         "composer/spdx-licenses": "1.5.8",
