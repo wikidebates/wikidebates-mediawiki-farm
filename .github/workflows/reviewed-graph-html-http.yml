@@ -1,19 +1,9 @@
 {
-	"name": "Reviewed graph HTML HTTP (FR EN / Vector / upstream Minerva / MariaDB)",
+	"name": "TEST ONLY - native chronology cold-cache diagnostic (FR EN)",
 	"on": {
-		"pull_request": {
-			"paths": [
-				".github/workflows/reviewed-graph-html-http.yml",
-				"tests/ci/reviewed-graph-html-http.sh",
-				"includes/page/Article.php",
-				"includes/Output/OutputPage.php",
-				"includes/cache/HTMLFileCache.php",
-				"extensions/MinervaFileCache/**",
-				"extensions/Wikidebates",
-				"skins/Vector",
-				"skins/MinervaNeue",
-				"extensions/MobileFrontend",
-				"includes/Defines.php"
+		"push": {
+			"branches": [
+				"test/cache-chronology-cold"
 			]
 		}
 	},
@@ -21,7 +11,7 @@
 		"contents": "read"
 	},
 	"concurrency": {
-		"group": "${{ github.workflow }}-${{ github.event.pull_request.number }}",
+		"group": "test-chronology-cold-${{ github.ref }}",
 		"cancel-in-progress": true
 	},
 	"jobs": {
@@ -65,7 +55,8 @@
 				{
 					"name": "Run isolated real HTTP tests",
 					"env": {
-						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
+						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}",
+						"WD_TEST_CHRONOLOGY_COLD": "1"
 					},
 					"run": "bash tests/ci/reviewed-graph-html-http.sh"
 				},
