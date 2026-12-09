@@ -1,0 +1,55 @@
+{
+	"name": "TEST ONLY - Identify anonymous reading cookie categories",
+	"on": {
+		"pull_request": {
+			"paths": [
+				".github/workflows/public-interaction-phase-audit.yml"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"interaction-phases": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 15,
+			"steps": [
+				{
+					"uses": "actions/checkout@v7.0.1",
+					"with": {
+						"repository": "wikidebates/wikidebates-core",
+						"ref": "f07ac6f6c56360ad47c865d2f21c0f7948d1edca",
+						"persist-credentials": false
+					}
+				},
+				{
+					"uses": "actions/setup-node@v7.1.0",
+					"with": {
+						"node-version": "22",
+						"cache": "npm",
+						"cache-dependency-path": "tests/package-lock.json"
+					}
+				},
+				{
+					"name": "Install locked browser driver and check exact probe",
+					"run": "set -euo pipefail\ntest \"$(git rev-parse HEAD)\" = \"f07ac6f6c56360ad47c865d2f21c0f7948d1edca\"\nnpm ci --prefix tests --include=dev --ignore-scripts\nnode tests/node_modules/playwright-core/cli.js install --with-deps chromium"
+				},
+				{
+					"name": "Four normal anonymous reading navigations (no retries)",
+					"run": "set -euo pipefail\numask 077\nout=\"$RUNNER_TEMP/interaction-phases\"\nmkdir -p \"$out\"\nfor lang in fr en; do\n\tcase \"$lang\" in\n\t\tfr) url=https://fr.wikidebates.org/wiki/Dieu_existe-t-il_%3F ;;\n\t\ten) url=https://en.wikidebates.org/wiki/Does_God_exist%3F ;;\n\tesac\n\tfor scenario in vector:argument minerva:argument; do\n\t\tskin=\"${scenario%:*}\"\n\t\tinteraction=\"${scenario#*:}\"\n\t\tfile=\"$RUNNER_TEMP/reading-probe-local.json\"\n\t\tnode maintenance/probePagePerformance.cjs \"--url=$url\" \"--skin=$skin\" --rounds=1 --cache=fresh \"--interaction=$interaction\" --interaction-phases=yes \"--out=$file\" >/dev/null\n\t\tnode - \"$file\" \"$lang\" \"$skin\" \"$interaction\" \"$out/$lang-$skin-$interaction.json\" <<'NODE'\nconst fs = require('node:fs');\nconst [file, language, skin, interaction, output] = process.argv.slice(2);\nconst data = JSON.parse(fs.readFileSync(file, 'utf8'));\nconst report = {\n\tlanguage, skin, interaction, browser: data.browserVersion,\n\tsamples: data.samples.map(sample => ({\n\t\tround: sample.round, status: sample.interaction.status,\n\t\tpreparation: sample.interaction.preparation,\n\t\tmetrics: sample.interaction.metrics,\n\t\tphases: sample.interactionPhases\n\t}))\n};\nfs.writeFileSync(output, JSON.stringify(report, null, '\\t') + '\\n', { mode: 0o600 });\nconsole.log('WD_READING_PROVENANCE ' + JSON.stringify(report));\nif (data.samples.length !== 1 || data.samples.some(s => s.interaction.status !== 'ready')) process.exitCode = 1;\n// Unknown source and incomplete phases remain explicit diagnostic results, not retried.\nNODE\n\t\trm -f \"$file\"\n\tdone\ndone"
+				},
+				{
+					"name": "Retain bounded sanitized reports (including partial observations)",
+					"if": "${{ always() }}",
+					"uses": "actions/upload-artifact@v7.0.2",
+					"with": {
+						"name": "anonymous-reading-cookie-categories",
+						"path": "${{ runner.temp }}/interaction-phases/*.json",
+						"if-no-files-found": "warn"
+					}
+				}
+			]
+		}
+	}
+}
