@@ -189,5 +189,84 @@ class Admission(unittest.TestCase):
 			M["tree_entries"](b"100644 blob " + b"a"*40 + b"\t../escape\0")
 
 
+
+class CommandPolicy(unittest.TestCase):
+	def test_ordinary_approval_never_opens_tty(self):
+		target = "a" * 40
+		with patch("builtins.open", side_effect=AssertionError("unexpected tty")), contextlib.redirect_stdout(io.StringIO()):
+			self.assertEqual(M["approve_release"](target, True), "ordinary-command:" + target)
+			with self.assertRaisesRegex(RuntimeError, "Graph compatibility changed"):
+				M["approve_release"](target, False)
+			self.assertEqual(M["approve_release"](target, False, exact_review=True), "explicit-exact-command:" + target)
+
+	def test_graph_classification_requires_both_wikis(self):
+		match = lambda review, observation: review["compat"] == observation["compat"]
+		launcher = {"reviewed_runtime_matches": match}
+		reviews = {lang: {"compat": lang} for lang in M["LANGS"]}
+		self.assertEqual(M["release_class"](launcher, reviews, reviews), "COMPATIBLE_APPLICATION")
+		self.assertEqual(M["release_class"](launcher, reviews, reviews | {"en": {"compat": "other"}}),
+			"GRAPH_RECERTIFICATION")
+
+	def test_checkout_verification_keeps_required_files_and_dirty_checks(self):
+		with tempfile.TemporaryDirectory() as temp:
+			root = Path(temp)
+			sha = "a" * 40
+			def git(where, *cmd):
+				if cmd[0] == "rev-parse":
+					return (str(where) + "\n" + sha + "\n").encode()
+				return b" M file\n" if where == root / "extensions/Wikidebates" and dirty else b""
+			pins = {"extensions/Wikidebates": sha}
+			dirty = False
+			verify = M["verify_checkout"]
+			with self.assertRaisesRegex(RuntimeError, "Missing required file"):
+				verify(git, root, sha, sha, pins, pins)
+			for name in ("extensions/Flow/extension.json", "extensions/Interlanguage/extension.json",
+				"extensions/PageFormsWikidebates/extension.json", "extensions/Wikidebates/src/AutoParentLink.php"):
+				path = root / name
+				path.parent.mkdir(parents=True, exist_ok=True)
+				path.touch()
+			with contextlib.redirect_stdout(io.StringIO()):
+				verify(git, root, sha, sha, pins, pins)
+			dirty = True
+			with self.assertRaisesRegex(RuntimeError, "Tracked submodule changes"):
+				verify(git, root, sha, sha, pins, pins)
+
+	def test_recent_receipts_are_informational_and_require_installation_match(self):
+		import datetime
+		with tempfile.TemporaryDirectory() as temp:
+			state = Path(temp)
+			runs = state / "maintenance-runs"
+			runs.mkdir()
+			now = 1796820000
+			for stamp in (now - 1000, now - 180, now - 120, now - 60, now + 60):
+				name = datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-abcdef"
+				(runs / name).mkdir()
+			reviews = {lang: {"database_sha256": lang} for lang in M["LANGS"]}
+			paths = {lang: state / lang for lang in M["LANGS"]}
+			def sample(folder, load, reviews, paths, launcher, since):
+				stamp = datetime.datetime.strptime(folder.name[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+				return {"started": stamp, "expiry": {lang: stamp + 300 for lang in M["LANGS"]}}
+			with patch.dict(M["I"], {"renewal_sample": sample, "read_event": lambda *args: {},
+				"check_installation": lambda *args: None}):
+				self.assertEqual(len(M["recent_renewals"](state, None, reviews, paths, {}, now)), 3)
+				with patch.dict(M["I"], {"check_installation": lambda *args: (_ for _ in ()).throw(RuntimeError("schema"))}):
+					self.assertIsNone(M["recent_renewals"](state, None, reviews, paths, {}, now))
+
+	def test_timings_record_success_and_failure(self):
+		with tempfile.TemporaryDirectory() as temp:
+			path = Path(temp) / "timings.json"
+			timings = M["Timings"](path)
+			with timings.measure("git"):
+				pass
+			with self.assertRaises(ValueError):
+				with timings.measure("git"):
+					raise ValueError("fixture")
+			with contextlib.redirect_stdout(io.StringIO()):
+				timings.report()
+			result = json.loads(path.read_text())
+			self.assertEqual(result["phases"]["git"]["calls"], 2)
+			self.assertGreaterEqual(result["phases"]["git"]["seconds"], 0)
+
+
 if __name__ == "__main__":
 	unittest.main()
