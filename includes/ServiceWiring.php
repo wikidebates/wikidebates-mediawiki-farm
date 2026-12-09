@@ -1909,6 +1909,13 @@ return [
 		$rl->setModuleSkinStyles( $moduleSkinStyles );
 		$rl->addSource( $config->get( MainConfigNames::ResourceLoaderSources ) );
 
+		// Wikidebates: keep MobileFrontend's oversized public startup module
+		// in a stable HTTP bundle without changing the upstream submodule,
+		// its dependencies, or any explicitly declared group.
+		if ( isset( $modules['mobile.startup'] ) && !isset( $modules['mobile.startup']['group'] ) ) {
+			$modules['mobile.startup']['group'] = 'wd-mobile-startup';
+		}
+
 		// Core modules, then extension/skin modules
 		$rl->register( include MW_INSTALL_PATH . '/resources/Resources.php' );
 		$rl->register( $modules );
