@@ -1,0 +1,65 @@
+# Mise à jour unique de Wikidébats
+
+Depuis la racine de la Ferme, sous le compte webmaster :
+
+```sh
+python3 maintenance/updateWikidebates.py
+```
+
+`--check` récupère main et affiche le delta, sans changer le checkout ni
+les certificats. `--rehearse` construit et observe la livraison actuellement
+installée (ou la cible fusionnée indiquée par `--target`), sans approbation,
+checkout ou révocation. C'est la recette préalable sur le vrai serveur.
+`--target SHA` permet de viser une livraison fusionnée
+précise. Sans cible, main est figé au début de la commande. Aucun
+`git pull`, `composer update` ou `git submodule update --remote` additionnel.
+Le mode normal exige une confirmation interactive liée au SHA exact.
+
+Une livraison Farm strictement statique réutilise le coordinateur
+compatible existant. Une livraison avec PHP, gitlinks ou Composer est
+préparée dans un dossier privé hors webroot à partir des objets Git exacts,
+y compris les sous-modules épinglés, et du verrou Composer. Les fichiers
+locaux de configuration sont référencés sans les publier. Les deux
+preflights par langue vérifient la base, le schéma, la capture, la revue
+partagée et la stabilité du runtime cible. Le probe refuse les closures dont
+l'identité dépendrait du chemin temporaire. Les fichiers de configuration et le contrat natif doivent rester inchangés.
+Les changements du profil de paramètres provenant du code sont affichés et
+soumis à la même revue explicite ; les valeurs sensibles restent privées. Le preflight charge le code fusionné :
+ce n'est pas une sandbox pour du PHP non fiable.
+
+Examiner le diff exact et les résultats CI (et la validation du vrai
+Minerva privé si applicable) avant la confirmation. Le programme construit
+alors les descripteurs à partir de cette approbation explicite, du diff
+identifié et des observations, jamais d'un runtime simplement constaté.
+Il enregistre les preuves, le runner figé et le plan avant le hold.
+La préparation, les téléchargements et la confirmation ont lieu sous le
+verrou partagé : le cron ordinaire peut continuer. Le verrou exclusif n'est
+pris que pour la reprise du plan figé, sa revalidation et son application.
+Les certificats ne sont révoqués qu'après ce point. Le coordinateur
+natif effectue la transition, avec checkout fast-forward, mise à jour des
+pins exacts, vérification des dépendances et comparaison du runtime
+installé à la cible approuvée. Les six panneaux dynamiques et les six
+versions HTTP sont contrôlés, puis le hold est libéré. Après sortie du
+verrou, trois nouvelles exécutions ordinaires du cron sont observées.
+
+En cas d'arrêt, relancer **la même commande**. Le journal privé
+`~/files/wikidebates-updates/pending.json` désigne la cible et le runner
+figés, même si main a avancé. Ne jamais effacer les journaux ou holds.
+Les backups et arbres Composer intermédiaires sont conservés ; un ancien
+vendor reconstruit depuis le lock est explicitement distingué d'une copie.
+Les arbres de staging achevés sont retirés après le reçu durable ; les
+preuves et sauvegardes de vendor sont conservées. Les hooks Git locaux de
+checkout sont désactivés pour ces commandes : l'outil gère lui-même Composer
+et les contrôles, sans modifier la configuration Git permanente. Les protections
+GitHub ne sont pas modifiées.
+
+Limites intentionnelles : pas de migration SQL, changement de configuration
+locale, changement du lanceur natif/protocole de verrou, ajout/suppression
+de gitlink ou changement de gitlink imbriqué. Le filtre de chemins SQL ne
+prouve pas l'absence de migration implicite : la revue reste obligatoire.
+Une cible qui dépend d'un chemin de staging ou de fichiers locaux non
+versionnés supplémentaires est refusée avant la révocation. Les transitions
+non prises en charge gardent leur procédure dédiée. Aucun déploiement
+automatique sur production ni changement de cron. PHP 8.4 et Python 3.13,
+Composer 2, Git et curl sont requis. Une CI verte ne remplace pas la
+recette privée ni les contrôles HTTP réels.

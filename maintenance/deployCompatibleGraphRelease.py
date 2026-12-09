@@ -68,6 +68,8 @@ def unreviewed(entries, *, farm):
 			allowed |= path in (SCRIPT, TEST, TRANSITION, TRANSITION_TEST,
 				"maintenance/inspectGraphRelease.py", "maintenance/InspectRetiredSmwResidues.php",
 				"tests/ci/testInspectGraphRelease.py",
+				"maintenance/updateWikidebates.py", "maintenance/ObserveFarmRelease.php",
+				"tests/ci/testUpdateWikidebates.py",
 				# Explicitly reviewed CLI-only retired-cache storage scope.
 				"maintenance/WikidebatesSmwStorage.php", "maintenance/RetireSmwTables.php",
 				"maintenance/retireSmwTables.py", "tests/ci/testSmwStorageRetirement.php",
@@ -417,7 +419,7 @@ def main():
 		pair = installed()
 		if pair["farm"] != target:
 			require(pair["farm"] == farm_before, "Unexpected Farm checkout")
-			run("checkout-farm", ["git", "-c", "submodule.recurse=false", "merge", "--ff-only",
+			run("checkout-farm", ["git", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "merge", "--ff-only",
 				"--no-overwrite-ignore", target])
 		if pair["core"] != core_target:
 			require(pair["core"] == core_before, "Unexpected Core checkout")
