@@ -47,8 +47,11 @@ En cas d'arrêt, relancer **la même commande**. Le journal privé
 figés, même si main a avancé. Ne jamais effacer les journaux ou holds.
 Les backups et arbres Composer intermédiaires sont conservés ; un ancien
 vendor reconstruit depuis le lock est explicitement distingué d'une copie.
-Les dossiers privés de préparation et de sauvegarde occupent de l'espace :
-les conserver jusqu'à la validation et la sauvegarde indépendante.
+Les arbres de staging achevés sont retirés après le reçu durable ; les
+preuves et sauvegardes de vendor sont conservées. Les hooks Git locaux de
+checkout sont désactivés pour ces commandes : l'outil gère lui-même Composer
+et les contrôles, sans modifier la configuration Git permanente. Les protections
+GitHub ne sont pas modifiées.
 
 Limites intentionnelles : pas de migration SQL, changement de configuration
 locale, changement du lanceur natif/protocole de verrou, ajout/suppression

@@ -419,7 +419,7 @@ def main():
 		pair = installed()
 		if pair["farm"] != target:
 			require(pair["farm"] == farm_before, "Unexpected Farm checkout")
-			run("checkout-farm", ["git", "-c", "submodule.recurse=false", "merge", "--ff-only",
+			run("checkout-farm", ["git", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "merge", "--ff-only",
 				"--no-overwrite-ignore", target])
 		if pair["core"] != core_target:
 			require(pair["core"] == core_before, "Unexpected Core checkout")

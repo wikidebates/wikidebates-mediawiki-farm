@@ -132,7 +132,7 @@ def replace_vendor(live, backup, candidate, old, target, dev, retained, build, e
 	recovery = build("old") if backup_state != "OLD" and live_state != "OLD" else None
 	if source is not None:
 		verify_vendor(source, target, dev)
-		if expected is not None and same_packages(old, target, dev):
+		if expected is not None and (source == candidate or same_packages(old, target, dev)):
 			require(vendor_digest(source) == expected, "Prepared vendor bytes differ; preserve existing installation")
 	if recovery is not None:
 		verify_vendor(recovery, old, dev)
@@ -164,6 +164,27 @@ def replace_vendor(live, backup, candidate, old, target, dev, retained, build, e
 			raise
 	verify_vendor(live, target, dev)
 	verify_vendor(backup, old, dev)
+
+
+def export_index(repo, ref, dest, logdir, git):
+	"""Use a disposable Git index; do not export ignored local files or
+	alter the actual index, even when the working tree is different."""
+	dest.mkdir(parents=True, exist_ok=True)
+	with tempfile.TemporaryDirectory(prefix="git-index-", dir=logdir) as temporary:
+		env = os.environ | {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
+		git(repo, "-c", "core.hooksPath=/dev/null", "read-tree", ref, env=env)
+		git(repo, "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "checkout-index",
+			"-a", "--prefix=" + str(dest) + "/", env=env)
+
+
+def cleanup_stage(stage):
+	# A completed stage is disposable, not the predecessor backup, evidence
+	# or frozen runner. rmtree does not follow the private config symlinks.
+	try:
+		if stage.is_dir() and not stage.is_symlink():
+			shutil.rmtree(stage)
+	except OSError:
+		print("STAGE_CLEANUP=RETAINED", flush=True)
 
 
 def tree_entries(raw):
@@ -540,12 +561,7 @@ def main():
 	def materialize(repo, ref, dest, omit_optional=False):
 		# A temporary index avoids changing the live index or using export-ignore.
 		entries = tree(repo, ref)
-		dest.mkdir(parents=True, exist_ok=True)
-		with tempfile.TemporaryDirectory(prefix="git-index-", dir=logs) as temporary:
-			env = os.environ | {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
-			git(repo, "-c", "core.hooksPath=/dev/null", "read-tree", ref, env=env)
-			git(repo, "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "checkout-index",
-				"-a", "--prefix=" + str(dest) + "/", env=env)
+		export_index(repo, ref, dest, logs, git)
 		for path, (mode, oid) in entries.items():
 			file = dest / path
 			if mode == "160000":
@@ -621,6 +637,7 @@ def main():
 				require(all(before[lang] == targets[lang] for lang in LANGS), "Staged predecessor does not reproduce live runtime")
 			require(current() == old and file_hashes(mw, CONFIGS) == configuration, "Predecessor changed during rehearsal")
 			save(folder / "rehearsal.json", {"from": old_ref, "to": target, "before": before, "target": targets})
+			cleanup_stage(stage)
 			print("REHEARSAL=COMPLETE; no deployment or approval", flush=True)
 			return 0
 		# Operator approval binds the actual reviewed Git diff, stable staged
@@ -699,6 +716,9 @@ def main():
 	clean(mixed=progress is not None and progress["phase"] == "revoked")
 	if progress is None:
 		collisions()
+		for lang in LANGS:
+			require(L["reviewed_runtime_matches"](old[lang], observe(lang, "revalidate-before-hold")), "Predecessor runtime changed before hold")
+		verify_staged(mw, target, stage, omit_optional=True)
 		verify_vendor(mw / "vendor", old_lock, dev)
 		if composer_changed:
 			verify_vendor(folder / "vendor-before", old_lock, dev)
@@ -739,10 +759,10 @@ def main():
 		clean(mixed=True)
 		collisions()
 		if head() == old_ref:
-			run("checkout-farm", ["git", "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-overwrite-ignore", target])
+			run("checkout-farm", ["git", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-overwrite-ignore", target])
 		for path in sorted(changed_pins):
 			if head(mw / path) == old_pins[path]:
-				run("checkout-" + path.replace("/", "-"), ["git", "submodule", "update", "--checkout", "--no-fetch", "--", path])
+				run("checkout-" + path.replace("/", "-"), ["git", "-c", "core.hooksPath=/dev/null", "submodule", "update", "--checkout", "--no-fetch", "--", path])
 			require(head(mw / path) == new_pins[path], "Submodule differs: " + path)
 		require(file_hashes(mw, CONFIGS) == configuration, "Configuration changed during checkout")
 		if composer_changed:
@@ -843,6 +863,7 @@ def main():
 			"checkout": checkout, "select": select, "accept": accept, "verify_completed": verify_completed})
 	verify_completed()
 	require(T["load_completed"](state, manifest, load) is not None, "Missing durable acceptance")
+	cleanup_stage(stage)
 	pending.unlink()
 	T["sync_directory"](root)
 	print("MEDIAWIKI=" + new_version, flush=True)

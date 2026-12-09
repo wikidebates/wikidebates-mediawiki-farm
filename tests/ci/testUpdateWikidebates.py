@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -144,6 +145,44 @@ class Admission(unittest.TestCase):
 			M["config_links"](stage, live, M["file_hashes"](live, M["CONFIGS"]))
 			for name in M["CONFIGS"]:
 				self.assertEqual((stage / name).resolve(), live / name)
+
+	def test_real_git_export_excludes_private_files_and_preserves_index(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			repo = root / "repo"
+			repo.mkdir()
+			def git(where, *cmd, env=None):
+				return subprocess.check_output(["git", "-C", str(where), *cmd], env=env, stderr=subprocess.DEVNULL)
+			git(repo, "init", "-q")
+			git(repo, "config", "user.name", "Test")
+			git(repo, "config", "user.email", "test@example.invalid")
+			(repo / ".gitattributes").write_text("public.php export-ignore\n")
+			(repo / ".gitignore").write_text("LocalSettings.php\n")
+			(repo / "public.php").write_text("<?php echo 1;\n")
+			git(repo, "add", ".")
+			git(repo, "commit", "-qm", "initial")
+			(repo / "LocalSettings.php").write_text("private")
+			(repo / "public.php").write_text("<?php echo 2;\n")
+			before = git(repo, "status", "--porcelain")
+			index = (repo / ".git/index").read_bytes()
+			dest = root / "stage"
+			M["export_index"](repo, "HEAD", dest, root, git)
+			self.assertEqual((dest / "public.php").read_text(), "<?php echo 1;\n")
+			self.assertFalse((dest / "LocalSettings.php").exists())
+			self.assertEqual((repo / ".git/index").read_bytes(), index)
+			self.assertEqual(git(repo, "status", "--porcelain"), before)
+
+	def test_php_reflection_uses_canonical_hook_source(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			live, stage = root / "live", root / "stage"
+			live.mkdir()
+			stage.mkdir()
+			(live / "hooks.php").write_text("<?php function hookFixture() { return function() {}; }\n")
+			(stage / "hooks.php").symlink_to(live / "hooks.php")
+			result = subprocess.check_output(["php", "-r",
+				"require $argv[1]; echo (new ReflectionFunction(hookFixture()))->getFileName();", str(stage / "hooks.php")])
+			self.assertEqual(result.decode(), str(live / "hooks.php"))
 
 	def test_invalid_tree(self):
 		with self.assertRaises(RuntimeError):
