@@ -23,6 +23,11 @@ on:
       - 'tests/phpunit/integration/WikidebatesFarmCombinedExtensionTest.php'
       - 'tests/ci/cross-submodule-integration.sh'
       - 'tests/ci/nativeArgumentMap.php'
+      - 'maintenance/runCacheMaintenance.py'
+      - 'maintenance/withFarmDeploymentLock.py'
+      - 'tests/ci/testRunCacheMaintenance.py'
+      - 'tests/ci/testCacheDispatcherIntegration.py'
+      - 'docs/cache-maintenance-dispatcher.md'
       - '.github/workflows/farm-cross-extension-checks.yml'
   push:
     branches:
@@ -44,6 +49,11 @@ on:
       - 'tests/phpunit/integration/WikidebatesFarmCombinedExtensionTest.php'
       - 'tests/ci/cross-submodule-integration.sh'
       - 'tests/ci/nativeArgumentMap.php'
+      - 'maintenance/runCacheMaintenance.py'
+      - 'maintenance/withFarmDeploymentLock.py'
+      - 'tests/ci/testRunCacheMaintenance.py'
+      - 'tests/ci/testCacheDispatcherIntegration.py'
+      - 'docs/cache-maintenance-dispatcher.md'
       - '.github/workflows/farm-cross-extension-checks.yml'
   workflow_dispatch:
 
@@ -73,6 +83,8 @@ jobs:
           coverage: none
           extensions: sqlite3, pdo_sqlite, intl, mbstring
           tools: composer:v2
+      - name: Exercise dispatcher and exact pinned Core window with disposable locks
+        run: python3 -B tests/ci/testCacheDispatcherIntegration.py
       - name: Check shell syntax
         run: bash -n tests/ci/cross-submodule-integration.sh
       - name: Execute disposable cross-extension integration checks
