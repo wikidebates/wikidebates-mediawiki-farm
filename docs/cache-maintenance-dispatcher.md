@@ -75,3 +75,18 @@ MediaWiki CLI reports are simulated. It checks both queue modes independently
 of history, both-wiki terminal and nonterminal states, malformed reports,
 exclusive deployment contention and same-wiki window contention. It cannot
 attest the untracked production wrapper or real cron invocation equivalence.
+
+## Required release evidence
+
+The installed data-only production deployment mailbox independently requires
+successful `farm-baseline`, `pinned-dependencies-audit` and
+`farm-cross-extension-checks` workflow runs on the exact PR head and the
+merged main commit, plus the trusted coordinator's `deployment-ready` gate
+and successful main-push coordinator run. All three are needed even when
+no gitlink changes. The dispatcher, lock helper, associated tests and this
+migration document therefore trigger the two path-filtered required workflows
+on PR and main push. The cross-extension workflow additionally runs the
+same isolated dispatcher integration test with the exact installed Core pin.
+No mailbox permission, gate, required workflow identity, production command
+or cron setting is changed. The actual component CI and migration review
+remain independent obligations; absence of a required run is not success.

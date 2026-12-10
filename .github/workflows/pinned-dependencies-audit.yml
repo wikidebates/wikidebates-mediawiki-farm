@@ -27,7 +27,12 @@
 				"tests/ci/checkSmwRetirementLock.php",
 				"tests/ci/rehearse-smw-retirement.sh",
 				"tests/ci/interlanguage-integration.sh",
-				"tests/ci/summarizeSeoReleaseBenchmark.py"
+				"tests/ci/summarizeSeoReleaseBenchmark.py",
+				"maintenance/runCacheMaintenance.py",
+				"maintenance/withFarmDeploymentLock.py",
+				"tests/ci/testRunCacheMaintenance.py",
+				"tests/ci/testCacheDispatcherIntegration.py",
+				"docs/cache-maintenance-dispatcher.md"
 			]
 		},
 		"push": {
@@ -53,7 +58,12 @@
 				"tests/ci/checkSmwRetirementLock.php",
 				"tests/ci/rehearse-smw-retirement.sh",
 				"tests/ci/interlanguage-integration.sh",
-				"tests/ci/summarizeSeoReleaseBenchmark.py"
+				"tests/ci/summarizeSeoReleaseBenchmark.py",
+				"maintenance/runCacheMaintenance.py",
+				"maintenance/withFarmDeploymentLock.py",
+				"tests/ci/testRunCacheMaintenance.py",
+				"tests/ci/testCacheDispatcherIntegration.py",
+				"docs/cache-maintenance-dispatcher.md"
 			]
 		}
 	},
