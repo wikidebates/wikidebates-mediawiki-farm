@@ -66,6 +66,10 @@
 				{
 					"name": "Verify reusable update and vendor recovery",
 					"run": "python3 tests/ci/testUpdateWikidebates.py"
+				},
+				{
+					"name": "Verify versioned cache dispatcher contract",
+					"run": "python3 -B tests/ci/testRunCacheMaintenance.py"
 				}
 			]
 		}
