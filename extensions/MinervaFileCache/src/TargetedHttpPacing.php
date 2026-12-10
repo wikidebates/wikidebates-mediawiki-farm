@@ -22,7 +22,7 @@ final class TargetedHttpPacing {
 			return false;
 		}
 		foreach (self::FIELDS as $field) {
-			if (!isset($before->$field)) { return false; }
+			if (!property_exists($before, $field)) { return false; }
 		}
 		$deadline = hrtime(true) + $delayMs * 1000000;
 		do {
@@ -34,7 +34,9 @@ final class TargetedHttpPacing {
 			['page_id' => (int)$before->page_id], __METHOD__);
 		if (!$after) { return false; }
 		foreach (self::FIELDS as $field) {
-			if (!isset($after->$field) || (string)$after->$field !== (string)$before->$field) {
+			if (!property_exists($after, $field) ||
+				($after->$field === null) !== ($before->$field === null) ||
+				(string)$after->$field !== (string)$before->$field) {
 				return false;
 			}
 		}
