@@ -67,3 +67,11 @@ Run the offline contract tests with
 `python3 -B tests/ci/testRunCacheMaintenance.py`. They exercise only mocked
 children and temporary source trees; they neither access production nor
 prove the real server cron/lock equivalence.
+
+The reviewed public FR/EN HTTP workflow also runs `testCacheDispatcherIntegration.py`
+against the exact Farm Core gitlink. The dispatcher launches the real shell
+window and shared-lock implementation in a private temporary tree; only the
+MediaWiki CLI reports are simulated. It checks both queue modes independently
+of history, both-wiki terminal and nonterminal states, malformed reports,
+exclusive deployment contention and same-wiki window contention. It cannot
+attest the untracked production wrapper or real cron invocation equivalence.
