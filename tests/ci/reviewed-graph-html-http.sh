@@ -44,11 +44,11 @@ export MW_INSTALL_PATH="$PWD"
 for file in extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wikidebates/tests/argumentGraphHttpRouter.php extensions/Wikidebates/tests/argumentGraphRecentDebates.php; do
 	php -l "$file"
 done
-php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
-
-# Test the opt-in policy independently of the complete strict suite above.
+# Test the opt-in policy in its own disposable database first.
 WD_TEST_TARGETED_REPLAY=1 WD_TEST_PARENT_FILE_RETENTION=1 \
-	php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee -a "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+# Then run the unchanged default strict suite with independent databases.
+php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee -a "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 grep -q '^WD_PARENT_FILE_RETENTION ' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 grep -q '^WD_PARENT_SHARED_PROFILE ' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 
