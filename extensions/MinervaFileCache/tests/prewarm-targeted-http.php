@@ -90,11 +90,12 @@ try {
 	if (count($files) !== 1) {
 		throw new RuntimeException('Single-page prewarm unexpectedly created ' . count($files) . ' cache files');
 	}
-	$invokeSkip = static function (string $device) use ($localSettings, $targetId): array {
+	$invokeSkip = static function (string $device, bool $pace = false) use ($localSettings, $targetId): array {
 		$args = [PHP_BINARY, '-d', 'auto_prepend_file=' . __DIR__ . '/bootstrap.php',
 			dirname(__DIR__) . '/maintenance/prewarm.php', '--conf=' . $localSettings,
 			'--page-id=' . $targetId, '--device=' . $device,
-			'--skip-valid', '--delay-ms=250'];
+			'--skip-valid', '--delay-ms=250', ...($pace ? ['--pace-before-http'] : [])];
+		$started = hrtime(true);
 		$child = proc_open($args, [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $childPipes);
 		if (!is_resource($child)) { throw new RuntimeException('Cannot start selective prewarm'); }
 		fclose($childPipes[0]);
@@ -102,10 +103,12 @@ try {
 		$err = stream_get_contents($childPipes[2]);
 		fclose($childPipes[1]);
 		fclose($childPipes[2]);
-		return ['exit' => proc_close($child), 'output' => $out, 'error' => $err];
+		$exit = proc_close($child);
+		return ['exit' => $exit, 'output' => $out, 'error' => $err,
+			'duration_ms' => (hrtime(true) - $started) / 1000000];
 	};
 	$beforeHash = hash_file('sha256', $files[0]);
-	$local = $invokeSkip('android');
+	$local = $invokeSkip('android', true);
 	if ($local['exit'] !== 0 || !str_contains($local['output'], '"LOCAL_HIT":1') ||
 		hash_file('sha256', $files[0]) !== $beforeHash ||
 		count(glob($state . '/mobile-cache/*/*/*/*.cache') ?: []) !== 1) {
@@ -122,12 +125,22 @@ try {
 			' hash_actual=' . hash('sha256', $variantActual) .
 			' hash_expected=' . hash('sha256', $variantExpected));
 	}
-	$iphone = $invokeSkip('iphone');
+	$iphone = $invokeSkip('iphone', true);
 	if ($iphone['exit'] !== 0 || !str_contains($iphone['output'], '"MISS":1') ||
+		$iphone['duration_ms'] < 250 ||
 		count(glob($state . '/mobile-cache/*/*/*/*.cache') ?: []) !== 2) {
 		throw new RuntimeException('Missing iPhone variant must be generated independently: ' .
 			substr($iphone['output'] . $iphone['error'], -1000));
 	}
+	$iphoneLocal = $invokeSkip('iphone', true);
+	if ($iphoneLocal['exit'] !== 0 || !str_contains($iphoneLocal['output'], '"LOCAL_HIT":1')) {
+		throw new RuntimeException('Already-valid iPhone remains a local HIT with pacing enabled');
+	}
+	echo json_encode(['type' => 'targeted_http_pacing_lab',
+		'android_local_ms' => round($local['duration_ms'], 2),
+		'iphone_miss_ms' => round($iphone['duration_ms'], 2),
+		'iphone_local_ms' => round($iphoneLocal['duration_ms'], 2),
+		'configured_delay_ms' => 250], JSON_THROW_ON_ERROR) . "\n";
 	echo json_encode(['result' => 'PASS', 'pageId' => $targetId,
 		'cachedFiles' => 2, 'httpCache' => 'HIT', 'localAndroid' => 'LOCAL_HIT', 'iphone' => 'MISS'], JSON_THROW_ON_ERROR) . "\n";
 } finally {

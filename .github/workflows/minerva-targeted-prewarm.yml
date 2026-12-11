@@ -14,6 +14,7 @@ on:
       - 'extensions/MinervaFileCache/src/Cached*.php'
       - 'extensions/MinervaFileCache/src/Hooks.php'
       - 'extensions/MinervaFileCache/src/Prewarm.php'
+      - 'extensions/MinervaFileCache/src/TargetedHttpPacing.php'
       - 'extensions/MinervaFileCache/src/PublicPageGuard.php'
       - 'extensions/MinervaFileCache/src/ResponsePolicy.php'
       - 'extensions/MinervaFileCache/src/Store.php'
