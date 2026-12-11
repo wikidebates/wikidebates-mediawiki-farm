@@ -105,8 +105,12 @@ checks. Both repeated FR/EN observations of the live and staged runtime must
 match each other and the exact approved runtime digest, not only the v2
 maintenance compatibility digest. Missing or different evidence uses the
 ordinary reviewed release path; it does not authorize stale cache proofs.
-The static application then independently checks the exact runtime before
-and after checkout under the existing exclusive lock. Unexpected drift
-after checkout still revokes the reviewed checkpoints. The normal static
-journal and frozen updater remain responsible for recovery. No cache
-validator, contract calculation, profile, expiry or cron option is changed.
+The staged evidence is bound to the exact release endpoints, active review
+descriptors and private configuration hashes in the private update journal.
+The static application requires the recorded frozen runner and evidence;
+it independently checks the exact runtime and configuration before and
+after checkout under the existing exclusive lock, including on resume.
+Unexpected drift after checkout still revokes the reviewed checkpoints.
+An invalid or changed record is not silently discarded or reapproved.
+No cache validator, contract calculation, profile, expiry or cron option
+is changed.

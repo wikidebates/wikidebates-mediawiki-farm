@@ -171,8 +171,11 @@ class CompatibilityTests(unittest.TestCase):
 			"diff", "--raw", "--no-abbrev", "-z", old, symlink, "--")))
 
 	def test_neutral_runtime_requires_exact_review_and_complete_parts(self):
-		review = {"maintenance_runtime_sha256": "a" * 64, "maintenance_compatibility_sha256": "b" * 64}
-		event = {"runtime_sha256": "a" * 64, "maintenance_compatibility_sha256": "b" * 64,
+		review = {"database_sha256": "f" * 64, "maintenance_runtime_sha256": "a" * 64,
+			"maintenance_compatibility_sha256": "b" * 64}
+		event = {"database_sha256": "f" * 64, "configured_review_source_sha256": "e" * 64,
+			"configured_review_descriptor_sha256": "d" * 64,
+			"runtime_sha256": "a" * 64, "maintenance_compatibility_sha256": "b" * 64,
 			"runtime_parts": {key: "c" * 64 for key in M["NEUTRAL_RUNTIME_PARTS"]},
 			"hook_fingerprint_profile": "wikidebates-graph-hook-descriptions-v2",
 			"unavailable_hook_descriptions": 0}
@@ -191,9 +194,47 @@ class CompatibilityTests(unittest.TestCase):
 		self.assertTrue(eligible(reviews, observations, observations))
 		self.assertFalse(eligible(reviews, observations, {"fr": event}))
 		self.assertFalse(eligible(reviews, observations, observations | {"en": event |
-			{"configured_review_descriptor_sha256": "d" * 64}}))
+			{"configured_review_descriptor_sha256": "a" * 64}}))
 		self.assertFalse(eligible(reviews, observations, observations | {"en": event |
 			{"runtime_parts": event["runtime_parts"] | {"settings_sha256": "d" * 64}}}))
+
+	def test_neutral_record_is_bound_to_release_reviews_and_config(self):
+		digest = runpy.run_path(str(SOURCE.with_name("GraphReleaseTransition.py")))["digest"]
+		review = {"database_sha256": "f" * 64, "maintenance_runtime_sha256": "a" * 64,
+			"maintenance_compatibility_sha256": "b" * 64}
+		event = {"database_sha256": "f" * 64, "configured_review_source_sha256": "e" * 64,
+			"configured_review_descriptor_sha256": "d" * 64,
+			"runtime_sha256": "a" * 64, "maintenance_compatibility_sha256": "b" * 64,
+			"runtime_parts": {key: "c" * 64 for key in M["NEUTRAL_RUNTIME_PARTS"]},
+			"hook_fingerprint_profile": "wikidebates-graph-hook-descriptions-v2",
+			"unavailable_hook_descriptions": 0}
+		reviews = {lang: review | {"language": lang} for lang in M["LANGUAGES"]}
+		observations = {lang: event for lang in M["LANGUAGES"]}
+		config = {name: "1" * 64 for name in M["NEUTRAL_CONFIGS"]}
+		old, target = "a" * 40, "b" * 40
+		record = {"version": 1, "from": old, "to": target, "before": observations,
+			"target": observations, "configuration": config,
+			"reviews": {lang: digest(reviews[lang]) for lang in M["LANGUAGES"]}}
+		approval = digest(record)
+		check = M["neutral_record_witnesses"]
+		self.assertEqual(check(record, approval, old, target, reviews, config, digest), observations)
+		for args in (
+			(record | {"version": True}, approval, old, target, reviews, config),
+			(record, "0" * 64, old, target, reviews, config),
+			(record, approval, target, old, reviews, config),
+			(record, approval, old, target, reviews | {"en": reviews["en"] | {"changed": True}}, config),
+			(record, approval, old, target, reviews, config | {"LocalSettings.php": "2" * 64}),
+			(record, approval, old, target, reviews, {}),
+			(record, approval, old, target, {"fr": review}, config),
+		):
+			with self.assertRaises(RuntimeError):
+				check(*args, digest)
+		for changed in (record | {"before": None}, record | {"target": {"fr": event}},
+			record | {"target": observations | {"en": event | {"runtime_sha256": "2" * 64}}},
+			record | {"version": True}):
+			with self.assertRaises(RuntimeError):
+				check(changed, digest(changed), old, target, reviews, config, digest)
+
 
 class ReceiptTests(unittest.TestCase):
 	def test_http_error_is_not_an_empty_success(self):

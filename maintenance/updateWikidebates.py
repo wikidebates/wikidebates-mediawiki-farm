@@ -492,10 +492,14 @@ def main():
 	if resume:
 		require(not args.rehearse, "Finish the pending release before rehearsal")
 		pointer = T["private_read"](pending, load)
-		require(pointer.get("kind") in ("static", "reviewed") and
-			set(pointer) == ({"kind", "folder", "runner", "approval"} if pointer["kind"] == "reviewed" else
-			{"kind", "folder", "runner", "from", "target"}) and
+		static_fields = {"kind", "folder", "runner", "from", "target"}
+		require(isinstance(pointer, dict) and pointer.get("kind") in ("static", "reviewed") and
+			(set(pointer) == {"kind", "folder", "runner", "approval"} if pointer["kind"] == "reviewed" else
+				set(pointer) in (static_fields, static_fields | {"neutral"})) and
+			isinstance(pointer.get("folder"), str) and
 			re.fullmatch(r"[0-9a-f]{40}-[0-9a-f]{40}", pointer["folder"]), "Invalid update journal")
+		require("neutral" not in pointer or D["neutral_digest"](pointer["neutral"]),
+			"Invalid neutral evidence digest")
 		folder = private(root / pointer["folder"])
 		runner = private(folder / "runner")
 		require(file_hashes(runner, RUNNER_FILES) == pointer["runner"], "Frozen updater differs")
@@ -591,6 +595,7 @@ def main():
 		require(not args.prepare and lock_mode == "exclusive", "Unexpected static release state")
 		clean(mixed=head() == target and head(core) != new_core)
 		require(is_static(), "Recorded release is no longer statically admissible")
+		require(("neutral" in pointer) == strict_neutral, "Recorded neutral release scope differs")
 		with timings.measure("static-deployment"):
 			result = subprocess.call([sys.executable, str(HERE / "deployCompatibleGraphRelease.py"),
 				"--target", target, "--static-from", old_ref, "--apply-reviewed-compatible-release"], cwd=mw, pass_fds=(fd,))
@@ -811,11 +816,15 @@ def main():
 			require(current() == old and file_hashes(mw, CONFIGS) == configuration,
 				"Predecessor changed during neutral release review")
 			verify_candidate(stage)
-			save(folder / "neutral-evidence.json", {"from": old_ref, "to": target,
+			record = {"version": 1, "from": old_ref, "to": target,
 				"before": before, "target": targets, "configuration": configuration,
-				"reviews": {lang: T["digest"](old[lang]) for lang in LANGS}})
+				"reviews": {lang: T["digest"](old[lang]) for lang in LANGS}}
+			approval = T["digest"](record)
+			D["neutral_record_witnesses"](record, approval, old_ref, target, old,
+				configuration, T["digest"])
+			save(folder / "neutral-evidence.json", record)
 			save(pending, {"kind": "static", "folder": folder.name, "runner": freeze(folder),
-				"from": old_ref, "target": target})
+				"from": old_ref, "target": target, "neutral": approval})
 			cleanup_stage(stage)
 			print("PREPARATION=COMPLETE", flush=True)
 			return 0

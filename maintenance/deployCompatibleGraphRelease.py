@@ -5,12 +5,14 @@ The native launcher remains the sole SQL maintenance authority. This command
 does not synthesize reviews, approve runtime observations, or edit configuration.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -109,30 +111,80 @@ def dispatcher_neutral_delta(raw):
 	return True
 
 
+NEUTRAL_CONFIGS = ("LocalSettings.php", "LocalSettingsHooks.php") + tuple(
+	"LocalSettings_" + lang + ".php" for lang in ("fr", "en", "de", "es", "it", "pt"))
+NEUTRAL_OBSERVATION_KEYS = (
+	"database_sha256", "runtime_sha256", "maintenance_compatibility_sha256",
+	"runtime_parts", "hook_fingerprint_profile", "unavailable_hook_descriptions",
+	"configured_review_source_sha256", "configured_review_descriptor_sha256",
+)
+
+
+def neutral_digest(value):
+	return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
 def neutral_runtime_witness(review, observation):
-	"""Require the exact approved runtime, not only v2 compatibility."""
+	"""Require the exact approved runtime and configured review identity."""
+	if not isinstance(review, dict) or not isinstance(observation, dict):
+		return None
 	parts = observation.get("runtime_parts")
 	runtime = observation.get("runtime_sha256")
 	compatibility = observation.get("maintenance_compatibility_sha256")
 	if (not isinstance(parts, dict) or set(parts) != NEUTRAL_RUNTIME_PARTS or
-			not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
-				for value in [runtime, compatibility, *parts.values()]) or
+			not all(neutral_digest(observation.get(key)) for key in
+				("database_sha256", "runtime_sha256", "maintenance_compatibility_sha256",
+					"configured_review_source_sha256", "configured_review_descriptor_sha256")) or
+			not all(neutral_digest(value) for value in parts.values()) or
+			observation.get("database_sha256") != review.get("database_sha256") or
 			runtime != review.get("maintenance_runtime_sha256") or
 			compatibility != review.get("maintenance_compatibility_sha256") or
 			observation.get("hook_fingerprint_profile") != "wikidebates-graph-hook-descriptions-v2" or
 			type(observation.get("unavailable_hook_descriptions")) is not int or
 			observation["unavailable_hook_descriptions"] != 0):
 		return None
-	return {"runtime_sha256": runtime, "maintenance_compatibility_sha256": compatibility,
-		"runtime_parts": dict(parts)}
+	return {key: observation[key] for key in NEUTRAL_OBSERVATION_KEYS}
 
 
 def neutral_release_observations(reviews, before, after):
 	"""Both independent staged observation pairs must exactly agree."""
-	return (set(reviews) == set(before) == set(after) == set(LANGUAGES) and
+	return (all(isinstance(item, dict) for item in (reviews, before, after)) and
+		set(reviews) == set(before) == set(after) == set(LANGUAGES) and
 		all(before[lang] == after[lang] and
 			neutral_runtime_witness(reviews[lang], before[lang]) is not None
 			for lang in LANGUAGES))
+
+
+def neutral_config_hashes(root):
+	"""Recheck the same owned regular private configuration files as the updater."""
+	result = {}
+	for name in NEUTRAL_CONFIGS:
+		path = root / name
+		info = path.lstat()
+		require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1,
+			"Unexpected neutral release configuration file: " + name)
+		result[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+	return result
+
+
+def neutral_record_witnesses(record, approval, old_ref, target, reviews, configuration, digest):
+	"""Validate durable evidence before use, including a resumed checkout."""
+	require(isinstance(record, dict) and set(record) ==
+		{"version", "from", "to", "before", "target", "configuration", "reviews"} and
+		type(record["version"]) is int and record["version"] == 1 and
+		neutral_digest(approval) and digest(record) == approval,
+		"Invalid neutral release evidence")
+	require(record["from"] == old_ref and record["to"] == target,
+		"Neutral release endpoints differ")
+	require(isinstance(configuration, dict) and set(configuration) == set(NEUTRAL_CONFIGS) and
+		all(neutral_digest(value) for value in configuration.values()) and
+		record["configuration"] == configuration, "Neutral release configuration differs")
+	require(isinstance(reviews, dict) and set(reviews) == set(LANGUAGES) and
+		record["reviews"] == {lang: digest(reviews[lang]) for lang in LANGUAGES},
+		"Neutral release reviews differ")
+	require(neutral_release_observations(reviews, record["before"], record["target"]),
+		"Neutral release runtime evidence differs")
+	return {lang: neutral_runtime_witness(reviews[lang], record["before"][lang]) for lang in LANGUAGES}
 
 
 def unreviewed(entries, *, farm, raw=None):
@@ -395,7 +447,7 @@ def main():
 	strict_neutral = manifest is None and dispatcher_neutral_delta(farm_raw)
 	if strict_neutral:
 		require(core_before == core_target, "Neutral dispatcher scope requires unchanged Core")
-		require(not args.apply_reviewed_compatible_release or args.static_from is not None,
+		require(args.apply_reviewed_compatible_release and args.static_from is not None,
 			"Neutral dispatcher scope must use the staged updater route")
 	blocked = ["Farm:" + path for path in unreviewed(farm_changes, farm=True, raw=farm_raw)] + \
 		["Core:" + path for path in (incompatible_paths(core_changes) if manifest else unreviewed(core_changes, farm=False))]
@@ -458,6 +510,9 @@ def main():
 	def active_reviews():
 		return {language: load(paths[language]) for language in LANGUAGES}
 
+	neutral_expected = None
+	neutral_configuration = None
+
 	def observe(phase, expected_runtime, *, allow_old=False, revocation_only=False):
 		# The exception is usable solely for the exact predecessor of an
 		# explicitly approved v2 bootstrap. Never relax target admission.
@@ -480,7 +535,8 @@ def main():
 			settings = plan["binding"]["config"][language]
 			env = os.environ | {"MW_INSTALL_PATH": str(mw), "WD_GRAPH_BASE_SETTINGS": settings["base"],
 				"WD_GRAPH_SERVER": settings["server"] or ""}
-			raw = run(phase + "-" + language, [php, str(maintenance / "RunArgumentGraphCampaign.php"),
+			php_command = [php, "-d", "opcache.enable_cli=0"] if strict_neutral else [php]
+			raw = run(phase + "-" + language, php_command + [str(maintenance / "RunArgumentGraphCampaign.php"),
 				"--conf", str(maintenance / "ArgumentGraphSettings.php"), "--language", language,
 				"--campaign-id", plan["tokens"][language], "--mode", "preflight",
 				"--observe-review-installation", *selectors[language]], env, 180)
@@ -494,7 +550,8 @@ def main():
 				raise RuntimeError(str(error) + ": " + language) from error
 			if strict_neutral:
 				witness = neutral_runtime_witness(review, event)
-				require(witness is not None, "Exact neutral runtime differs: " + language)
+				require(neutral_expected is not None and witness is not None and
+					witness == neutral_expected[language], "Exact neutral runtime differs: " + language)
 				witnesses[language] = witness
 			print(phase.upper() + "_" + language.upper() + "=" + status, flush=True)
 		return witnesses
@@ -640,6 +697,29 @@ def main():
 		# digest after an interrupted checkout, not just compatibility.
 		attempted = strict_neutral and actual != {"farm": farm_before, "core": core_before}
 		try:
+			if strict_neutral:
+				# Only the normal frozen updater with its exact private journal
+				# can apply this additional scope. A direct static command
+				# cannot substitute a path list for staged evidence.
+				update_root = Path.home() / "files/wikidebates-updates"
+				pointer = transition["private_read"](update_root / "pending.json", load)
+				folder_name = farm_before + "-" + target
+				require(isinstance(pointer, dict) and set(pointer) ==
+					{"kind", "folder", "runner", "from", "target", "neutral"} and
+					pointer["kind"] == "static" and pointer["folder"] == folder_name and
+					pointer["from"] == farm_before and pointer["target"] == target and
+					neutral_digest(pointer["neutral"]), "Invalid neutral release journal")
+				folder = update_root / folder_name
+				runner = folder / "runner"
+				require(Path(__file__).resolve().parent == runner and
+					isinstance(pointer["runner"], dict) and
+					pointer["runner"].get(Path(__file__).name) ==
+						hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+					"Neutral release must use its recorded frozen runner")
+				record = transition["private_read"](folder / "neutral-evidence.json", load, 1024 * 1024)
+				neutral_configuration = neutral_config_hashes(mw)
+				neutral_expected = neutral_record_witnesses(record, pointer["neutral"],
+					farm_before, target, reviews, neutral_configuration, transition["digest"])
 			before = observe("before", reviews)
 			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
 			if not args.apply_reviewed_compatible_release:
@@ -647,7 +727,9 @@ def main():
 			attempted = True
 			checkout()
 			after = observe("after", reviews)
-			require(not strict_neutral or before == after, "Exact neutral runtime changed during checkout")
+			require(not strict_neutral or (before == after and
+				neutral_config_hashes(mw) == neutral_configuration),
+				"Exact neutral runtime or configuration changed during checkout")
 		except BaseException:
 			if attempted:
 				try:
