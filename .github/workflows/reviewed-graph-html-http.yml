@@ -1,22 +1,9 @@
 {
-	"name": "Reviewed graph HTML HTTP (FR EN / Vector / upstream Minerva / MariaDB)",
+	"name": "TEST ONLY - combined backfill and parent-file retention with public Minerva",
 	"on": {
-		"pull_request": {
-			"paths": [
-				".github/workflows/reviewed-graph-html-http.yml",
-				"tests/ci/reviewed-graph-html-http.sh",
-				"includes/page/Article.php",
-				"includes/Output/OutputPage.php",
-				"includes/cache/HTMLFileCache.php",
-				"extensions/MinervaFileCache/**",
-				"extensions/Wikidebates",
-				"skins/Vector",
-				"skins/MinervaNeue",
-				"extensions/MobileFrontend",
-				"includes/Defines.php",
-				"maintenance/runCacheMaintenance.py",
-				"maintenance/withFarmDeploymentLock.py",
-				"tests/ci/testCacheDispatcherIntegration.py"
+		"push": {
+			"branches": [
+				"test/cache-integration-parent-retention-20261211"
 			]
 		}
 	},
@@ -24,7 +11,7 @@
 		"contents": "read"
 	},
 	"concurrency": {
-		"group": "${{ github.workflow }}-${{ github.event.pull_request.number }}",
+		"group": "combined-cache-parent-retention-${{ github.ref }}",
 		"cancel-in-progress": true
 	},
 	"jobs": {
