@@ -52,6 +52,7 @@ namespace {
 	define('SMW_NS_CONCEPT', 108);
 	define('CONTENT_MODEL_FLOW_BOARD', 'flow-board');
 	require dirname(__DIR__) . '/src/Prewarm.php';
+	require dirname(__DIR__) . '/src/TargetedHttpPacing.php';
 	use MediaWiki\Extension\MinervaFileCache\Prewarm;
 
 	class Maintenance {
@@ -88,6 +89,14 @@ namespace {
 
 	class TestPrewarmDb {
 		public array $pages = [];
+		public function selectRow($table, $fields, $conditions, $caller) {
+			$GLOBALS['pacedIdentityReads'] = ($GLOBALS['pacedIdentityReads'] ?? 0) + 1;
+			$rows = $this->select($table, $fields, $conditions, $caller, ['LIMIT' => 1]);
+			if (($GLOBALS['pacedIdentityChanges'] ?? false) && isset($rows[0])) {
+				$rows[0] = (object)array_replace((array)$rows[0], ['page_title' => 'Changed_during_wait']);
+			}
+			return $rows[0] ?? false;
+		}
 		public function select($table, $fields, $conditions, $caller, $options): array {
 			$target = $conditions['page_id'] ?? null;
 			if ($table !== 'page' || ($target === null &&
@@ -425,6 +434,55 @@ namespace {
 		checkPrewarmCli($runner->execute() === true && count($GLOBALS['prewarmRequests']) === 2 &&
 			count($GLOBALS['reviewedLocalChecks']) === 3,
 			'Without explicit skip-valid the command still issues HTTP');
+		// Reviewed handset profile hits do not enter the pacing path at all.
+		$GLOBALS['pacedIdentityReads'] = 0;
+		$GLOBALS['reviewedLocalHit'] = true;
+		$GLOBALS['prewarmRequests'] = [];
+		$GLOBALS['prewarmOutput'] = [];
+		$runner = new PrewarmMinervaFileCache();
+		$runner->setOptions(['page-id' => '12', 'device' => 'iphone', 'skip-valid' => true,
+			'pace-before-http' => true, 'delay-ms' => '1500']);
+		checkPrewarmCli($runner->execute() === true && $GLOBALS['pacedIdentityReads'] === 0 &&
+			count($GLOBALS['prewarmRequests']) === 0 &&
+			str_contains(implode('', $GLOBALS['prewarmOutput']), '"LOCAL_HIT":1'),
+			'Shared handset LOCAL_HIT needs neither pacing nor another HTTP request');
+		$GLOBALS['reviewedLocalHit'] = false;
+		$GLOBALS['prewarmRequests'] = [];
+		$runner = new PrewarmMinervaFileCache();
+		$runner->setOptions(['page-id' => '12', 'skip-valid' => true,
+			'pace-before-http' => true, 'delay-ms' => '250']);
+		$start = hrtime(true);
+		checkPrewarmCli($runner->execute() === true && hrtime(true) - $start >= 250000000 &&
+			$GLOBALS['pacedIdentityReads'] === 1 && count($GLOBALS['prewarmRequests']) === 1,
+			'Real miss retains the full minimum delay and rechecks PRIMARY before GET');
+		$GLOBALS['pacedIdentityChanges'] = true;
+		$GLOBALS['prewarmRequests'] = [];
+		try {
+			$runner->execute();
+			throw new RuntimeException('Unexpected acceptance of changed page during pacing');
+		} catch (RuntimeException $e) {
+			checkPrewarmCli(str_contains($e->getMessage(), 'Target page identity changed') &&
+				count($GLOBALS['prewarmRequests']) === 0,
+				'Changed target after pacing is rejected before HTTP');
+		} finally {
+			unset($GLOBALS['pacedIdentityChanges']);
+		}
+		foreach ([
+			['pace-before-http' => true, 'skip-valid' => true],
+			['pace-before-http' => true, 'page-id' => '12'],
+			['pace-before-http' => true, 'page-id' => '12', 'skip-valid' => true, 'dry-run' => true],
+			['pace-before-http' => true, 'page-id' => '12', 'skip-valid' => true, 'retries' => '1']
+		] as $options) {
+			$runner = new PrewarmMinervaFileCache();
+			$runner->setOptions($options);
+			try {
+				$runner->execute();
+				throw new RuntimeException('Unexpected unsupported pacing mode');
+			} catch (RuntimeException $e) {
+				checkPrewarmCli(str_contains($e->getMessage(), '--pace-before-http'),
+					'Pacing option rejects a non-targeted, preview or retry mode');
+			}
+		}
 		unset($GLOBALS['reviewedPrewarm'], $GLOBALS['reviewedLocalHit']);
 
 		echo json_encode(['assertions'=>$GLOBALS['assertions'],'result'=>'PASS']) . "\n";
