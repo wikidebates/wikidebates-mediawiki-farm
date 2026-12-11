@@ -50,12 +50,101 @@ def changes(raw):
 	return result
 
 
-def unreviewed(entries, *, farm):
+# Exact neutral scope reviewed for the dispatcher-only release in #710.
+# CI/test paths are not server entry points. The executable dispatcher itself
+# is admitted ONLY as the already-reviewed regular-file addition, not as an
+# arbitrary future modification (or deletion) of that entry point.
+DISPATCHER = "maintenance/runCacheMaintenance.py"
+DISPATCHER_BLOB = "b8b4e128e318c70d56dd9d3f8a1b1e7aee93b9d9"
+DISPATCHER_STATIC_AUX = frozenset((
+	".github/workflows/farm-cross-extension-checks.yml",
+	".github/workflows/pinned-dependencies-audit.yml",
+	".github/workflows/reviewed-graph-html-http.yml",
+	"tests/ci/testRunCacheMaintenance.py",
+	"tests/ci/testCacheDispatcherIntegration.py",
+))
+DISPATCHER_STATIC_SCOPE = DISPATCHER_STATIC_AUX | {
+	".github/workflows/main-required-baseline.yml",
+	"docs/cache-maintenance-dispatcher.md",
+	DISPATCHER,
+}
+NEUTRAL_RUNTIME_PARTS = frozenset((
+	"settings_sha256", "components_sha256", "hook_descriptions_sha256",
+	"wikidebates_source_sha256", "versions_sha256", "native_config_sha256",
+))
+
+
+def dispatcher_neutral_delta(raw):
+	"""Path/blob eligibility only, never permission to apply a release.
+
+	Require a full immutable Git diff. No mixed PHP, gitlink, coordinator,
+	manifest, vendor or other changes are admitted by this additional scope.
+	An abbreviated hash or unexpected mode/status cannot establish it.
+	"""
+	if not raw:
+		return False
+	entries = changes(raw)
+	names = {name for name, _, _ in entries}
+	if len(names) != len(entries) or not names <= DISPATCHER_STATIC_SCOPE or not (
+			names & (DISPATCHER_STATIC_AUX | {DISPATCHER})):
+		return False
+	for meta, path in zip(raw.split(b"\0")[::2], raw.split(b"\0")[1::2]):
+		old_mode, new_mode, old_blob, new_blob, status = meta.decode("ascii").split()
+		old_mode = old_mode[1:]
+		name = os.fsdecode(path)
+		if not all(re.fullmatch(r"[0-9a-f]{40}", oid) for oid in (old_blob, new_blob)):
+			return False
+		if new_mode != "100644" or new_blob == "0" * 40:
+			return False
+		if status == "A":
+			if old_mode != "000000" or old_blob != "0" * 40:
+				return False
+		elif status == "M":
+			if old_mode != "100644" or old_blob in ("0" * 40, new_blob):
+				return False
+		else:
+			return False
+		if name == DISPATCHER and (status != "A" or new_blob != DISPATCHER_BLOB):
+			return False
+	return True
+
+
+def neutral_runtime_witness(review, observation):
+	"""Require the exact approved runtime, not only v2 compatibility."""
+	parts = observation.get("runtime_parts")
+	runtime = observation.get("runtime_sha256")
+	compatibility = observation.get("maintenance_compatibility_sha256")
+	if (not isinstance(parts, dict) or set(parts) != NEUTRAL_RUNTIME_PARTS or
+			not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+				for value in [runtime, compatibility, *parts.values()]) or
+			runtime != review.get("maintenance_runtime_sha256") or
+			compatibility != review.get("maintenance_compatibility_sha256") or
+			observation.get("hook_fingerprint_profile") != "wikidebates-graph-hook-descriptions-v2" or
+			type(observation.get("unavailable_hook_descriptions")) is not int or
+			observation["unavailable_hook_descriptions"] != 0):
+		return None
+	return {"runtime_sha256": runtime, "maintenance_compatibility_sha256": compatibility,
+		"runtime_parts": dict(parts)}
+
+
+def neutral_release_observations(reviews, before, after):
+	"""Both independent staged observation pairs must exactly agree."""
+	return (set(reviews) == set(before) == set(after) == set(LANGUAGES) and
+		all(before[lang] == after[lang] and
+			neutral_runtime_witness(reviews[lang], before[lang]) is not None
+			for lang in LANGUAGES))
+
+
+def unreviewed(entries, *, farm, raw=None):
 	"""Only ordinary tracked files in a narrow non-server scope are eligible.
 
 	Do not infer compatibility from a commit message, extension name, or CI.
 	All PHP, manifests, vendor, other gitlinks and unknown modes remain bound.
 	"""
+	if farm and raw is not None:
+		require(changes(raw) == entries, "Raw Farm diff differs from classified entries")
+		if dispatcher_neutral_delta(raw):
+			return []
 	rejected = []
 	for path, old_mode, new_mode in entries:
 		if farm and path == CORE and old_mode == new_mode == "160000":
@@ -300,9 +389,15 @@ def main():
 	for root, old, new in ((mw, farm_before, target), (core, core_before, core_target)):
 		git(root, "merge-base", "--is-ancestor", old, new)
 	git(mw, "merge-base", "--is-ancestor", target, "refs/remotes/origin/main")
-	farm_changes = changes(git(mw, "diff", "--raw", "-z", "--no-renames", farm_before, target, "--"))
+	farm_raw = git(mw, "diff", "--raw", "--no-abbrev", "-z", "--no-renames", farm_before, target, "--")
+	farm_changes = changes(farm_raw)
 	core_changes = changes(git(core, "diff", "--raw", "-z", "--no-renames", core_before, core_target, "--"))
-	blocked = ["Farm:" + path for path in unreviewed(farm_changes, farm=True)] + \
+	strict_neutral = manifest is None and dispatcher_neutral_delta(farm_raw)
+	if strict_neutral:
+		require(core_before == core_target, "Neutral dispatcher scope requires unchanged Core")
+		require(not args.apply_reviewed_compatible_release or args.static_from is not None,
+			"Neutral dispatcher scope must use the staged updater route")
+	blocked = ["Farm:" + path for path in unreviewed(farm_changes, farm=True, raw=farm_raw)] + \
 		["Core:" + path for path in (incompatible_paths(core_changes) if manifest else unreviewed(core_changes, farm=False))]
 	if blocked:
 		print(json.dumps({"new_review_required": blocked}, ensure_ascii=True), flush=True)
@@ -377,6 +472,7 @@ def main():
 					"Unrelated active review: " + lang)
 		else:
 			require(launcher["pending_handoff"](state) is None, "Unexpected pending review handoff")
+		witnesses = {}
 		for language in LANGUAGES:
 			review = expected_runtime[language]
 			if not allow_old:
@@ -396,7 +492,12 @@ def main():
 					revocation_only=revocation_only)
 			except RuntimeError as error:
 				raise RuntimeError(str(error) + ": " + language) from error
+			if strict_neutral:
+				witness = neutral_runtime_witness(review, event)
+				require(witness is not None, "Exact neutral runtime differs: " + language)
+				witnesses[language] = witness
 			print(phase.upper() + "_" + language.upper() + "=" + status, flush=True)
+		return witnesses
 
 	def api(language, label, params):
 		command = [curl, "-fsS", "--max-time", "25", "--proto", "=https", "--header", "Cache-Control: no-cache",
@@ -535,20 +636,24 @@ def main():
 				{"stage": stage, "revoke": revoke, "checkout": checkout, "select": select,
 					"accept": accept_target, "verify_completed": verify_completed})
 	else:
-		observe("before", reviews)
-		print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
-		if not args.apply_reviewed_compatible_release:
-			return 0
-		# No server-side runtime changes: retain the independently approved
-		# seal. Unexpected runtime drift is never implicitly approved.
+		# The stricter dispatcher scope also verifies the exact approved
+		# digest after an interrupted checkout, not just compatibility.
+		attempted = strict_neutral and actual != {"farm": farm_before, "core": core_before}
 		try:
+			before = observe("before", reviews)
+			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
+			if not args.apply_reviewed_compatible_release:
+				return 0
+			attempted = True
 			checkout()
-			observe("after", reviews)
+			after = observe("after", reviews)
+			require(not strict_neutral or before == after, "Exact neutral runtime changed during checkout")
 		except BaseException:
-			try:
-				revoke("revoke-after-drift")
-			except Exception:
-				print("CHECKPOINT_REVOCATION=CHECK_PRIVATE_LOG", file=sys.stderr, flush=True)
+			if attempted:
+				try:
+					revoke("revoke-after-drift")
+				except Exception:
+					print("CHECKPOINT_REVOCATION=CHECK_PRIVATE_LOG", file=sys.stderr, flush=True)
 			raise
 		positive("renew")
 		accept()
