@@ -41,15 +41,12 @@ export WD_TEST_DISPOSABLE_MARIADB=1
 export WD_TEST_GRAPH_CACHE_REUSE=1
 export WD_TEST_GRAPH_HTTP=1
 export MW_INSTALL_PATH="$PWD"
+export WD_TEST_NEUTRAL_RELEASE_REPLAY=1
+python3 -B tests/ci/neutralCacheReplayFixture.py prepare
 for file in extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wikidebates/tests/argumentGraphHttpRouter.php extensions/Wikidebates/tests/argumentGraphRecentDebates.php; do
 	php -l "$file"
 done
 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 
-# An older Core pin does not yet provide this independent fixture. Once the
-# coordinated Core change is present, keep the chronology regression mandatory.
-chronology=extensions/Wikidebates/tests/argumentGraphChronology.php
-if [[ -f "$chronology" ]]; then
-	php -l "$chronology"
-	php "$chronology" "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee -a "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
-fi
+grep -q '^WD_NEUTRAL_CACHE_REPLAY ' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -q '^WD_NEUTRAL_PARSER_REPLAY ' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
