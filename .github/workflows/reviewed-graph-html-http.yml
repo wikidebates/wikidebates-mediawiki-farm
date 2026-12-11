@@ -1,22 +1,9 @@
 {
-	"name": "Reviewed graph HTML HTTP (FR EN / Vector / upstream Minerva / MariaDB)",
+	"name": "Test-only exact Core426 retained anonymous files FR EN",
 	"on": {
-		"pull_request": {
-			"paths": [
-				".github/workflows/reviewed-graph-html-http.yml",
-				"tests/ci/reviewed-graph-html-http.sh",
-				"includes/page/Article.php",
-				"includes/Output/OutputPage.php",
-				"includes/cache/HTMLFileCache.php",
-				"extensions/MinervaFileCache/**",
-				"extensions/Wikidebates",
-				"skins/Vector",
-				"skins/MinervaNeue",
-				"extensions/MobileFrontend",
-				"includes/Defines.php",
-				"maintenance/runCacheMaintenance.py",
-				"maintenance/withFarmDeploymentLock.py",
-				"tests/ci/testCacheDispatcherIntegration.py"
+		"push": {
+			"branches": [
+				"test/parent-file-retention-core426"
 			]
 		}
 	},
@@ -24,7 +11,7 @@
 		"contents": "read"
 	},
 	"concurrency": {
-		"group": "${{ github.workflow }}-${{ github.event.pull_request.number }}",
+		"group": "parent-file-retention-core426-${{ github.ref }}",
 		"cancel-in-progress": true
 	},
 	"jobs": {
