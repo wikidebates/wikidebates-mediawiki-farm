@@ -331,8 +331,23 @@ def main():
 		launcher = core / "maintenance/runArgumentGraphCampaign.py"
 		replace_once(launcher, 'PRODUCTION_MW = Path("/home/users/webmaster/www/farm.wikidebates.org/w")',
 			"PRODUCTION_MW = Path(" + repr(str(mw)) + ")")
-		git(core, "add", "maintenance/runArgumentGraphCampaign.py")
-		git(core, "commit", "-m", "TEST ONLY relocate native launcher lock root")
+		# Diagnostic only, in the disposable maintenance copy. Preserve the
+		# real observation and all admission predicates. Log per-setting
+		# hashes from its exact initialized configuration, not a second CLI.
+		replace_once(core / "maintenance/RunArgumentGraphCampaign.php",
+			"\t\t\t$this->emit( 'preflight', $this->installation->readiness(",
+			'''			$fixtureConfig = MediaWikiServices::getInstance()->getMainConfig();
+			$fixtureSettings = [];
+			foreach ((new ReflectionClass(GraphValidationContext::class))->getConstant('SETTINGS') as $key) {
+				$fixtureSettings[$key] = $fixtureConfig->has($key) ?
+					hash('sha256', serialize($fixtureConfig->get($key))) : null;
+			}
+			$this->output(json_encode(['event' => 'wd-fixture-settings',
+				'settings' => $fixtureSettings, 'cache_epoch' => $fixtureConfig->get('CacheEpoch')],
+				JSON_THROW_ON_ERROR) . "\\n");
+			$this->emit( 'preflight', $this->installation->readiness(''')
+		git(core, "add", "maintenance/runArgumentGraphCampaign.py", "maintenance/RunArgumentGraphCampaign.php")
+		git(core, "commit", "-m", "TEST ONLY relocate native launcher and observe exact configuration hashes")
 		core_pin = git(core, "rev-parse", "HEAD")
 		git(mw, "add", "-f", "--", CORE)
 		replace_once(mw / "maintenance/deployCompatibleGraphRelease.py",
@@ -462,6 +477,21 @@ def main():
 
 			updater = [sys.executable, mw / "maintenance/updateWikidebates.py", "--yes", "--no-cron-check"]
 			_, target = successor("normal")
+			# Assert the genuine static decision before applying anything.
+			# A different staged configuration must never be treated as
+			# neutral or lead to the ordinary reviewed fallback in this lab.
+			p = run([sys.executable, lock, "--shared", "--", *updater, "--prepare", "--target", target], show=True)
+			if "PLAN=COMPATIBLE_STATIC_RELEASE" not in p.stdout:
+				for lang in LANGS:
+					pairs = []
+					for label in ("before-1", "candidate-1"):
+						files = list(updates.glob("run-*/*-" + label + "-" + lang + ".log"))
+						require(len(files) == 1, "Exact fixture observation log")
+						pairs.append(event(files[0].read_text(), "wd-fixture-settings"))
+					print(json.dumps({"language": lang, "changed_settings": [
+						key for key in pairs[0]["settings"] if pairs[0]["settings"][key] != pairs[1]["settings"][key]],
+						"cache_epoch": [row["cache_epoch"] for row in pairs]}), flush=True)
+				raise RuntimeError("Neutral staging differs; did not apply fallback")
 			p = run(updater + ["--target", target], show=True)
 			require("PLAN=COMPATIBLE_STATIC_RELEASE" in p.stdout and "DEPLOYMENT=COMPLETE" in p.stdout,
 				"Real neutral updater selected and completed")
