@@ -281,8 +281,15 @@ def main():
 				stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=360)
 			if show or (ok and p.returncode):
 				print(p.stdout[-18000:], flush=True)
-			if ok:
-				require(p.returncode == 0, "Real fixture command failed: " + str(args[0]))
+			if ok and p.returncode:
+				# Native commands deliberately keep diagnostic text private. In
+				# this synthetic lab, preserve the last few bounded logs before
+				# temporary-directory cleanup, rather than hide the first error.
+				logs = sorted(home.rglob("*.log"), key=lambda f: f.stat().st_mtime, reverse=True)
+				for f in logs[:4]:
+					if f.is_file() and not f.is_symlink():
+						print(str(f.relative_to(home)) + "\n" + f.read_text(errors="replace")[-6000:], flush=True)
+				raise RuntimeError("Real fixture command failed: " + str(args[0]))
 			return p
 
 		def git(cwd, *args):
@@ -342,6 +349,9 @@ def main():
 		old = git(mw, "rev-parse", "HEAD")
 		remote = root / "remote.git"
 		git(root, "init", "--bare", str(remote))
+		# The local disposable origin receives the exact shallow source tree.
+		# Only this isolated bare repository may accept a shallow boundary.
+		git(remote, "config", "receive.shallowUpdate", "true")
 		git(mw, "remote", "add", "origin", str(remote))
 		git(mw, "push", "-u", "origin", "main")
 		shutil.copytree(SOURCE / "vendor", mw / "vendor", symlinks=True)
@@ -373,7 +383,7 @@ def main():
 			"i=urls[0];lang=args[i][8:10];args[i]=" + repr(origin + "/api.php") + "\n"
 			"assert args[args.index('--proto')+1]=='=https'\n"
 			"args[args.index('--proto')+1]='=http'\n"
-			"args+=['--header','Host: '+lang+'.fixture.invalid']\n"
+			"args+=['--noproxy','*','--header','Host: '+lang+'.fixture.invalid']\n"
 			"os.execv(" + repr(curl) + ",[" + repr(curl) + ",*args])\n")
 		stub.chmod(0o700)
 		env["PATH"] = str(binpath) + ":" + env["PATH"]
