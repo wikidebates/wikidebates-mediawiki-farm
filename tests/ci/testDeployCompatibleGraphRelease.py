@@ -110,6 +110,132 @@ class CompatibilityTests(unittest.TestCase):
 		self.assertEqual(M["unreviewed"](entries, farm=True), [])
 
 
+	def test_dispatcher_neutral_exact_git_delta(self):
+		# Exercise real Git objects, including the reviewed executable bytes.
+		for path in sorted(M["DISPATCHER_STATIC_SCOPE"] - {M["DISPATCHER"]}):
+			self.write(path)
+		old = self.commit()
+		for path in sorted(M["DISPATCHER_STATIC_SCOPE"] - {M["DISPATCHER"]}):
+			self.write(path, "updated")
+		dispatcher = SOURCE.parents[1] / M["DISPATCHER"]
+		self.write(M["DISPATCHER"], dispatcher.read_text())
+		target = self.commit()
+		def raw(before, after):
+			return self.git("diff", "--raw", "--no-abbrev", "-z", "--no-renames", before, after, "--")
+		witness = raw(old, target)
+		entries = M["changes"](witness)
+		self.assertTrue(M["dispatcher_neutral_delta"](witness))
+		self.assertEqual(M["unreviewed"](entries, farm=True, raw=witness), [])
+		self.assertTrue(M["unreviewed"](entries, farm=True))
+		self.assertTrue(M["unreviewed"](entries, farm=False, raw=witness))
+		with self.assertRaises(RuntimeError):
+			M["unreviewed"]([], farm=True, raw=witness)
+		self.assertFalse(M["dispatcher_neutral_delta"](self.git(
+			"diff", "--raw", "--abbrev=7", "-z", "--no-renames", old, target, "--")))
+		self.write(M["DISPATCHER"], "changed executable")
+		changed = self.commit()
+		self.assertFalse(M["dispatcher_neutral_delta"](raw(old, changed)))
+		self.assertFalse(M["dispatcher_neutral_delta"](raw(target, changed)))
+		self.git("reset", "--hard", target)
+		(self.root / M["DISPATCHER"]).unlink()
+		deleted = self.commit()
+		self.assertFalse(M["dispatcher_neutral_delta"](raw(target, deleted)))
+		self.git("reset", "--hard", target)
+		(self.root / M["DISPATCHER"]).chmod(0o755)
+		mode = self.commit()
+		self.assertFalse(M["dispatcher_neutral_delta"](raw(old, mode)))
+		self.git("reset", "--hard", target)
+		for forbidden in ("includes/Setup.php", "LocalSettingsHooks.php", "composer.lock",
+			"maintenance/unknown.py", "maintenance/updateWikidebates.py",
+			".github/workflows/unknown.yml", "tests/ci/unknown.py"):
+			self.write(forbidden)
+			mixed = self.commit()
+			self.assertFalse(M["dispatcher_neutral_delta"](raw(old, mixed)))
+			self.assertTrue(M["unreviewed"](M["changes"](raw(old, mixed)), farm=True,
+				raw=raw(old, mixed)))
+			self.git("reset", "--hard", target)
+
+	def test_dispatcher_auxiliary_scope_modes(self):
+		path = sorted(M["DISPATCHER_STATIC_AUX"])[0]
+		self.write(path)
+		old = self.commit()
+		self.write(path, "next")
+		new = self.commit()
+		raw = self.git("diff", "--raw", "--no-abbrev", "-z", old, new, "--")
+		self.assertTrue(M["dispatcher_neutral_delta"](raw))
+		self.assertEqual(M["unreviewed"](M["changes"](raw), farm=True, raw=raw), [])
+		(self.root / path).unlink()
+		(self.root / path).symlink_to("unknown")
+		symlink = self.commit()
+		self.assertFalse(M["dispatcher_neutral_delta"](self.git(
+			"diff", "--raw", "--no-abbrev", "-z", old, symlink, "--")))
+
+	def test_neutral_runtime_requires_exact_review_and_complete_parts(self):
+		review = {"database_sha256": "f" * 64, "maintenance_runtime_sha256": "a" * 64,
+			"maintenance_compatibility_sha256": "b" * 64}
+		event = {"database_sha256": "f" * 64, "configured_review_source_sha256": "e" * 64,
+			"configured_review_descriptor_sha256": "d" * 64,
+			"runtime_sha256": "a" * 64, "maintenance_compatibility_sha256": "b" * 64,
+			"runtime_parts": {key: "c" * 64 for key in M["NEUTRAL_RUNTIME_PARTS"]},
+			"hook_fingerprint_profile": "wikidebates-graph-hook-descriptions-v2",
+			"unavailable_hook_descriptions": 0}
+		witness = M["neutral_runtime_witness"]
+		self.assertIsNotNone(witness(review, event))
+		for bad in ({"runtime_sha256": "d" * 64}, {"maintenance_compatibility_sha256": "d" * 64},
+			{"runtime_parts": {}}, {"runtime_parts": event["runtime_parts"] | {"unknown": "e" * 64}},
+			{"runtime_parts": event["runtime_parts"] | {"settings_sha256": None}},
+			{"hook_fingerprint_profile": "unknown"}, {"unavailable_hook_descriptions": False},
+			{"unavailable_hook_descriptions": 1}):
+			self.assertIsNone(witness(review, event | bad))
+		self.assertIsNone(witness({"maintenance_runtime_sha256": "a" * 64}, event))
+		reviews = {lang: review for lang in M["LANGUAGES"]}
+		observations = {lang: event for lang in M["LANGUAGES"]}
+		eligible = M["neutral_release_observations"]
+		self.assertTrue(eligible(reviews, observations, observations))
+		self.assertFalse(eligible(reviews, observations, {"fr": event}))
+		self.assertFalse(eligible(reviews, observations, observations | {"en": event |
+			{"configured_review_descriptor_sha256": "a" * 64}}))
+		self.assertFalse(eligible(reviews, observations, observations | {"en": event |
+			{"runtime_parts": event["runtime_parts"] | {"settings_sha256": "d" * 64}}}))
+
+	def test_neutral_record_is_bound_to_release_reviews_and_config(self):
+		digest = runpy.run_path(str(SOURCE.with_name("GraphReleaseTransition.py")))["digest"]
+		review = {"database_sha256": "f" * 64, "maintenance_runtime_sha256": "a" * 64,
+			"maintenance_compatibility_sha256": "b" * 64}
+		event = {"database_sha256": "f" * 64, "configured_review_source_sha256": "e" * 64,
+			"configured_review_descriptor_sha256": "d" * 64,
+			"runtime_sha256": "a" * 64, "maintenance_compatibility_sha256": "b" * 64,
+			"runtime_parts": {key: "c" * 64 for key in M["NEUTRAL_RUNTIME_PARTS"]},
+			"hook_fingerprint_profile": "wikidebates-graph-hook-descriptions-v2",
+			"unavailable_hook_descriptions": 0}
+		reviews = {lang: review | {"language": lang} for lang in M["LANGUAGES"]}
+		observations = {lang: event for lang in M["LANGUAGES"]}
+		config = {name: "1" * 64 for name in M["NEUTRAL_CONFIGS"]}
+		old, target = "a" * 40, "b" * 40
+		record = {"version": 1, "from": old, "to": target, "before": observations,
+			"target": observations, "configuration": config,
+			"reviews": {lang: digest(reviews[lang]) for lang in M["LANGUAGES"]}}
+		approval = digest(record)
+		check = M["neutral_record_witnesses"]
+		self.assertEqual(check(record, approval, old, target, reviews, config, digest), observations)
+		for args in (
+			(record | {"version": True}, approval, old, target, reviews, config),
+			(record, "0" * 64, old, target, reviews, config),
+			(record, approval, target, old, reviews, config),
+			(record, approval, old, target, reviews | {"en": reviews["en"] | {"changed": True}}, config),
+			(record, approval, old, target, reviews, config | {"LocalSettings.php": "2" * 64}),
+			(record, approval, old, target, reviews, {}),
+			(record, approval, old, target, {"fr": review}, config),
+		):
+			with self.assertRaises(RuntimeError):
+				check(*args, digest)
+		for changed in (record | {"before": None}, record | {"target": {"fr": event}},
+			record | {"target": observations | {"en": event | {"runtime_sha256": "2" * 64}}},
+			record | {"version": True}):
+			with self.assertRaises(RuntimeError):
+				check(changed, digest(changed), old, target, reviews, config, digest)
+
+
 class ReceiptTests(unittest.TestCase):
 	def test_http_error_is_not_an_empty_success(self):
 		markers = {"onglet-externe", "aucun-contenu"}

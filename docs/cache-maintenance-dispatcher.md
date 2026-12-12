@@ -90,3 +90,27 @@ same isolated dispatcher integration test with the exact installed Core pin.
 No mailbox permission, gate, required workflow identity, production command
 or cron setting is changed. The actual component CI and migration review
 remain independent obligations; absence of a required run is not success.
+
+## Preserving approved contracts for runtime-neutral dispatcher releases
+
+Farm #710 adds a narrowly scoped candidate policy. Only the exact dispatcher
+CI/test paths, its documentation and the already reviewed dispatcher addition
+(ordinary 100644 file and pinned Git blob) can use the additional scope. A
+future modification of the executable dispatcher, a deletion, an unknown
+path/mode, or any component or PHP change is outside that scope. Existing
+deployment and CI permissions remain unchanged.
+
+The updater stages this scope using the ordinary exact tree and Composer
+checks. Both repeated FR/EN observations of the live and staged runtime must
+match each other and the exact approved runtime digest, not only the v2
+maintenance compatibility digest. Missing or different evidence uses the
+ordinary reviewed release path; it does not authorize stale cache proofs.
+The staged evidence is bound to the exact release endpoints, active review
+descriptors and private configuration hashes in the private update journal.
+The static application requires the recorded frozen runner and evidence;
+it independently checks the exact runtime and configuration before and
+after checkout under the existing exclusive lock, including on resume.
+Unexpected drift after checkout still revokes the reviewed checkpoints.
+An invalid or changed record is not silently discarded or reapproved.
+No cache validator, contract calculation, profile, expiry or cron option
+is changed.
