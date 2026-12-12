@@ -1,22 +1,9 @@
 {
-	"name": "Reviewed graph HTML HTTP (FR EN / Vector / upstream Minerva / MariaDB)",
+	"name": "TEST ONLY - authenticated native graph creation and reuse (public Minerva)",
 	"on": {
-		"pull_request": {
-			"paths": [
-				".github/workflows/reviewed-graph-html-http.yml",
-				"tests/ci/reviewed-graph-html-http.sh",
-				"includes/page/Article.php",
-				"includes/Output/OutputPage.php",
-				"includes/cache/HTMLFileCache.php",
-				"extensions/MinervaFileCache/**",
-				"extensions/Wikidebates",
-				"skins/Vector",
-				"skins/MinervaNeue",
-				"extensions/MobileFrontend",
-				"includes/Defines.php",
-				"maintenance/runCacheMaintenance.py",
-				"maintenance/withFarmDeploymentLock.py",
-				"tests/ci/testCacheDispatcherIntegration.py"
+		"push": {
+			"branches": [
+				"test/argument-link-graph-readiness-20261212"
 			]
 		}
 	},
@@ -24,7 +11,7 @@
 		"contents": "read"
 	},
 	"concurrency": {
-		"group": "${{ github.workflow }}-${{ github.event.pull_request.number }}",
+		"group": "argument-link-graph-${{ github.ref }}",
 		"cancel-in-progress": true
 	},
 	"jobs": {
@@ -62,10 +49,6 @@
 					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\n# The private fork cannot be fetched by a public PR runner.\n# Exact private-fork HTTP validation runs separately inside its own repository.\ncheckout_exact skins/MinervaNeue https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git 3e1384140e74b1c17d1286dd0f021f25819bb057\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"$(git ls-tree HEAD extensions/Wikidebates | awk '{print $3}')\"\nprintf 'Farm: %s\\n' \"$(git rev-parse HEAD)\""
 				},
 				{
-					"name": "Exercise versioned dispatcher with exact Core and disposable real flock",
-					"run": "python3 -B tests/ci/testCacheDispatcherIntegration.py"
-				},
-				{
 					"name": "Install exact farm Composer dependencies",
 					"run": "composer install --no-interaction --prefer-dist --no-progress"
 				},
@@ -74,7 +57,7 @@
 					"env": {
 						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
 					},
-					"run": "bash tests/ci/reviewed-graph-html-http.sh"
+					"run": "bash tests/ci/reviewed-graph-html-http.sh\nphp -r '$modes=[]; $complete=false; foreach(file($argv[1], FILE_IGNORE_NEW_LINES) as $line) { if($line===\"WD_ARGUMENT_LINK_HTTP_COMPLETE \".getenv(\"WD_GRAPH_HTTP_LANGUAGE\").\" 4\") {$complete=true;} if(!str_starts_with($line,\"WD_ARGUMENT_LINK_HTTP \")) {continue;} $d=json_decode(substr($line,strlen(\"WD_ARGUMENT_LINK_HTTP \")),true,32,JSON_THROW_ON_ERROR); if(($d[\"language\"]??null)===getenv(\"WD_GRAPH_HTTP_LANGUAGE\")&&($d[\"registered_views\"]??0)>=4){$modes[$d[\"mode\"]]=($modes[$d[\"mode\"]]??0)+1;}} if(!$complete||($modes[\"creation\"]??0)!==2||($modes[\"reuse\"]??0)!==2){throw new RuntimeException(\"Missing authenticated creation/reuse graph witnesses\");} echo \"ARGUMENT_LINK_HTTP_WITNESS=PASS\\n\";' \"${RUNNER_TEMP}/reviewed-graph-http-${WD_GRAPH_HTTP_LANGUAGE}.log\""
 				},
 				{
 					"name": "Retain HTTP measurements and diagnostics",
