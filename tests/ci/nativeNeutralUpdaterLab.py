@@ -461,14 +461,16 @@ def main():
 		server = subprocess.Popen([php, "-d", "opcache.enable_cli=0", "-S", "127.0.0.1:" + str(port),
 			"-t", str(mw)], cwd=mw, env=env, stdout=server_log, stderr=subprocess.STDOUT)
 		try:
-			def assert_original(revoked=None):
+			def assert_original(revoked=None, recovered=None):
+				observations = {}
 				for lang in LANGS:
 					observed = probe_php(lang, "observe")
 					# Ordinary neutral deployment must retain the exact epoch.
 					# After explicit revocation the real renewal/repair pass may
 					# advance it further. Require a live fence, no regression
 					# and every original ParserCache field unchanged.
-					expected = original[lang]
+					expected = original[lang] if recovered is None else recovered[lang]
+					observations[lang] = observed
 					if revoked is not None:
 						require(observed["epoch"] >= revoked[lang]["epoch"],
 							"Resumed epoch must not regress: " + lang)
@@ -484,6 +486,7 @@ def main():
 					require((reviews / (lang + "-review.json")).read_bytes() == review_before[lang],
 						"Configured reader descriptor unchanged")
 				require(git(core, "rev-parse", "HEAD") == core_pin, "Core remains identical")
+				return observations
 
 			def successor(label):
 				prior = git(mw, "rev-parse", "HEAD")
@@ -545,8 +548,32 @@ def main():
 			p = run(updater + ["--target", target], show=True)
 			require("DEPLOYMENT=COMPLETE" in p.stdout and not (updates / "pending.json").exists(),
 				"Real frozen updater resumed")
-			assert_original(revoked=revoked)
+			recovered = assert_original(revoked=revoked)
 			print("WD_NATIVE_UPDATER_DRIFT_RESUME=PASS", flush=True)
+			# An inverse neutral release is a new descendant, never a
+			# history rewrite or resurrection of an old deployment receipt.
+			# Restore the entire original tracked tree via the two exact
+			# inverse commits, then use the real preparation and updater.
+			prior = git(mw, "rev-parse", "HEAD")
+			first = git(mw, "rev-parse", "HEAD^")
+			require(prior == target and git(mw, "rev-parse", "HEAD^^") == old,
+				"Exact two disposable successors")
+			git(mw, "revert", "--no-edit", prior, first)
+			inverse = git(mw, "rev-parse", "HEAD")
+			require(git(mw, "rev-parse", inverse + "^{tree}") == git(mw, "rev-parse", old + "^{tree}") and
+				git(mw, "diff", "--name-only", prior, inverse) == TARGET_FILE,
+				"Inverse release restores the original exact tree")
+			git(mw, "push", "origin", "main")
+			git(mw, "reset", "--hard", prior)
+			p = run([sys.executable, lock, "--shared", "--", *updater, "--prepare", "--target", inverse], show=True)
+			require("PLAN=COMPATIBLE_STATIC_RELEASE" in p.stdout and (updates / "pending.json").is_file(),
+				"Real inverse neutral preparation")
+			p = run(updater + ["--target", inverse], show=True)
+			require("PLAN=COMPATIBLE_STATIC_RELEASE" in p.stdout and "DEPLOYMENT=COMPLETE" in p.stdout and
+				not (updates / "pending.json").exists() and git(mw, "rev-parse", "HEAD") == inverse,
+				"Real inverse neutral deployment complete")
+			assert_original(recovered=recovered)
+			print("WD_NATIVE_UPDATER_INVERSE_NEUTRAL=PASS", flush=True)
 		finally:
 			server.terminate()
 			server.wait(timeout=10)
