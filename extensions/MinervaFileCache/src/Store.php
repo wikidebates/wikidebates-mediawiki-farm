@@ -7,6 +7,7 @@ class Store {
 	public const REVIEWED_PROOF_VERSION = 1;
 	public const RETENTION_SEAL_VERSION = 1;
 	public const REPLAY_SEAL_VERSION = 2;
+	public const SOURCE_SEAL_VERSION = 3;
 	private string $root;
 	private int $ttl;
 	private int $maxBytes;
@@ -137,6 +138,9 @@ class Store {
 		return match ($seal['version'] ?? null) {
 			self::RETENTION_SEAL_VERSION => count($seal) === 2,
 			self::REPLAY_SEAL_VERSION => count($seal) === 3 &&
+				is_string($seal['security_epoch'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/D', $seal['security_epoch']) === 1,
+			self::SOURCE_SEAL_VERSION => count($seal) === 4 &&
+				is_array($seal['transclusions'] ?? null) && array_is_list($seal['transclusions']) &&
 				is_string($seal['security_epoch'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/D', $seal['security_epoch']) === 1,
 			default => false,
 		};
