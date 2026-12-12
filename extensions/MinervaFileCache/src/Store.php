@@ -8,6 +8,7 @@ class Store {
 	public const RETENTION_SEAL_VERSION = 1;
 	public const REPLAY_SEAL_VERSION = 2;
 	public const SOURCE_SEAL_VERSION = 3;
+	public const INDIRECT_GENERATION_VERSION = 1;
 	private string $root;
 	private int $ttl;
 	private int $maxBytes;
@@ -153,7 +154,7 @@ class Store {
 	 * dependencies, request/profile and security compatibility independently.
 	 * Ordinary reads and all publication rules remain exact-identity.
 	 */
-	public function readSealedCandidate(string $page, string $variant): ?array {
+	public function readSealedCandidate(string $page, string $variant, bool $allowIndirect = false): ?array {
 		$dir = $this->pageDirectory($page, false);
 		$lock = @fopen($dir . '/page.lock', 'r');
 		if (!$lock) { return null; }
@@ -162,12 +163,14 @@ class Store {
 			$generation = @file_get_contents($dir . '/generation');
 			if (!is_string($generation) || !preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return null; }
 			$entry = $this->decode(self::variantPath($dir, $variant, ['format' => 'WikidebatesReviewedGraphHTML-1']));
-			return $this->validatedSealedCandidate($entry, $generation, $variant);
+			return $this->validatedSealedCandidate($entry, $generation, $variant,
+				$allowIndirect ? $this->retainedGeneration($dir, $generation) : null);
 		} finally { fclose($lock); }
 	}
 
 	/** Shared with the pinned, non-blocking passive coverage reader. */
-	private function validatedSealedCandidate(?array $entry, string $generation, string $variant): ?array {
+	private function validatedSealedCandidate(?array $entry, string $generation, string $variant,
+		?string $retainedGeneration = null): ?array {
 		$identity = $entry['identity'] ?? null;
 		$seal = $entry['retention'] ?? null;
 		if (!is_array($identity) || ($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1' ||
@@ -177,6 +180,14 @@ class Store {
 			!is_int($entry['created'] ?? null) || $entry['created'] < 1 ||
 			!is_int($entry['expires'] ?? null) || $entry['expires'] <= max(time(), $entry['created'])) {
 			return null;
+		}
+		// Exact readers keep the current write generation. Only a source-bearing
+		// candidate may cross an indirect purge, and its original MAC and live
+		// dependencies must still be verified by the caller.
+		if ($retainedGeneration !== null && ($seal['version'] ?? null) === self::SOURCE_SEAL_VERSION &&
+			($entry['retained_generation'] ?? $entry['generation'] ?? null) === $retainedGeneration &&
+			is_string($entry['generation'] ?? null) && preg_match('/\A[a-f0-9]{32}\z/D', $entry['generation'])) {
+			$generation = $entry['generation'];
 		}
 		return $this->validEntry($entry, $generation, $identity) ? $entry : null;
 	}
@@ -245,7 +256,12 @@ class Store {
 		$expires = $reviewed ? min($expires, $this->expiresAt($created)) : $this->expiresAt($created);
 		$entry = ['generation' => $generation, 'identity' => $identity, 'created' => $created,
 			'expires' => $expires, 'variant' => $variant, 'body' => $body, 'headers' => $headers];
+		$retainedGeneration = $this->retainedGeneration($dir, $generation);
 		if ($reviewed) { $entry['reviewed_proof'] = $reviewedProof; }
+		if ($reviewed && $sealRetention !== null && $retainedGeneration !== $generation) {
+			// Bind the independent retention generation in the original MAC.
+			$entry['retained_generation'] = $retainedGeneration;
+		}
 		if ($sealRetention !== null) {
 			if (!$reviewed) { return false; }
 			// The strict publisher may bind the final, clamped immutable
@@ -293,7 +309,8 @@ class Store {
 					@chmod($generationPath, 0600);
 				}
 				// A concurrent purge must prevent an older rendering from being published.
-				if (@file_get_contents($generationPath) !== $generation || $expires <= time()) {
+				if (@file_get_contents($generationPath) !== $generation ||
+					$this->retainedGeneration($dir, $generation) !== $retainedGeneration || $expires <= time()) {
 					return false;
 				}
 				return @rename($temp, self::variantPath($dir, $variant, $identity));
@@ -303,13 +320,53 @@ class Store {
 		}
 	}
 
+	/**
+	 * A retained-generation record is scoped to the exact current write
+	 * generation. A hard invalidation (including an older binary) cannot
+	 * accidentally reactivate an obsolete retention generation.
+	 */
+	private function retainedGeneration(string $dir, string $generation): string {
+		$record = @file_get_contents($dir . '/retained-generation');
+		if (is_string($record) && preg_match('/\A([a-f0-9]{32}):([a-f0-9]{32})\z/D', $record, $parts) &&
+			$parts[1] === $generation) {
+			return $parts[2];
+		}
+		return $generation;
+	}
+
+	/**
+	 * Fence every in-flight publication, without modifying a payload.
+	 * The store cannot decide when this is safe: only a reviewed caller
+	 * with complete source visibility and explicit hard event handlers may
+	 * choose this operation instead of invalidate().
+	 */
+	public function invalidateIndirect(string $page): void {
+		$dir = $this->pageDirectory($page);
+		$lock = $this->lock($dir, 'page.lock', LOCK_EX);
+		if (!$lock) { throw new \RuntimeException('Cannot lock indirect invalidation'); }
+		try {
+			$current = @file_get_contents($dir . '/generation');
+			$next = bin2hex(random_bytes(16));
+			$retained = is_string($current) && preg_match('/\A[a-f0-9]{32}\z/D', $current)
+				? $this->retainedGeneration($dir, $current) : $next;
+			$record = $next . ':' . $retained;
+			// Write the association first. Any interrupted/mismatched record
+			// fails closed, rather than admitting an obsolete generation.
+			if (@file_put_contents($dir . '/retained-generation', $record) !== strlen($record) ||
+				@file_put_contents($dir . '/generation', $next) !== strlen($next)) {
+				throw new \RuntimeException('Cannot fence indirect invalidation');
+			}
+		} finally { fclose($lock); }
+	}
+
 	public function invalidate(string $page): void {
 		$dir = $this->pageDirectory($page);
 		$lock = $this->lock($dir, 'page.lock', LOCK_EX);
 		if (!$lock) { throw new \RuntimeException('Cannot lock page invalidation'); }
 		try {
 			// Keep lock files: unlinking an active lock would create two lock domains.
-			if (@file_put_contents($dir . '/generation', bin2hex(random_bytes(16))) === false) {
+			$next = bin2hex(random_bytes(16));
+			if (@file_put_contents($dir . '/generation', $next) !== strlen($next)) {
 				throw new \RuntimeException('Cannot advance cache generation');
 			}
 			foreach (glob($dir . '/*.cache') as $path) { @unlink($path); }
