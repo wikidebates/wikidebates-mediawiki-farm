@@ -5,6 +5,7 @@ namespace MediaWiki\Extension\MinervaFileCache;
 /** Private local disk store. A page lock serializes publication and invalidation. */
 class Store {
 	public const REVIEWED_PROOF_VERSION = 1;
+	public const RETENTION_SEAL_VERSION = 1;
 	private string $root;
 	private int $ttl;
 	private int $maxBytes;
@@ -177,7 +178,7 @@ class Store {
 
 	public function publish(string $page, string $variant, array $identity, string $generation,
 		string $body, array $headers, int $expires = PHP_INT_MAX, bool $initialize = false,
-		?array $reviewedProof = null): bool {
+		?array $reviewedProof = null, ?callable $sealRetention = null): bool {
 		$reviewed = ($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1';
 		if ($reviewed !== ($reviewedProof !== null) || ($reviewed && !self::proofMatches($reviewedProof, $body))) { return false; }
 		if (strlen($body) > $this->maxBytes) { return false; }
@@ -191,6 +192,19 @@ class Store {
 		$entry = ['generation' => $generation, 'identity' => $identity, 'created' => $created,
 			'expires' => $expires, 'variant' => $variant, 'body' => $body, 'headers' => $headers];
 		if ($reviewed) { $entry['reviewed_proof'] = $reviewedProof; }
+		if ($sealRetention !== null) {
+			if (!$reviewed) { return false; }
+			// The strict publisher may bind the final, clamped immutable
+			// snapshot. Old callers and legacy files are unchanged.
+			$seal = $sealRetention($entry);
+			if ($seal !== null) {
+				if (!is_array($seal) || count($seal) !== 2 ||
+					($seal['version'] ?? null) !== self::RETENTION_SEAL_VERSION ||
+					!is_string($seal['mac'] ?? null) ||
+					!preg_match('/\A[a-f0-9]{64}\z/D', $seal['mac'])) { return false; }
+				$entry['retention'] = $seal;
+			}
+		}
 		$json = json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 		if ($json === false || strlen($json) > $this->maxBytes * 2) { return false; }
 		// Prepare and compress outside the exclusive page lock.
