@@ -53,6 +53,18 @@ class Store {
 		return $handle;
 	}
 
+	/**
+	 * V2/V3 are independently revocable publications. Their original
+	 * deadline was already clamped at publication and is MAC-bound.
+	 * This is only a structural disk classification: the reviewed Core
+	 * admission must authenticate and authorize the original entry.
+	 */
+	private static function hasPublicationDeadline(?array $entry): bool {
+		$seal = $entry['retention'] ?? null;
+		return ($entry['identity']['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' &&
+			self::supportedSeal($seal) && in_array($seal['version'], [self::REPLAY_SEAL_VERSION, self::SOURCE_SEAL_VERSION], true);
+	}
+
 	/** Validate entries consistently for ordinary reads and fragment fallback. */
 	private static function proofMatches(?array $proof, mixed $body): bool {
 		return is_string($body) && is_array($proof) && count($proof) === 2 &&
@@ -75,7 +87,7 @@ class Store {
 			($entry['identity'] ?? null) === $identity &&
 			is_int($entry['expires'] ?? null) &&
 			is_int($entry['created'] ?? null) &&
-			($this->ttl === 0 || $this->expiresAt($entry['created']) > time()) &&
+			(self::hasPublicationDeadline($entry) || $this->ttl === 0 || $this->expiresAt($entry['created']) > time()) &&
 			is_string($entry['body'] ?? null) &&
 			is_array($entry['headers'] ?? null);
 	}
@@ -422,6 +434,10 @@ class Store {
 						? $this->expiresAt($entry['created']) : 0;
 					if ($reviewed) {
 						// Never trust mtime alone for a proof-bearing payload.
+						// A later TTL setting cannot shorten a sealed publication.
+						if (self::hasPublicationDeadline($entry) && $expires !== 0) {
+							$expires = $entry['expires'];
+						}
 						$expires = is_int($entry['expires'] ?? null) &&
 							($entry['identity']['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' &&
 							is_array($entry['reviewed_proof'] ?? null) &&
@@ -433,8 +449,8 @@ class Store {
 					}
 					if ($expires <= $now) {
 						$count += (int)@unlink($path);
-					} else {
-						// Upgrade an existing valid legacy entry for the next pass.
+					} elseif (!$reviewed && !is_array($entry['reviewed_proof'] ?? null) && $modified !== $expires) {
+						// Only historical legacy entries need the old mtime migration.
 						@touch($path, $expires);
 					}
 				}
