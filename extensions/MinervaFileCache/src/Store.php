@@ -127,6 +127,37 @@ class Store {
 		}
 	}
 
+	/**
+	 * Read an original sealed reviewed HTML candidate, without initializing
+	 * storage or changing the entry. This is NOT a replay authorization:
+	 * the caller must verify the original MAC, current subject, permissions,
+	 * dependencies, request/profile and security compatibility independently.
+	 * Ordinary reads and all publication rules remain exact-identity.
+	 */
+	public function readSealedCandidate(string $page, string $variant): ?array {
+		$dir = $this->pageDirectory($page, false);
+		$lock = @fopen($dir . '/page.lock', 'r');
+		if (!$lock) { return null; }
+		try {
+			if (!@flock($lock, LOCK_SH)) { return null; }
+			$generation = @file_get_contents($dir . '/generation');
+			if (!is_string($generation) || !preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return null; }
+			$entry = $this->decode(self::variantPath($dir, $variant, ['format' => 'WikidebatesReviewedGraphHTML-1']));
+			$identity = $entry['identity'] ?? null;
+			$seal = $entry['retention'] ?? null;
+			if (!is_array($identity) || ($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1' ||
+				!is_string($identity['contract'] ?? null) || ($entry['variant'] ?? null) !== $variant ||
+				!is_array($seal) || count($seal) !== 2 || ($seal['version'] ?? null) !== self::RETENTION_SEAL_VERSION ||
+				!is_string($seal['mac'] ?? null) || !preg_match('/\A[a-f0-9]{64}\z/D', $seal['mac']) ||
+				($entry['reviewed_proof']['stamp']['version'] ?? null) !== 3 ||
+				!is_int($entry['created'] ?? null) || $entry['created'] < 1 ||
+				!is_int($entry['expires'] ?? null) || $entry['expires'] <= max(time(), $entry['created'])) {
+				return null;
+			}
+			return $this->validEntry($entry, $generation, $identity) ? $entry : null;
+		} finally { fclose($lock); }
+	}
+
 	/** Reuse only validated same-origin, content-language anonymous view entries. */
 	public function readForFragment(string $page, array $identity, $context): ?array {
 		// Fragment lookups never initiate cache fills; do not create empty page

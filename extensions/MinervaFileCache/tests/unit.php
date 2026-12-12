@@ -468,6 +468,61 @@ try {
 	$snapshot = $alias->read('A', 'canonical-path', $identity);
 	check($alias->publish('A', 'canonical-path', $identity, $snapshot['generation'], 'CANONICAL', []),
 		'Equivalent noncanonical directory paths still publish atomically');
+	// The separate candidate path must leave exact-identity readers and
+	// physical storage untouched. The fixture seal is structural only;
+	// authentication belongs to Core and is not implied by this result.
+	$replay = new Store($dir, 'replay-wiki', 0, 16384);
+	$replayRoot = $dir . '/' . hash('sha256', 'replay-wiki');
+	check($replay->readSealedCandidate('Replay', 'vector') === null && !is_dir($replayRoot),
+		'Cold candidate lookup creates no directory or locks');
+	$replayOld = ['format' => 'WikidebatesReviewedGraphHTML-1', 'pageid' => 12, 'revision' => 34,
+		'touched' => '20261212090000', 'epoch' => 'old', 'coreEpoch' => 'old',
+		'contract' => str_repeat('a', 64), 'skin' => 'vector-2022'];
+	$replayNew = array_replace($replayOld, ['touched' => '20261212120000',
+		'epoch' => 'new', 'coreEpoch' => 'new', 'contract' => str_repeat('b', 64)]);
+	$replayBody = '<html>Original reviewed HTML</html>';
+	$replayProof = ['stamp' => ['version' => 3, 'contract' => $replayOld['contract']],
+		'body_sha256' => hash('sha256', $replayBody)];
+	$replayDeadline = time() + 300;
+	$replaySnapshot = $replay->readIfPresent('Replay', 'vector', $replayOld);
+	$replaySeal = static fn(array $entry): array => ['version' => 1, 'mac' => str_repeat('c', 64)];
+	check($replay->publish('Replay', 'vector', $replayOld, $replaySnapshot['generation'],
+		$replayBody, [], $replayDeadline, true, $replayProof, $replaySeal), 'Publish sealed fixture');
+	$replayEntry = $replay->readIfPresent('Replay', 'vector', $replayOld)['entry'];
+	$replayPath = glob($replayRoot . '/*/*/*.reviewed.cache')[0];
+	$replayFacts = static function (string $path): array {
+		clearstatcache(true, $path);
+		return [hash_file('sha256', $path), fileinode($path), filemtime($path), filesize($path)];
+	};
+	$replayBefore = $replayFacts($replayPath);
+	check($replay->readIfPresent('Replay', 'vector', $replayNew)['entry'] === null,
+		'Strict reader still refuses changed contract');
+	check($replay->readSealedCandidate('Replay', 'vector') === $replayEntry &&
+		$replayEntry['expires'] === $replayDeadline, 'Original candidate retains identity and deadline');
+	check($replayFacts($replayPath) === $replayBefore, 'File bytes, inode, mtime and size unchanged');
+	check($replay->readSealedCandidate('Replay', 'iphone') === null, 'Unknown variant');
+	check((new Store($dir, 'different-replay-wiki', 0, 16384))->readSealedCandidate('Replay', 'vector') === null,
+		'Wiki isolation');
+	$replayRaw = file_get_contents($replayPath);
+	foreach (['body' => 'Changed', 'variant' => 'iphone', 'expires' => time() - 1,
+		'generation' => str_repeat('d', 32), 'retention' => ['version' => 2, 'mac' => str_repeat('c', 64)]] as $field => $value) {
+		file_put_contents($replayPath, gzencode(json_encode(array_replace($replayEntry, [$field => $value]), JSON_THROW_ON_ERROR)));
+		check($replay->readSealedCandidate('Replay', 'vector') === null, 'Refuse malformed candidate: ' . $field);
+	}
+	$replayBad = $replayEntry;
+	unset($replayBad['retention']);
+	file_put_contents($replayPath, gzencode(json_encode($replayBad, JSON_THROW_ON_ERROR)));
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Unsealed candidate refused');
+	file_put_contents($replayPath, 'corrupt');
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Corrupt payload refused');
+	file_put_contents($replayPath, $replayRaw);
+	check($replay->readSealedCandidate('Replay', 'vector') === $replayEntry, 'Restore original fixture');
+	$replay->invalidate('Replay');
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Invalidation removes candidate');
+	file_put_contents($replayPath, $replayRaw);
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Old generation cannot be restored by copying a file');
+	echo "HTML_SEALED_CANDIDATE=PASS\n";
+
 	echo json_encode(['assertions' => $assertions, 'result' => 'PASS']) . "\n";
 } finally {
 	$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
