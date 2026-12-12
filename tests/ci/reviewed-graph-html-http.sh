@@ -71,3 +71,4 @@ grep -q 'WD_NEUTRAL_FILE_REPLAY .*"original_files":3,"actual_software_checkout":
 grep -Fxq 'WD_RETAINED_SUBJECT_LIFECYCLE=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 grep -Fxq 'WD_RETAINED_REFUSAL_WITHOUT_FILL_LOCK=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 grep -Fxq 'WD_NEUTRAL_READING_REPLAY=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -Fxq 'WD_CREATED_PORTAL_SOURCE_WITNESS=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
