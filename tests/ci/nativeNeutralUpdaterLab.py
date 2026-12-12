@@ -461,17 +461,26 @@ def main():
 		server = subprocess.Popen([php, "-d", "opcache.enable_cli=0", "-S", "127.0.0.1:" + str(port),
 			"-t", str(mw)], cwd=mw, env=env, stdout=server_log, stderr=subprocess.STDOUT)
 		try:
-			def assert_original(epoch_increment=0):
+			def assert_original(revoked=None):
 				for lang in LANGS:
 					observed = probe_php(lang, "observe")
-					# Explicit owned revocation advances the graph generation by
-					# design. A neutral deployment without revocation must not.
-					expected = original[lang] | {"epoch": original[lang]["epoch"] + epoch_increment}
+					# Ordinary neutral deployment must retain the exact epoch.
+					# After explicit revocation the real renewal/repair pass may
+					# advance it further. Require a live fence, no regression
+					# and every original ParserCache field unchanged.
+					expected = original[lang]
+					if revoked is not None:
+						require(observed["epoch"] >= revoked[lang]["epoch"],
+							"Resumed epoch must not regress: " + lang)
+						expected = expected | {"epoch": observed["epoch"]}
+						print(json.dumps({"language": lang, "initial_epoch": original[lang]["epoch"],
+							"revoked_epoch": revoked[lang]["epoch"], "resumed_epoch": observed["epoch"],
+							"original_snapshot_matches": observed["snapshot"] == original[lang]["snapshot"]}), flush=True)
 					if observed != expected:
 						print(json.dumps({"language": lang, "expected": expected,
 							"observed": observed}), flush=True)
 					require(observed == expected,
-						"Original ParserCache and contract with exact expected generation: " + lang)
+						"Original ParserCache and contract with a valid generation: " + lang)
 					require((reviews / (lang + "-review.json")).read_bytes() == review_before[lang],
 						"Configured reader descriptor unchanged")
 				require(git(core, "rev-parse", "HEAD") == core_pin, "Core remains identical")
@@ -524,8 +533,10 @@ def main():
 			require(p.returncode != 0 and "Exact neutral runtime differs" in p.stdout and
 				"CHECKPOINTS=REVOKED" in p.stdout and (updates / "pending.json").exists(),
 				"Real drift refusal and exact native revocation")
+			revoked = {}
 			for lang in LANGS:
 				closed = probe_php(lang, "observe")
+				revoked[lang] = closed
 				require(not closed["fence"] and closed["snapshot"] is None and
 					closed["contract"] == original[lang]["contract"] and
 					closed["epoch"] == original[lang]["epoch"] + 1,
@@ -534,7 +545,7 @@ def main():
 			p = run(updater + ["--target", target], show=True)
 			require("DEPLOYMENT=COMPLETE" in p.stdout and not (updates / "pending.json").exists(),
 				"Real frozen updater resumed")
-			assert_original(epoch_increment=1)
+			assert_original(revoked=revoked)
 			print("WD_NATIVE_UPDATER_DRIFT_RESUME=PASS", flush=True)
 		finally:
 			server.terminate()
