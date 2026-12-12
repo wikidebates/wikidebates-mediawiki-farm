@@ -176,7 +176,9 @@ class Store {
 		if (!is_array($identity) || ($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1' ||
 			!is_string($identity['contract'] ?? null) || ($entry['variant'] ?? null) !== $variant ||
 			!self::supportedSeal($seal) ||
-			($entry['reviewed_proof']['stamp']['version'] ?? null) !== 3 ||
+			(($entry['reviewed_proof']['stamp']['version'] ?? null) !== 3 &&
+				!(($entry['reviewed_proof']['stamp']['version'] ?? null) === 2 &&
+					($seal['version'] ?? null) === self::SOURCE_SEAL_VERSION)) ||
 			!is_int($entry['created'] ?? null) || $entry['created'] < 1 ||
 			!is_int($entry['expires'] ?? null) || $entry['expires'] <= max(time(), $entry['created'])) {
 			return null;

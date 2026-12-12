@@ -64,7 +64,7 @@ grep -q '^WD_FILE_SOURCE_PUBLICATION=PASS$' "$RUNNER_TEMP/reviewed-graph-http-$W
 
 grep -q 'WD_NATIVE_INDIRECT_FILE_RETENTION .*"native_purge":true.*"own_save_rebuilds":true.*"original_hash_inode_mtime_preserved":true' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 
-grep -q '^WD_RETAINED_TEMPLATE_HTTP=PASS
- "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
-grep -q '^WD_RETAINED_SUBJECT_REVDEL=PASS
- "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+# Exact complete-line witnesses; no multiline patterns.
+grep -Fxq 'WD_RETAINED_TEMPLATE_HTTP=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -Fxq 'WD_RETAINED_SUBJECT_REVDEL=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -q 'WD_NEUTRAL_FILE_REPLAY .*"original_files":3,"actual_software_checkout":true,"http_cli_hits":true,"unchanged_files":true,"security_revocation":true' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
