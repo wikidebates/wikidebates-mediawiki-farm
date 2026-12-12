@@ -231,8 +231,8 @@ def migration_paths(changes):
 	return bad
 
 
-def static_release(farm_delta, core_delta, changed_pins):
-	if D["unreviewed"](farm_delta, farm=True):
+def static_release(farm_delta, core_delta, changed_pins, *, farm_raw=None):
+	if D["unreviewed"](farm_delta, farm=True, raw=farm_raw):
 		return False
 	if not changed_pins:
 		return not core_delta
@@ -461,9 +461,13 @@ def main():
 		return tree_entries(git(repo, "ls-tree", "-r", "-z", "--full-tree", ref))
 
 	@cache
-	def delta(repo, old, new):
+	def raw_delta(repo, old, new):
 		require(SHA.fullmatch(old) and SHA.fullmatch(new), "Delta cache requires immutable SHAs")
-		return D["changes"](git(repo, "diff", "--raw", "-z", "--no-renames", old, new, "--"))
+		return git(repo, "diff", "--raw", "--no-abbrev", "-z", "--no-renames", old, new, "--")
+
+	@cache
+	def delta(repo, old, new):
+		return D["changes"](raw_delta(repo, old, new))
 
 	def current():
 		return {lang: T["private_read"](paths[lang], load, 16384) for lang in LANGS}
@@ -488,10 +492,14 @@ def main():
 	if resume:
 		require(not args.rehearse, "Finish the pending release before rehearsal")
 		pointer = T["private_read"](pending, load)
-		require(pointer.get("kind") in ("static", "reviewed") and
-			set(pointer) == ({"kind", "folder", "runner", "approval"} if pointer["kind"] == "reviewed" else
-			{"kind", "folder", "runner", "from", "target"}) and
+		static_fields = {"kind", "folder", "runner", "from", "target"}
+		require(isinstance(pointer, dict) and pointer.get("kind") in ("static", "reviewed") and
+			(set(pointer) == {"kind", "folder", "runner", "approval"} if pointer["kind"] == "reviewed" else
+				set(pointer) in (static_fields, static_fields | {"neutral"})) and
+			isinstance(pointer.get("folder"), str) and
 			re.fullmatch(r"[0-9a-f]{40}-[0-9a-f]{40}", pointer["folder"]), "Invalid update journal")
+		require("neutral" not in pointer or D["neutral_digest"](pointer["neutral"]),
+			"Invalid neutral evidence digest")
 		folder = private(root / pointer["folder"])
 		runner = private(folder / "runner")
 		require(file_hashes(runner, RUNNER_FILES) == pointer["runner"], "Frozen updater differs")
@@ -525,7 +533,9 @@ def main():
 	require(set(old_pins) == set(new_pins) and CORE in old_pins, "Submodule additions/removals require separate review")
 	old_core, new_core = old_pins[CORE], new_pins[CORE]
 	changed_pins = {p for p in old_pins if old_pins[p] != new_pins[p]}
+	farm_raw = raw_delta(mw, old_ref, target)
 	farm_delta = delta(mw, old_ref, target)
+	strict_neutral = not changed_pins and D["dispatcher_neutral_delta"](farm_raw)
 	old_version, new_version = (version(git(mw, "show", ref + ":includes/Defines.php")) for ref in (old_ref, target))
 	require(int(new_version.split(".")[-1]) >= int(old_version.split(".")[-1]), "MediaWiki downgrade refused")
 	print("FARM=" + old_ref + " -> " + target, flush=True)
@@ -577,14 +587,15 @@ def main():
 		return changes
 
 	def is_static():
-		if changed_pins == {CORE} and not D["unreviewed"](farm_delta, farm=True):
-			return static_release(farm_delta, admit_component(CORE), changed_pins)
-		return static_release(farm_delta, None, changed_pins)
+		if changed_pins == {CORE} and not D["unreviewed"](farm_delta, farm=True, raw=farm_raw):
+			return static_release(farm_delta, admit_component(CORE), changed_pins, farm_raw=farm_raw)
+		return static_release(farm_delta, None, changed_pins, farm_raw=farm_raw)
 
 	if resume and pointer["kind"] == "static":
 		require(not args.prepare and lock_mode == "exclusive", "Unexpected static release state")
 		clean(mixed=head() == target and head(core) != new_core)
 		require(is_static(), "Recorded release is no longer statically admissible")
+		require(("neutral" in pointer) == strict_neutral, "Recorded neutral release scope differs")
 		with timings.measure("static-deployment"):
 			result = subprocess.call([sys.executable, str(HERE / "deployCompatibleGraphRelease.py"),
 				"--target", target, "--static-from", old_ref, "--apply-reviewed-compatible-release"], cwd=mw, pass_fds=(fd,))
@@ -603,7 +614,7 @@ def main():
 		# Reuse the existing narrow Core/Farm static allowlist. Persist the
 		# exact endpoints before release of the shared lock, including the
 		# possible interrupted Farm-first gitlink checkout.
-		if not args.rehearse and is_static():
+		if not args.rehearse and not strict_neutral and is_static():
 			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
 			approve_release(target, True, interactive=args.approval == "interactive")
 			folder = new_folder()
@@ -793,6 +804,29 @@ def main():
 			save(folder / "rehearsal.json", {"from": old_ref, "to": target, "before": before, "target": targets})
 			cleanup_stage(stage)
 			print("REHEARSAL=COMPLETE; no deployment or approval", flush=True)
+			return 0
+		# The additional dispatcher scope is only a candidate until both
+		# live/staged observation pairs and the exact approved runtime agree.
+		# Otherwise use the existing reviewed transition, with no exception.
+		if strict_neutral and is_static() and D["neutral_release_observations"](old, before, targets):
+			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
+			approve_release(target, True, interactive=args.approval == "interactive")
+			clean()
+			collisions()
+			require(current() == old and file_hashes(mw, CONFIGS) == configuration,
+				"Predecessor changed during neutral release review")
+			verify_candidate(stage)
+			record = {"version": 1, "from": old_ref, "to": target,
+				"before": before, "target": targets, "configuration": configuration,
+				"reviews": {lang: T["digest"](old[lang]) for lang in LANGS}}
+			approval = T["digest"](record)
+			D["neutral_record_witnesses"](record, approval, old_ref, target, old,
+				configuration, T["digest"])
+			save(folder / "neutral-evidence.json", record)
+			save(pending, {"kind": "static", "folder": folder.name, "runner": freeze(folder),
+				"from": old_ref, "target": target, "neutral": approval})
+			cleanup_stage(stage)
+			print("PREPARATION=COMPLETE", flush=True)
 			return 0
 		classification = release_class(L, old, targets)
 		print("PLAN=" + classification, flush=True)

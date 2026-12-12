@@ -468,6 +468,158 @@ try {
 	$snapshot = $alias->read('A', 'canonical-path', $identity);
 	check($alias->publish('A', 'canonical-path', $identity, $snapshot['generation'], 'CANONICAL', []),
 		'Equivalent noncanonical directory paths still publish atomically');
+	// The separate candidate path must leave exact-identity readers and
+	// physical storage untouched. The fixture seal is structural only;
+	// authentication belongs to Core and is not implied by this result.
+	$replay = new Store($dir, 'replay-wiki', 0, 16384);
+	$replayRoot = $dir . '/' . hash('sha256', 'replay-wiki');
+	check($replay->readSealedCandidate('Replay', 'vector') === null && !is_dir($replayRoot),
+		'Cold candidate lookup creates no directory or locks');
+	$replayOld = ['format' => 'WikidebatesReviewedGraphHTML-1', 'pageid' => 12, 'revision' => 34,
+		'touched' => '20261212090000', 'epoch' => 'old', 'coreEpoch' => 'old',
+		'contract' => str_repeat('a', 64), 'skin' => 'vector-2022'];
+	$replayNew = array_replace($replayOld, ['touched' => '20261212120000',
+		'epoch' => 'new', 'coreEpoch' => 'new', 'contract' => str_repeat('b', 64)]);
+	$replayBody = '<html>Original reviewed HTML</html>';
+	$replayProof = ['stamp' => ['version' => 3, 'contract' => $replayOld['contract']],
+		'body_sha256' => hash('sha256', $replayBody)];
+	$replayDeadline = time() + 300;
+	$replaySnapshot = $replay->readIfPresent('Replay', 'vector', $replayOld);
+	$replaySeal = static fn(array $entry): array => ['version' => 1, 'mac' => str_repeat('c', 64)];
+	check($replay->publish('Replay', 'vector', $replayOld, $replaySnapshot['generation'],
+		$replayBody, [], $replayDeadline, true, $replayProof, $replaySeal), 'Publish sealed fixture');
+	$replayEntry = $replay->readIfPresent('Replay', 'vector', $replayOld)['entry'];
+	$replayPath = glob($replayRoot . '/*/*/*.reviewed.cache')[0];
+	$replayFacts = static function (string $path): array {
+		clearstatcache(true, $path);
+		return [hash_file('sha256', $path), fileinode($path), filemtime($path), filesize($path)];
+	};
+	$replayBefore = $replayFacts($replayPath);
+	check($replay->readIfPresent('Replay', 'vector', $replayNew)['entry'] === null,
+		'Strict reader still refuses changed contract');
+	check($replay->readSealedCandidate('Replay', 'vector') === $replayEntry &&
+		$replayEntry['expires'] === $replayDeadline, 'Original candidate retains identity and deadline');
+	check($replayFacts($replayPath) === $replayBefore, 'File bytes, inode, mtime and size unchanged');
+	check($replay->readSealedCandidate('Replay', 'iphone') === null, 'Unknown variant');
+	check((new Store($dir, 'different-replay-wiki', 0, 16384))->readSealedCandidate('Replay', 'vector') === null,
+		'Wiki isolation');
+	$replayRaw = file_get_contents($replayPath);
+	foreach (['body' => 'Changed', 'variant' => 'iphone', 'expires' => time() - 1,
+		'generation' => str_repeat('d', 32), 'retention' => ['version' => 2, 'mac' => str_repeat('c', 64)]] as $field => $value) {
+		file_put_contents($replayPath, gzencode(json_encode(array_replace($replayEntry, [$field => $value]), JSON_THROW_ON_ERROR)));
+		check($replay->readSealedCandidate('Replay', 'vector') === null, 'Refuse malformed candidate: ' . $field);
+	}
+	$replayBad = $replayEntry;
+	unset($replayBad['retention']);
+	file_put_contents($replayPath, gzencode(json_encode($replayBad, JSON_THROW_ON_ERROR)));
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Unsealed candidate refused');
+	file_put_contents($replayPath, 'corrupt');
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Corrupt payload refused');
+	file_put_contents($replayPath, $replayRaw);
+	check($replay->readSealedCandidate('Replay', 'vector') === $replayEntry, 'Restore original fixture');
+	$replay->invalidate('Replay');
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Invalidation removes candidate');
+	file_put_contents($replayPath, $replayRaw);
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Old generation cannot be restored by copying a file');
+	// New publications can carry an explicitly versioned security epoch.
+	$replayV2 = static fn(array $entry): array => ['version' => 2,
+		'security_epoch' => str_repeat('e', 64), 'mac' => str_repeat('c', 64)];
+	$replayCurrent = $replay->read('Replay', 'vector', $replayNew);
+	check($replay->publish('Replay', 'vector', $replayNew, $replayCurrent['generation'],
+		$replayBody, [], time() + 300, false, $replayProof, $replayV2), 'V2 publication supported');
+	check($replay->readSealedCandidate('Replay', 'vector')['retention']['security_epoch'] === str_repeat('e', 64),
+		'Original V2 security epoch preserved');
+	check(!$replay->publish('Replay', 'vector', $replayNew, $replayCurrent['generation'],
+		$replayBody, [], time() + 300, false, $replayProof,
+		static fn(array $entry): array => ['version' => 2, 'security_epoch' => 'bad', 'mac' => str_repeat('c', 64)]),
+		'Malformed security epoch refuses publication');
+	$replayV3 = static fn(array $entry): array => ['version' => 3,
+		'security_epoch' => str_repeat('e', 64), 'mac' => str_repeat('c', 64),
+		'transclusions' => [['pageid' => 77, 'revision' => 88, 'namespace' => 10, 'title' => 'Model']]];
+	check($replay->publish('Replay', 'vector', $replayNew, $replayCurrent['generation'],
+		$replayBody, [], time() + 300, false, $replayProof, $replayV3), 'Source-bearing V3 publication supported');
+	check($replay->readSealedCandidate('Replay', 'vector')['retention']['transclusions'] ===
+		$replayV3([])['transclusions'], 'Original V3 source metadata preserved');
+	// TTL is a publication policy for independently revocable files.
+	// Use a disposable old-but-live snapshot without waiting for wall time.
+	// This is a structural Store test, not authentication of the fake MAC.
+	$deadlineFixture = new Store($dir, 'immutable-deadline-wiki', 300, 16384);
+	$shot = $deadlineFixture->readIfPresent('A', 'vector', $replayNew);
+	check($deadlineFixture->publish('A', 'vector', $replayNew, $shot['generation'],
+		$replayBody, [], time() + 240, true, $replayProof, $replayV3), 'Publish reviewed deadline fixture');
+	$deadlinePath = glob($dir . '/' . hash('sha256', 'immutable-deadline-wiki') . '/*/*/*.reviewed.cache')[0];
+	$deadlineEntry = $deadlineFixture->readSealedCandidate('A', 'vector');
+	$deadlineEntry['created'] = time() - 10;
+	file_put_contents($deadlinePath, gzencode(json_encode($deadlineEntry, JSON_THROW_ON_ERROR)));
+	touch($deadlinePath, time() - 100);
+	$deadlineFacts = $replayFacts($deadlinePath);
+	foreach ([1, 3600, 0] as $configuredTtl) {
+		$changedTtl = new Store($dir, 'immutable-deadline-wiki', $configuredTtl, 16384);
+		check($changedTtl->readIfPresent('A', 'vector', $replayNew)['entry'] === $deadlineEntry,
+			'Exact reviewed deadline survives changed TTL');
+		check($changedTtl->readSealedCandidate('A', 'vector') === $deadlineEntry,
+			'Original sealed candidate deadline survives changed TTL');
+		check($changedTtl->prune(true) === 0 && $replayFacts($deadlinePath) === $deadlineFacts,
+			'Prune never changes live reviewed payload facts');
+	}
+	$strictControl = $deadlineEntry;
+	unset($strictControl['retention']);
+	file_put_contents($deadlinePath, gzencode(json_encode($strictControl, JSON_THROW_ON_ERROR)));
+	check((new Store($dir, 'immutable-deadline-wiki', 1, 16384))
+		->readIfPresent('A', 'vector', $replayNew)['entry'] === null,
+		'Unsealed reviewed control retains original TTL policy');
+	$deadlineEntry['expires'] = time() - 1;
+	file_put_contents($deadlinePath, gzencode(json_encode($deadlineEntry, JSON_THROW_ON_ERROR)));
+	touch($deadlinePath, time() + 240);
+	$longerTtl = new Store($dir, 'immutable-deadline-wiki', 3600, 16384);
+	check($longerTtl->readSealedCandidate('A', 'vector') === null &&
+		$longerTtl->prune(true) === 1 && !is_file($deadlinePath),
+		'Longer TTL cannot extend expired publication, even with misleading mtime');
+	echo "HTML_IMMUTABLE_DEADLINE=PASS\n";
+
+	// Keep the physical file generation independent of the write fence.
+	$sourceOriginal = $replay->readSealedCandidate('Replay', 'vector');
+	$sourceFacts = $replayFacts($replayPath);
+	$oldWriter = $replay->read('Replay', 'vector', $replayNew)['generation'];
+	check($replay->publish('Replay', 'v2-control', $replayNew, $oldWriter,
+		$replayBody, [], time() + 300, false, $replayProof, $replayV2), 'V2 control before indirect purge');
+	$replay->invalidateIndirect('Replay');
+	check($replay->read('Replay', 'vector', $replayNew)['entry'] === null, 'Strict lookup remains write-generation bound');
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Default candidate remains strict');
+	check($replay->readSealedCandidate('Replay', 'vector', true) === $sourceOriginal, 'Source-bearing original survives indirect purge');
+	check($replay->readSealedCandidate('Replay', 'v2-control', true) === null, 'Incomplete V2 witness cannot cross indirect generation');
+	check($replayFacts($replayPath) === $sourceFacts, 'Indirect purge changes no payload bytes or inode');
+	check(!$replay->publish('Replay', 'vector', $replayNew, $oldWriter,
+		$replayBody, [], time() + 300, false, $replayProof, $replayV3), 'Concurrent old writer fenced');
+	$freshWriter = $replay->read('Replay', 'other', $replayNew)['generation'];
+	check($freshWriter !== $oldWriter, 'Independent write generation advanced');
+	check($replay->publish('Replay', 'other', $replayNew, $freshWriter,
+		$replayBody, [], time() + 300, false, $replayProof, $replayV3), 'New publication joins stable retention generation');
+	$other = $replay->readSealedCandidate('Replay', 'other', true);
+	check($other['retained_generation'] === $sourceOriginal['generation'], 'New immutable envelope binds retained generation');
+	$replay->invalidateIndirect('Replay');
+	check($replay->readSealedCandidate('Replay', 'vector', true) === $sourceOriginal &&
+		$replay->readSealedCandidate('Replay', 'other', true) === $other, 'Repeated purge preserves both original publications');
+	check($replayFacts($replayPath) === $sourceFacts, 'Repeated purge preserves file facts');
+	$generationPath = dirname($replayPath) . '/generation';
+	$savedGeneration = file_get_contents($generationPath);
+	// Simulate an older binary performing a hard generation rotation.
+	file_put_contents($generationPath, str_repeat('f', 32));
+	check($replay->readSealedCandidate('Replay', 'vector', true) === null &&
+		$replay->readSealedCandidate('Replay', 'other', true) === null, 'Mismatched retained record fails closed after old hard rotation');
+	file_put_contents($generationPath, $savedGeneration);
+	$sourceBytes = file_get_contents($replayPath);
+	$replay->invalidate('Replay');
+	file_put_contents($replayPath, $sourceBytes);
+	check($replay->readSealedCandidate('Replay', 'vector', true) === null, 'Hard invalidation rejects original even if copied back');
+	$cold = $replay->readIfPresent('Cold-purge', 'vector', $replayNew);
+	check($cold['fresh'], 'Cold first render');
+	$replay->invalidateIndirect('Cold-purge');
+	check(!$replay->publish('Cold-purge', 'vector', $replayNew, $cold['generation'],
+		$replayBody, [], time() + 300, true, $replayProof, $replayV3), 'Cold concurrent first writer also fenced');
+	echo "HTML_INDIRECT_GENERATION=PASS\n";
+	echo "HTML_SEALED_CANDIDATE=PASS\n";
+
 	echo json_encode(['assertions' => $assertions, 'result' => 'PASS']) . "\n";
 } finally {
 	$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);

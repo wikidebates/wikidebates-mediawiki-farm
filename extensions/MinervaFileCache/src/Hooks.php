@@ -58,10 +58,34 @@ class Hooks {
 	}
 
 	public static function onTitleSquidURLs($title, &$urls): void {
-		// Invalidate even while serving is disabled. This hook includes dependent pages.
+		// This callback also enumerates URLs for dependent pages. Only the
+		// paired, independently reviewed Core policy may classify it as a
+		// write fence rather than a hard file invalidation.
+		$indirect = false;
+		try {
+			$policy = \MediaWiki\Extension\Wikidebates\Reading\FileReplayPolicy::class;
+			$indirect = $title->getNamespace() === NS_MAIN &&
+				is_callable([$policy, 'indirectEnabled']) && $policy::indirectEnabled();
+		} catch (\Throwable $e) {
+			self::logFailure('indirect-policy', $e);
+		}
+		self::invalidateTitle($title, $indirect);
+	}
+
+	/** Hard by default, including explicit direct-edit and security events. */
+	public static function invalidateTitle($title, bool $indirect = false): void {
+		// Keep invalidating even while serving is disabled.
 		if (MediaWikiServices::getInstance()->getMainConfig()->get('MinervaFileCacheDirectory')) {
-			try { self::store()->invalidate($title->getPrefixedDBkey()); }
-			catch (\Throwable $e) { self::logFailure('invalidation', $e); }
+			try {
+				$store = self::store();
+				if ($indirect) {
+					$store->invalidateIndirect($title->getPrefixedDBkey());
+				} else {
+					$store->invalidate($title->getPrefixedDBkey());
+				}
+			} catch (\Throwable $e) {
+				self::logFailure('invalidation', $e);
+			}
 		}
 	}
 
