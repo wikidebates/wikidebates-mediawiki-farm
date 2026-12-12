@@ -540,6 +540,47 @@ try {
 		$replayBody, [], time() + 300, false, $replayProof, $replayV3), 'Source-bearing V3 publication supported');
 	check($replay->readSealedCandidate('Replay', 'vector')['retention']['transclusions'] ===
 		$replayV3([])['transclusions'], 'Original V3 source metadata preserved');
+	// Keep the physical file generation independent of the write fence.
+	$sourceOriginal = $replay->readSealedCandidate('Replay', 'vector');
+	$sourceFacts = $replayFacts($replayPath);
+	$oldWriter = $replay->read('Replay', 'vector', $replayNew)['generation'];
+	check($replay->publish('Replay', 'v2-control', $replayNew, $oldWriter,
+		$replayBody, [], time() + 300, false, $replayProof, $replayV2), 'V2 control before indirect purge');
+	$replay->invalidateIndirect('Replay');
+	check($replay->read('Replay', 'vector', $replayNew)['entry'] === null, 'Strict lookup remains write-generation bound');
+	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Default candidate remains strict');
+	check($replay->readSealedCandidate('Replay', 'vector', true) === $sourceOriginal, 'Source-bearing original survives indirect purge');
+	check($replay->readSealedCandidate('Replay', 'v2-control', true) === null, 'Incomplete V2 witness cannot cross indirect generation');
+	check($replayFacts($replayPath) === $sourceFacts, 'Indirect purge changes no payload bytes or inode');
+	check(!$replay->publish('Replay', 'vector', $replayNew, $oldWriter,
+		$replayBody, [], time() + 300, false, $replayProof, $replayV3), 'Concurrent old writer fenced');
+	$freshWriter = $replay->read('Replay', 'other', $replayNew)['generation'];
+	check($freshWriter !== $oldWriter, 'Independent write generation advanced');
+	check($replay->publish('Replay', 'other', $replayNew, $freshWriter,
+		$replayBody, [], time() + 300, false, $replayProof, $replayV3), 'New publication joins stable retention generation');
+	$other = $replay->readSealedCandidate('Replay', 'other', true);
+	check($other['retained_generation'] === $sourceOriginal['generation'], 'New immutable envelope binds retained generation');
+	$replay->invalidateIndirect('Replay');
+	check($replay->readSealedCandidate('Replay', 'vector', true) === $sourceOriginal &&
+		$replay->readSealedCandidate('Replay', 'other', true) === $other, 'Repeated purge preserves both original publications');
+	check($replayFacts($replayPath) === $sourceFacts, 'Repeated purge preserves file facts');
+	$generationPath = dirname($replayPath) . '/generation';
+	$savedGeneration = file_get_contents($generationPath);
+	// Simulate an older binary performing a hard generation rotation.
+	file_put_contents($generationPath, str_repeat('f', 32));
+	check($replay->readSealedCandidate('Replay', 'vector', true) === null &&
+		$replay->readSealedCandidate('Replay', 'other', true) === null, 'Mismatched retained record fails closed after old hard rotation');
+	file_put_contents($generationPath, $savedGeneration);
+	$sourceBytes = file_get_contents($replayPath);
+	$replay->invalidate('Replay');
+	file_put_contents($replayPath, $sourceBytes);
+	check($replay->readSealedCandidate('Replay', 'vector', true) === null, 'Hard invalidation rejects original even if copied back');
+	$cold = $replay->readIfPresent('Cold-purge', 'vector', $replayNew);
+	check($cold['fresh'], 'Cold first render');
+	$replay->invalidateIndirect('Cold-purge');
+	check(!$replay->publish('Cold-purge', 'vector', $replayNew, $cold['generation'],
+		$replayBody, [], time() + 300, true, $replayProof, $replayV3), 'Cold concurrent first writer also fenced');
+	echo "HTML_INDIRECT_GENERATION=PASS\n";
 	echo "HTML_SEALED_CANDIDATE=PASS\n";
 
 	echo json_encode(['assertions' => $assertions, 'result' => 'PASS']) . "\n";
