@@ -56,5 +56,5 @@ fi
 
 
 # TEST ONLY: mandatory retained-file transition witness for this exact pair.
-WD_TEST_TARGETED_REPLAY=1 WD_TEST_PARENT_FILE_RETENTION=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee -a "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
-grep -q 'WD_FILE_CROSS_CONTRACT_REPLAY ' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+WD_TEST_FILE_REPLAY_CHECKOUT=1 WD_TEST_TARGETED_REPLAY=1 WD_TEST_PARENT_FILE_RETENTION=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee -a "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -q 'WD_FILE_CROSS_CONTRACT_REPLAY .*"passive_coverage_admits":true.*"actual_software_checkout":true,"actual_fast_forwards":2' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
