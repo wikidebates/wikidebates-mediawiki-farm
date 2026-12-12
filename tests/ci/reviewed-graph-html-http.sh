@@ -53,3 +53,32 @@ if [[ -f "$chronology" ]]; then
 	php -l "$chronology"
 	php "$chronology" "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee -a "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 fi
+
+# The bridge Core intentionally lacks the new retained-file fixtures.
+# Once the exact Core feature is pinned, require all original HTTP witnesses.
+if [[ -f extensions/Wikidebates/tests/argumentGraphHttpParserConfig.php ]]; then
+	# Mandatory retained-file transition and render-configuration regression.
+	WD_TEST_RENDER_CONFIG_FRESHNESS=1 WD_TEST_NATIVE_SUBJECT_LIFECYCLE=1 WD_TEST_INDIRECT_FILE_RETENTION=1 WD_TEST_FILE_SOURCE_PUBLICATION=1 WD_TEST_FILE_REPLAY_CHECKOUT=1 WD_TEST_TARGETED_REPLAY=1 WD_TEST_PARENT_FILE_RETENTION=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee -a "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -q 'WD_FILE_CROSS_CONTRACT_REPLAY .*"passive_coverage_admits":true.*"actual_software_checkout":true,"actual_fast_forwards":2' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+
+	grep -q '^WD_FILE_TRANSCLUSION_WITNESS=PASS$' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -q '^WD_FILE_SOURCE_PUBLICATION=PASS$' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+
+	grep -q 'WD_NATIVE_INDIRECT_FILE_RETENTION .*"native_purge":true.*"own_save_rebuilds":true.*"original_hash_inode_mtime_preserved":true' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+
+	# Exact complete-line witnesses; no multiline patterns.
+	grep -Fxq 'WD_RETAINED_TEMPLATE_HTTP=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_RETAINED_SUBJECT_REVDEL=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -q 'WD_NEUTRAL_FILE_REPLAY .*"original_files":3,"actual_software_checkout":true,"http_cli_hits":true,"unchanged_files":true,"security_revocation":true' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_RETAINED_SUBJECT_LIFECYCLE=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_RETAINED_REFUSAL_WITHOUT_FILL_LOCK=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_NEUTRAL_READING_REPLAY=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_CREATED_PORTAL_SOURCE_WITNESS=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_RANKING_HISTORICAL_SOURCE_WITNESS=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_DYNAMIC_PORTAL_FILE_REPLAY=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_UNIFIED_FILE_VALIDATION=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_DURABLE_SHARED_PROFILE_REPLAY=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_DYNAMIC_PORTAL_HISTORICAL_VISIBILITY=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_DYNAMIC_PORTAL_HISTORICAL_REPLAY=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	grep -Fxq 'WD_PARSER_RENDER_CONFIG_SEPARATION=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+fi
