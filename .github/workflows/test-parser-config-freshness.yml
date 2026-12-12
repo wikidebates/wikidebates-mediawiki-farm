@@ -1,0 +1,72 @@
+{
+	"name": "TEST ONLY - render configuration freshness FR EN",
+	"on": {
+		"push": {
+			"branches": [
+				"test/parser-config-freshness-20261212"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"http": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 20,
+			"strategy": {
+				"fail-fast": false,
+				"matrix": {
+					"language": [
+						"fr",
+						"en"
+					]
+				}
+			},
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, pdo_sqlite, sqlite3, mysqli, curl",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Check out exact tracked public dependencies and Core gitlink",
+					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\n# The private fork cannot be fetched by a public PR runner.\n# Exact private-fork HTTP validation runs separately inside its own repository.\ncheckout_exact skins/MinervaNeue https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git 3e1384140e74b1c17d1286dd0f021f25819bb057\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"$(git ls-tree HEAD extensions/Wikidebates | awk '{print $3}')\"\nprintf 'Farm: %s\\n' \"$(git rev-parse HEAD)\""
+				},
+				{
+					"name": "Install exact farm Composer dependencies",
+					"run": "composer install --no-interaction --prefer-dist --no-progress"
+				},
+				{
+					"name": "Run isolated real HTTP tests",
+					"env": {
+						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
+					},
+					"run": "#!/usr/bin/env bash\n# Disposable CI-only native graph HTTP integration. Never use a real wiki.\nset -euo pipefail\n[[ \"${GITHUB_ACTIONS:-}\" == true && \"${CI:-}\" == true ]]\ncase \"${WD_GRAPH_HTTP_LANGUAGE:-}\" in\n\tfr|en) ;;\n\t*) exit 2 ;;\nesac\ntest -n \"${RUNNER_TEMP:-}\"\ntest ! -e LocalSettings.php\ntest -f extensions/Wikidebates/tests/argumentGraphHttpRouter.php\ntest -f extensions/MinervaFileCache/extension.json\n# The exercised Core must be the gitlink in this exact Farm tree.\nexpected_core=\"$(git ls-tree HEAD extensions/Wikidebates | awk '{print $3}')\"\n[[ \"$expected_core\" =~ ^[0-9a-f]{40}$ ]]\ntest \"$(git -C extensions/Wikidebates rev-parse HEAD)\" = \"$expected_core\"\nlab=\"$(mktemp -d /tmp/wikidebates-lab-XXXXXXXX)\"\nchmod 777 \"$lab\"\ncontainer=''\ncleanup() {\n\tif [ -n \"$container\" ]; then docker rm -f \"$container\" >/dev/null || true; fi\n\t# MariaDB's image may chown its socket mount. The marked CI-only\n\t# mktemp directory is the sole cleanup target; never remove a wiki path.\n\tif [[ \"$lab\" == /tmp/wikidebates-lab-* ]]; then\n\t\trmdir -- \"$lab\" 2>/dev/null || sudo rm -rf -- \"$lab\"\n\tfi\n}\ntrap cleanup EXIT\ncontainer=\"$(docker run -d --rm --name \"wd-reviewed-html-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${WD_GRAPH_HTTP_LANGUAGE}\" --network none -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -v \"$lab:/run/mysqld\" mariadb:11.8 --skip-networking --socket=/run/mysqld/mariadb.sock)\"\nready=0\nfor i in $(seq 1 120); do\n\tif docker logs \"$container\" 2>&1 | grep -q 'MariaDB init process done' && [ -S \"$lab/mariadb.sock\" ] && php -r 'mysqli_report(MYSQLI_REPORT_OFF); $m = @new mysqli(\"localhost\", \"root\", \"\", \"\", 0, $argv[1]); exit($m->connect_errno ? 1 : 0);' \"$lab/mariadb.sock\"; then\n\t\tready=1\n\t\tbreak\n\tfi\n\tsleep 1\ndone\nif [ \"$ready\" -ne 1 ]; then docker logs \"$container\"; exit 1; fi\nexport WD_TEST_MARIADB_SOCKET=\"$lab/mariadb.sock\"\nexport WD_TEST_DISPOSABLE_MARIADB=1\nexport WD_TEST_GRAPH_CACHE_REUSE=1\nexport WD_TEST_GRAPH_HTTP=1\nexport MW_INSTALL_PATH=\"$PWD\"\nexport WD_TEST_RENDER_CONFIG_FRESHNESS=1\nfor file in extensions/Wikidebates/tests/argumentGraphHttp{Lab,Settings,Maintenance,ParserConfig}.php extensions/Wikidebates/tests/argumentGraphParentFileRetention.php; do php -l \"$file\"; done\nWD_TEST_NATIVE_SUBJECT_LIFECYCLE=1 WD_TEST_INDIRECT_FILE_RETENTION=1 WD_TEST_FILE_SOURCE_PUBLICATION=1 WD_TEST_FILE_REPLAY_CHECKOUT=1 WD_TEST_TARGETED_REPLAY=1 WD_TEST_PARENT_FILE_RETENTION=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php \"$WD_GRAPH_HTTP_LANGUAGE\" 2>&1 | tee \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\ngrep -Fxq 'WD_PARSER_RENDER_CONFIG_SEPARATION=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\ngrep -Fxq 'WD_NEUTRAL_READING_REPLAY=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\ngrep -Fxq 'WD_RETAINED_SUBJECT_LIFECYCLE=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\n"
+				},
+				{
+					"name": "Retain HTTP measurements and diagnostics",
+					"if": "${{ always() }}",
+					"uses": "actions/upload-artifact@v7.0.2",
+					"with": {
+						"name": "reviewed-graph-http-${{ matrix.language }}",
+						"path": "${{ runner.temp }}/reviewed-graph-http-${{ matrix.language }}.log",
+						"if-no-files-found": "warn"
+					}
+				}
+			],
+			"name": "parser-config-freshness (${{ matrix.language }})"
+		}
+	}
+}
