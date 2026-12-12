@@ -158,18 +158,23 @@ class Store {
 			$generation = @file_get_contents($dir . '/generation');
 			if (!is_string($generation) || !preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return null; }
 			$entry = $this->decode(self::variantPath($dir, $variant, ['format' => 'WikidebatesReviewedGraphHTML-1']));
-			$identity = $entry['identity'] ?? null;
-			$seal = $entry['retention'] ?? null;
-			if (!is_array($identity) || ($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1' ||
-				!is_string($identity['contract'] ?? null) || ($entry['variant'] ?? null) !== $variant ||
-				!self::supportedSeal($seal) ||
-				($entry['reviewed_proof']['stamp']['version'] ?? null) !== 3 ||
-				!is_int($entry['created'] ?? null) || $entry['created'] < 1 ||
-				!is_int($entry['expires'] ?? null) || $entry['expires'] <= max(time(), $entry['created'])) {
-				return null;
-			}
-			return $this->validEntry($entry, $generation, $identity) ? $entry : null;
+			return $this->validatedSealedCandidate($entry, $generation, $variant);
 		} finally { fclose($lock); }
+	}
+
+	/** Shared with the pinned, non-blocking passive coverage reader. */
+	private function validatedSealedCandidate(?array $entry, string $generation, string $variant): ?array {
+		$identity = $entry['identity'] ?? null;
+		$seal = $entry['retention'] ?? null;
+		if (!is_array($identity) || ($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1' ||
+			!is_string($identity['contract'] ?? null) || ($entry['variant'] ?? null) !== $variant ||
+			!self::supportedSeal($seal) ||
+			($entry['reviewed_proof']['stamp']['version'] ?? null) !== 3 ||
+			!is_int($entry['created'] ?? null) || $entry['created'] < 1 ||
+			!is_int($entry['expires'] ?? null) || $entry['expires'] <= max(time(), $entry['created'])) {
+			return null;
+		}
+		return $this->validEntry($entry, $generation, $identity) ? $entry : null;
 	}
 
 	/** Reuse only validated same-origin, content-language anonymous view entries. */
