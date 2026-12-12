@@ -6,6 +6,9 @@ namespace MediaWiki\Extension\MinervaFileCache;
 class Store {
 	public const REVIEWED_PROOF_VERSION = 1;
 	public const RETENTION_SEAL_VERSION = 1;
+	public const REPLAY_SEAL_VERSION = 2;
+	public const SOURCE_SEAL_VERSION = 3;
+	public const INDIRECT_GENERATION_VERSION = 1;
 	private string $root;
 	private int $ttl;
 	private int $maxBytes;
@@ -50,6 +53,18 @@ class Store {
 		return $handle;
 	}
 
+	/**
+	 * V2/V3 are independently revocable publications. Their original
+	 * deadline was already clamped at publication and is MAC-bound.
+	 * This is only a structural disk classification: the reviewed Core
+	 * admission must authenticate and authorize the original entry.
+	 */
+	private static function hasPublicationDeadline(?array $entry): bool {
+		$seal = $entry['retention'] ?? null;
+		return ($entry['identity']['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' &&
+			self::supportedSeal($seal) && in_array($seal['version'], [self::REPLAY_SEAL_VERSION, self::SOURCE_SEAL_VERSION], true);
+	}
+
 	/** Validate entries consistently for ordinary reads and fragment fallback. */
 	private static function proofMatches(?array $proof, mixed $body): bool {
 		return is_string($body) && is_array($proof) && count($proof) === 2 &&
@@ -72,7 +87,7 @@ class Store {
 			($entry['identity'] ?? null) === $identity &&
 			is_int($entry['expires'] ?? null) &&
 			is_int($entry['created'] ?? null) &&
-			($this->ttl === 0 || $this->expiresAt($entry['created']) > time()) &&
+			(self::hasPublicationDeadline($entry) || $this->ttl === 0 || $this->expiresAt($entry['created']) > time()) &&
 			is_string($entry['body'] ?? null) &&
 			is_array($entry['headers'] ?? null);
 	}
@@ -125,6 +140,70 @@ class Store {
 		} finally {
 			if (is_resource($lock)) { fclose($lock); }
 		}
+	}
+
+	/** Structural check only; authentication remains the Core caller's job. */
+	private static function supportedSeal(mixed $seal): bool {
+		if (!is_array($seal) || !is_string($seal['mac'] ?? null) ||
+			!preg_match('/\A[a-f0-9]{64}\z/D', $seal['mac'])) {
+			return false;
+		}
+		return match ($seal['version'] ?? null) {
+			self::RETENTION_SEAL_VERSION => count($seal) === 2,
+			self::REPLAY_SEAL_VERSION => count($seal) === 3 &&
+				is_string($seal['security_epoch'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/D', $seal['security_epoch']) === 1,
+			self::SOURCE_SEAL_VERSION => count($seal) === 4 &&
+				is_array($seal['transclusions'] ?? null) && array_is_list($seal['transclusions']) &&
+				is_string($seal['security_epoch'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/D', $seal['security_epoch']) === 1,
+			default => false,
+		};
+	}
+
+	/**
+	 * Read an original sealed reviewed HTML candidate, without initializing
+	 * storage or changing the entry. This is NOT a replay authorization:
+	 * the caller must verify the original MAC, current subject, permissions,
+	 * dependencies, request/profile and security compatibility independently.
+	 * Ordinary reads and all publication rules remain exact-identity.
+	 */
+	public function readSealedCandidate(string $page, string $variant, bool $allowIndirect = false): ?array {
+		$dir = $this->pageDirectory($page, false);
+		$lock = @fopen($dir . '/page.lock', 'r');
+		if (!$lock) { return null; }
+		try {
+			if (!@flock($lock, LOCK_SH)) { return null; }
+			$generation = @file_get_contents($dir . '/generation');
+			if (!is_string($generation) || !preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return null; }
+			$entry = $this->decode(self::variantPath($dir, $variant, ['format' => 'WikidebatesReviewedGraphHTML-1']));
+			return $this->validatedSealedCandidate($entry, $generation, $variant,
+				$allowIndirect ? $this->retainedGeneration($dir, $generation) : null);
+		} finally { fclose($lock); }
+	}
+
+	/** Shared with the pinned, non-blocking passive coverage reader. */
+	private function validatedSealedCandidate(?array $entry, string $generation, string $variant,
+		?string $retainedGeneration = null): ?array {
+		$identity = $entry['identity'] ?? null;
+		$seal = $entry['retention'] ?? null;
+		if (!is_array($identity) || ($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1' ||
+			!is_string($identity['contract'] ?? null) || ($entry['variant'] ?? null) !== $variant ||
+			!self::supportedSeal($seal) ||
+			(($entry['reviewed_proof']['stamp']['version'] ?? null) !== 3 &&
+				!(($entry['reviewed_proof']['stamp']['version'] ?? null) === 2 &&
+					($seal['version'] ?? null) === self::SOURCE_SEAL_VERSION)) ||
+			!is_int($entry['created'] ?? null) || $entry['created'] < 1 ||
+			!is_int($entry['expires'] ?? null) || $entry['expires'] <= max(time(), $entry['created'])) {
+			return null;
+		}
+		// Exact readers keep the current write generation. Only a source-bearing
+		// candidate may cross an indirect purge, and its original MAC and live
+		// dependencies must still be verified by the caller.
+		if ($retainedGeneration !== null && ($seal['version'] ?? null) === self::SOURCE_SEAL_VERSION &&
+			($entry['retained_generation'] ?? $entry['generation'] ?? null) === $retainedGeneration &&
+			is_string($entry['generation'] ?? null) && preg_match('/\A[a-f0-9]{32}\z/D', $entry['generation'])) {
+			$generation = $entry['generation'];
+		}
+		return $this->validEntry($entry, $generation, $identity) ? $entry : null;
 	}
 
 	/** Reuse only validated same-origin, content-language anonymous view entries. */
@@ -191,17 +270,19 @@ class Store {
 		$expires = $reviewed ? min($expires, $this->expiresAt($created)) : $this->expiresAt($created);
 		$entry = ['generation' => $generation, 'identity' => $identity, 'created' => $created,
 			'expires' => $expires, 'variant' => $variant, 'body' => $body, 'headers' => $headers];
+		$retainedGeneration = $this->retainedGeneration($dir, $generation);
 		if ($reviewed) { $entry['reviewed_proof'] = $reviewedProof; }
+		if ($reviewed && $sealRetention !== null && $retainedGeneration !== $generation) {
+			// Bind the independent retention generation in the original MAC.
+			$entry['retained_generation'] = $retainedGeneration;
+		}
 		if ($sealRetention !== null) {
 			if (!$reviewed) { return false; }
 			// The strict publisher may bind the final, clamped immutable
 			// snapshot. Old callers and legacy files are unchanged.
 			$seal = $sealRetention($entry);
 			if ($seal !== null) {
-				if (!is_array($seal) || count($seal) !== 2 ||
-					($seal['version'] ?? null) !== self::RETENTION_SEAL_VERSION ||
-					!is_string($seal['mac'] ?? null) ||
-					!preg_match('/\A[a-f0-9]{64}\z/D', $seal['mac'])) { return false; }
+				if (!self::supportedSeal($seal)) { return false; }
 				$entry['retention'] = $seal;
 			}
 		}
@@ -242,7 +323,8 @@ class Store {
 					@chmod($generationPath, 0600);
 				}
 				// A concurrent purge must prevent an older rendering from being published.
-				if (@file_get_contents($generationPath) !== $generation || $expires <= time()) {
+				if (@file_get_contents($generationPath) !== $generation ||
+					$this->retainedGeneration($dir, $generation) !== $retainedGeneration || $expires <= time()) {
 					return false;
 				}
 				return @rename($temp, self::variantPath($dir, $variant, $identity));
@@ -252,13 +334,53 @@ class Store {
 		}
 	}
 
+	/**
+	 * A retained-generation record is scoped to the exact current write
+	 * generation. A hard invalidation (including an older binary) cannot
+	 * accidentally reactivate an obsolete retention generation.
+	 */
+	private function retainedGeneration(string $dir, string $generation): string {
+		$record = @file_get_contents($dir . '/retained-generation');
+		if (is_string($record) && preg_match('/\A([a-f0-9]{32}):([a-f0-9]{32})\z/D', $record, $parts) &&
+			$parts[1] === $generation) {
+			return $parts[2];
+		}
+		return $generation;
+	}
+
+	/**
+	 * Fence every in-flight publication, without modifying a payload.
+	 * The store cannot decide when this is safe: only a reviewed caller
+	 * with complete source visibility and explicit hard event handlers may
+	 * choose this operation instead of invalidate().
+	 */
+	public function invalidateIndirect(string $page): void {
+		$dir = $this->pageDirectory($page);
+		$lock = $this->lock($dir, 'page.lock', LOCK_EX);
+		if (!$lock) { throw new \RuntimeException('Cannot lock indirect invalidation'); }
+		try {
+			$current = @file_get_contents($dir . '/generation');
+			$next = bin2hex(random_bytes(16));
+			$retained = is_string($current) && preg_match('/\A[a-f0-9]{32}\z/D', $current)
+				? $this->retainedGeneration($dir, $current) : $next;
+			$record = $next . ':' . $retained;
+			// Write the association first. Any interrupted/mismatched record
+			// fails closed, rather than admitting an obsolete generation.
+			if (@file_put_contents($dir . '/retained-generation', $record) !== strlen($record) ||
+				@file_put_contents($dir . '/generation', $next) !== strlen($next)) {
+				throw new \RuntimeException('Cannot fence indirect invalidation');
+			}
+		} finally { fclose($lock); }
+	}
+
 	public function invalidate(string $page): void {
 		$dir = $this->pageDirectory($page);
 		$lock = $this->lock($dir, 'page.lock', LOCK_EX);
 		if (!$lock) { throw new \RuntimeException('Cannot lock page invalidation'); }
 		try {
 			// Keep lock files: unlinking an active lock would create two lock domains.
-			if (@file_put_contents($dir . '/generation', bin2hex(random_bytes(16))) === false) {
+			$next = bin2hex(random_bytes(16));
+			if (@file_put_contents($dir . '/generation', $next) !== strlen($next)) {
 				throw new \RuntimeException('Cannot advance cache generation');
 			}
 			foreach (glob($dir . '/*.cache') as $path) { @unlink($path); }
@@ -312,6 +434,10 @@ class Store {
 						? $this->expiresAt($entry['created']) : 0;
 					if ($reviewed) {
 						// Never trust mtime alone for a proof-bearing payload.
+						// A later TTL setting cannot shorten a sealed publication.
+						if (self::hasPublicationDeadline($entry) && $expires !== 0) {
+							$expires = $entry['expires'];
+						}
 						$expires = is_int($entry['expires'] ?? null) &&
 							($entry['identity']['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' &&
 							is_array($entry['reviewed_proof'] ?? null) &&
@@ -323,8 +449,8 @@ class Store {
 					}
 					if ($expires <= $now) {
 						$count += (int)@unlink($path);
-					} else {
-						// Upgrade an existing valid legacy entry for the next pass.
+					} elseif (!$reviewed && !is_array($entry['reviewed_proof'] ?? null) && $modified !== $expires) {
+						// Only historical legacy entries need the old mtime migration.
 						@touch($path, $expires);
 					}
 				}

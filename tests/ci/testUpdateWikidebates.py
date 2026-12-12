@@ -112,6 +112,21 @@ class Admission(unittest.TestCase):
 		self.assertFalse(M["static_release"](link, [("src/Graph.php", "100644", "100644")], {core}))
 		self.assertFalse(M["static_release"](link, [("extension.json", "100644", "100644")], {core}))
 
+	def test_neutral_dispatcher_scope_requires_raw_and_unchanged_pins(self):
+		d = M["D"]
+		path = sorted(d["DISPATCHER_STATIC_AUX"])[0]
+		raw = (":100644 100644 " + "a" * 40 + " " + "b" * 40 + " M\0" + path + "\0").encode()
+		entries = d["changes"](raw)
+		self.assertFalse(M["static_release"](entries, [], set()))
+		self.assertTrue(M["static_release"](entries, [], set(), farm_raw=raw))
+		self.assertFalse(M["static_release"](entries, [], {"skins/Vector"}, farm_raw=raw))
+		# Even an otherwise eligible Core frontend change is not part of
+		# the additional neutral dispatcher scope.
+		mixed = raw + (":160000 160000 " + "a" * 40 + " " + "b" * 40 +
+			" M\0" + M["CORE"] + "\0").encode()
+		self.assertFalse(M["static_release"](d["changes"](mixed),
+			[("modules/main.js", "100644", "100644")], {M["CORE"]}, farm_raw=mixed))
+
 	def test_schema(self):
 		self.assertEqual(M["migration_paths"]([("sql/tables.sql", "100644", "100644"),
 			("includes/config-schema.php", "100644", "100644"), ("docs/schema.md", "100644", "100644")]), ["sql/tables.sql"])
