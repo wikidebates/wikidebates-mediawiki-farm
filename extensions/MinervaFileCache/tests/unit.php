@@ -540,6 +540,43 @@ try {
 		$replayBody, [], time() + 300, false, $replayProof, $replayV3), 'Source-bearing V3 publication supported');
 	check($replay->readSealedCandidate('Replay', 'vector')['retention']['transclusions'] ===
 		$replayV3([])['transclusions'], 'Original V3 source metadata preserved');
+	// TTL is a publication policy for independently revocable files.
+	// Use a disposable old-but-live snapshot without waiting for wall time.
+	// This is a structural Store test, not authentication of the fake MAC.
+	$deadlineFixture = new Store($dir, 'immutable-deadline-wiki', 300, 16384);
+	$shot = $deadlineFixture->readIfPresent('A', 'vector', $replayNew);
+	check($deadlineFixture->publish('A', 'vector', $replayNew, $shot['generation'],
+		$replayBody, [], time() + 240, true, $replayProof, $replayV3), 'Publish reviewed deadline fixture');
+	$deadlinePath = glob($dir . '/' . hash('sha256', 'immutable-deadline-wiki') . '/*/*/*.reviewed.cache')[0];
+	$deadlineEntry = $deadlineFixture->readSealedCandidate('A', 'vector');
+	$deadlineEntry['created'] = time() - 10;
+	file_put_contents($deadlinePath, gzencode(json_encode($deadlineEntry, JSON_THROW_ON_ERROR)));
+	touch($deadlinePath, time() - 100);
+	$deadlineFacts = $replayFacts($deadlinePath);
+	foreach ([1, 3600, 0] as $configuredTtl) {
+		$changedTtl = new Store($dir, 'immutable-deadline-wiki', $configuredTtl, 16384);
+		check($changedTtl->readIfPresent('A', 'vector', $replayNew)['entry'] === $deadlineEntry,
+			'Exact reviewed deadline survives changed TTL');
+		check($changedTtl->readSealedCandidate('A', 'vector') === $deadlineEntry,
+			'Original sealed candidate deadline survives changed TTL');
+		check($changedTtl->prune(true) === 0 && $replayFacts($deadlinePath) === $deadlineFacts,
+			'Prune never changes live reviewed payload facts');
+	}
+	$strictControl = $deadlineEntry;
+	unset($strictControl['retention']);
+	file_put_contents($deadlinePath, gzencode(json_encode($strictControl, JSON_THROW_ON_ERROR)));
+	check((new Store($dir, 'immutable-deadline-wiki', 1, 16384))
+		->readIfPresent('A', 'vector', $replayNew)['entry'] === null,
+		'Unsealed reviewed control retains original TTL policy');
+	$deadlineEntry['expires'] = time() - 1;
+	file_put_contents($deadlinePath, gzencode(json_encode($deadlineEntry, JSON_THROW_ON_ERROR)));
+	touch($deadlinePath, time() + 240);
+	$longerTtl = new Store($dir, 'immutable-deadline-wiki', 3600, 16384);
+	check($longerTtl->readSealedCandidate('A', 'vector') === null &&
+		$longerTtl->prune(true) === 1 && !is_file($deadlinePath),
+		'Longer TTL cannot extend expired publication, even with misleading mtime');
+	echo "HTML_IMMUTABLE_DEADLINE=PASS\n";
+
 	// Keep the physical file generation independent of the write fence.
 	$sourceOriginal = $replay->readSealedCandidate('Replay', 'vector');
 	$sourceFacts = $replayFacts($replayPath);
