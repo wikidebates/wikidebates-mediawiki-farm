@@ -4,6 +4,7 @@ require_once (getenv('MW_INSTALL_PATH') ?: dirname(__DIR__, 3)) . '/maintenance/
 
 use MediaWiki\Extension\MinervaFileCache\Hooks;
 use MediaWiki\Extension\MinervaFileCache\Prewarm;
+use MediaWiki\Extension\MinervaFileCache\TargetedHttpPacing;
 use MediaWiki\Title\Title;
 use MediaWiki\WikiMap\WikiMap;
 
@@ -29,6 +30,7 @@ class PrewarmMinervaFileCache extends Maintenance {
 		$this->addOption('reset', 'Discard a previous checkpoint (only with --resume).');
 		$this->addOption('dry-run', 'List URLs without making HTTP requests.');
 		$this->addOption('skip-valid', 'For --page-id, reuse the exact valid local mobile variant without HTTP.');
+		$this->addOption('pace-before-http', 'For targeted --skip-valid, apply --delay-ms only before a real HTTP request.');
 	}
 
 	public function execute() {
@@ -67,6 +69,11 @@ class PrewarmMinervaFileCache extends Maintenance {
 		$reset = $this->hasOption('reset');
 		$dryRun = $this->hasOption('dry-run');
 		$skipValid = $this->hasOption('skip-valid');
+		$paceBeforeHttp = $this->hasOption('pace-before-http');
+		if ($paceBeforeHttp && ($pageId === null || !$skipValid || $dryRun || $retries !== 0)) {
+			$this->fatalError('--pace-before-http requires targeted live --skip-valid with zero retries.');
+			return false;
+		}
 		if ($skipValid && $pageId === null) {
 			$this->fatalError('--skip-valid requires --page-id for a PRIMARY revision check.');
 			return false;
@@ -264,6 +271,13 @@ class PrewarmMinervaFileCache extends Maintenance {
 						if ($localHit) {
 							$state = 'LOCAL_HIT';
 						} else {
+							// A preceding variant may already have published the
+							// shared reviewed profile. Only an actual local miss
+							// needs pacing; preserve the full delay before GET.
+							if ($paceBeforeHttp && !TargetedHttpPacing::waitAndConfirm($dbr, $row, $delay)) {
+								$this->fatalError('Target page identity changed before paced HTTP; retry preparation.');
+								return false;
+							}
 							$retryNumber = 0;
 							do {
 								$header = null;

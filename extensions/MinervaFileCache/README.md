@@ -302,6 +302,7 @@ Options principales :
 
 - `--limit=N` : s'arrêter après N pages ; 0 = aucune limite (défaut).
 - `--delay-ms=N` : délai entre deux requêtes (6000 ms par défaut, minimum 250).
+- `--pace-before-http` : option destinée au coordinateur, avec `--page-id --skip-valid`, hors prévisualisation et sans retries. Le délai complet est appliqué seulement si la variante locale est absente ou refusée et qu'un GET va être effectué. Une nouvelle lecture PRIMARY vérifie l'identité de la page après l'attente. Un `LOCAL_HIT` n'attend pas. Les appels sans cette option restent inchangés. Le coordinateur doit vérifier la capacité `TargetedHttpPacing::VERSION === 1` avant de l'utiliser ; aucun changement automatique de cadence ni de profil.
 - `--timeout=N` : délai maximal HTTP en secondes (30 par défaut).
 - `--retries=N` : jusqu'à N tentatives supplémentaires (0 à 3, **0 par défaut**) uniquement pour les erreurs transitoires `HTTP_429`, `HTTP_500`, `HTTP_502`, `HTTP_503`, `HTTP_504` et les erreurs réseau. Respecte `Retry-After` (secondes ou date HTTP) jusqu'à 120 secondes ; au-delà, s'arrête pour permettre une reprise manuelle sans insister prématurément.
 - `--device=android|iphone` : User-Agent à préchauffer (Android par défaut).
