@@ -6,6 +6,7 @@ namespace MediaWiki\Extension\MinervaFileCache;
 class Store {
 	public const REVIEWED_PROOF_VERSION = 1;
 	public const RETENTION_SEAL_VERSION = 1;
+	public const REPLAY_SEAL_VERSION = 2;
 	private string $root;
 	private int $ttl;
 	private int $maxBytes;
@@ -127,6 +128,20 @@ class Store {
 		}
 	}
 
+	/** Structural check only; authentication remains the Core caller's job. */
+	private static function supportedSeal(mixed $seal): bool {
+		if (!is_array($seal) || !is_string($seal['mac'] ?? null) ||
+			!preg_match('/\A[a-f0-9]{64}\z/D', $seal['mac'])) {
+			return false;
+		}
+		return match ($seal['version'] ?? null) {
+			self::RETENTION_SEAL_VERSION => count($seal) === 2,
+			self::REPLAY_SEAL_VERSION => count($seal) === 3 &&
+				is_string($seal['security_epoch'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/D', $seal['security_epoch']) === 1,
+			default => false,
+		};
+	}
+
 	/**
 	 * Read an original sealed reviewed HTML candidate, without initializing
 	 * storage or changing the entry. This is NOT a replay authorization:
@@ -147,8 +162,7 @@ class Store {
 			$seal = $entry['retention'] ?? null;
 			if (!is_array($identity) || ($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1' ||
 				!is_string($identity['contract'] ?? null) || ($entry['variant'] ?? null) !== $variant ||
-				!is_array($seal) || count($seal) !== 2 || ($seal['version'] ?? null) !== self::RETENTION_SEAL_VERSION ||
-				!is_string($seal['mac'] ?? null) || !preg_match('/\A[a-f0-9]{64}\z/D', $seal['mac']) ||
+				!self::supportedSeal($seal) ||
 				($entry['reviewed_proof']['stamp']['version'] ?? null) !== 3 ||
 				!is_int($entry['created'] ?? null) || $entry['created'] < 1 ||
 				!is_int($entry['expires'] ?? null) || $entry['expires'] <= max(time(), $entry['created'])) {
@@ -229,10 +243,7 @@ class Store {
 			// snapshot. Old callers and legacy files are unchanged.
 			$seal = $sealRetention($entry);
 			if ($seal !== null) {
-				if (!is_array($seal) || count($seal) !== 2 ||
-					($seal['version'] ?? null) !== self::RETENTION_SEAL_VERSION ||
-					!is_string($seal['mac'] ?? null) ||
-					!preg_match('/\A[a-f0-9]{64}\z/D', $seal['mac'])) { return false; }
+				if (!self::supportedSeal($seal)) { return false; }
 				$entry['retention'] = $seal;
 			}
 		}

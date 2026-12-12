@@ -521,6 +521,18 @@ try {
 	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Invalidation removes candidate');
 	file_put_contents($replayPath, $replayRaw);
 	check($replay->readSealedCandidate('Replay', 'vector') === null, 'Old generation cannot be restored by copying a file');
+	// New publications can carry an explicitly versioned security epoch.
+	$replayV2 = static fn(array $entry): array => ['version' => 2,
+		'security_epoch' => str_repeat('e', 64), 'mac' => str_repeat('c', 64)];
+	$replayCurrent = $replay->read('Replay', 'vector', $replayNew);
+	check($replay->publish('Replay', 'vector', $replayNew, $replayCurrent['generation'],
+		$replayBody, [], time() + 300, false, $replayProof, $replayV2), 'V2 publication supported');
+	check($replay->readSealedCandidate('Replay', 'vector')['retention']['security_epoch'] === str_repeat('e', 64),
+		'Original V2 security epoch preserved');
+	check(!$replay->publish('Replay', 'vector', $replayNew, $replayCurrent['generation'],
+		$replayBody, [], time() + 300, false, $replayProof,
+		static fn(array $entry): array => ['version' => 2, 'security_epoch' => 'bad', 'mac' => str_repeat('c', 64)]),
+		'Malformed security epoch refuses publication');
 	echo "HTML_SEALED_CANDIDATE=PASS\n";
 
 	echo json_encode(['assertions' => $assertions, 'result' => 'PASS']) . "\n";
