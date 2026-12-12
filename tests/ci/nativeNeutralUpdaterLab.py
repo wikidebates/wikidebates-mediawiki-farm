@@ -461,10 +461,17 @@ def main():
 		server = subprocess.Popen([php, "-d", "opcache.enable_cli=0", "-S", "127.0.0.1:" + str(port),
 			"-t", str(mw)], cwd=mw, env=env, stdout=server_log, stderr=subprocess.STDOUT)
 		try:
-			def assert_original():
+			def assert_original(epoch_increment=0):
 				for lang in LANGS:
-					require(probe_php(lang, "observe") == original[lang],
-						"Original real ParserCache, contract and epoch must survive: " + lang)
+					observed = probe_php(lang, "observe")
+					# Explicit owned revocation advances the graph generation by
+					# design. A neutral deployment without revocation must not.
+					expected = original[lang] | {"epoch": original[lang]["epoch"] + epoch_increment}
+					if observed != expected:
+						print(json.dumps({"language": lang, "expected": expected,
+							"observed": observed}), flush=True)
+					require(observed == expected,
+						"Original ParserCache and contract with exact expected generation: " + lang)
 					require((reviews / (lang + "-review.json")).read_bytes() == review_before[lang],
 						"Configured reader descriptor unchanged")
 				require(git(core, "rev-parse", "HEAD") == core_pin, "Core remains identical")
@@ -518,12 +525,16 @@ def main():
 				"CHECKPOINTS=REVOKED" in p.stdout and (updates / "pending.json").exists(),
 				"Real drift refusal and exact native revocation")
 			for lang in LANGS:
-				require(not probe_php(lang, "observe")["fence"], "Actual SQL fence closed: " + lang)
+				closed = probe_php(lang, "observe")
+				require(not closed["fence"] and closed["snapshot"] is None and
+					closed["contract"] == original[lang]["contract"] and
+					closed["epoch"] == original[lang]["epoch"] + 1,
+					"Actual SQL fence closed, old ParserCache refused and generation advanced: " + lang)
 			(home / "runtime-drift").unlink()
 			p = run(updater + ["--target", target], show=True)
 			require("DEPLOYMENT=COMPLETE" in p.stdout and not (updates / "pending.json").exists(),
 				"Real frozen updater resumed")
-			assert_original()
+			assert_original(epoch_increment=1)
 			print("WD_NATIVE_UPDATER_DRIFT_RESUME=PASS", flush=True)
 		finally:
 			server.terminate()
