@@ -63,6 +63,11 @@ $wgParserCacheType = CACHE_DB;
 $wgSessionCacheType = CACHE_DB;
 $wgUseDatabaseMessages = true;
 $wgEnableParserLimitReporting = true;
+// The CLI --conf wrapper is materialized in a separate staged tree.
+// MediaWiki's default derives CacheEpoch from its mtime. Deliberately
+// configure a stable explicit epoch here, as on a reviewed high-traffic wiki.
+// The production updater still compares the complete observed epoch.
+$wgInvalidateCacheOnLocalSettingsChange = false;
 $wgCacheEpoch = is_file($home . '/runtime-drift') ? '20210101000000' : '20200101000000';
 $wgJobRunRate = 0;
 $wgShowExceptionDetails = true;
