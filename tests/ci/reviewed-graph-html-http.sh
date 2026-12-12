@@ -69,3 +69,4 @@ grep -Fxq 'WD_RETAINED_TEMPLATE_HTTP=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD
 grep -Fxq 'WD_RETAINED_SUBJECT_REVDEL=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 grep -q 'WD_NEUTRAL_FILE_REPLAY .*"original_files":3,"actual_software_checkout":true,"http_cli_hits":true,"unchanged_files":true,"security_revocation":true' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 grep -Fxq 'WD_RETAINED_SUBJECT_LIFECYCLE=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -Fxq 'WD_RETAINED_REFUSAL_WITHOUT_FILL_LOCK=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
