@@ -533,6 +533,13 @@ try {
 		$replayBody, [], time() + 300, false, $replayProof,
 		static fn(array $entry): array => ['version' => 2, 'security_epoch' => 'bad', 'mac' => str_repeat('c', 64)]),
 		'Malformed security epoch refuses publication');
+	$replayV3 = static fn(array $entry): array => ['version' => 3,
+		'security_epoch' => str_repeat('e', 64), 'mac' => str_repeat('c', 64),
+		'transclusions' => [['pageid' => 77, 'revision' => 88, 'namespace' => 10, 'title' => 'Model']]];
+	check($replay->publish('Replay', 'vector', $replayNew, $replayCurrent['generation'],
+		$replayBody, [], time() + 300, false, $replayProof, $replayV3), 'Source-bearing V3 publication supported');
+	check($replay->readSealedCandidate('Replay', 'vector')['retention']['transclusions'] ===
+		$replayV3([])['transclusions'], 'Original V3 source metadata preserved');
 	echo "HTML_SEALED_CANDIDATE=PASS\n";
 
 	echo json_encode(['assertions' => $assertions, 'result' => 'PASS']) . "\n";
