@@ -9,6 +9,7 @@ class Store {
 	public const REPLAY_SEAL_VERSION = 2;
 	public const SOURCE_SEAL_VERSION = 3;
 	public const INDEPENDENT_DEADLINE_VERSION = 1;
+	public const SOURCE_VISIBILITY_GUARD_VERSION = 1;
 	public const INDIRECT_GENERATION_VERSION = 1;
 	private string $root;
 	private int $ttl;

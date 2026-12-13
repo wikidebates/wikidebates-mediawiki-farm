@@ -504,6 +504,16 @@ class DeletePage {
 		$title = $page->getTitle();
 		$status = Status::newGood();
 
+		// Wiki farm: the actual backend (including batched jobs), not
+		// just the web form, must withdraw the untracked-source approval.
+		if ( in_array( $title->getNamespace(), [ NS_MEDIAWIKI, NS_FILE ], true ) &&
+			!\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
+				'WikidebatesBeforeSourceVisibilityReduction', [ $title->getNamespace() ]
+			)
+		) {
+			return Status::newFatal( 'wikidebates-file-security-fence-unavailable' );
+		}
+
 		$dbw = $this->lbFactory->getPrimaryDatabase();
 		$dbw->startAtomic( __METHOD__ );
 
