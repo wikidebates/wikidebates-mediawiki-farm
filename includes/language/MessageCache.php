@@ -106,9 +106,15 @@ class MessageCache implements LoggerAwareInterface {
 		'message-lookup-unproved' => true,
 		'message-content-unavailable' => true,
 		'message-main-map-miss-unproved' => true,
+		'message-main-map-no-page-observed' => true,
 	];
 	// NUL cannot occur in a valid MediaWiki page title.
 	private const REVISION_WITNESSES = "\0wd-message-revision-witness-v1";
+	// Nested in the existing reserved witness map, never a message key.
+	private const MAIN_MAP_INVENTORY = "\0wd-main-map-inventory-v1";
+	private const MAX_MAIN_MAP_INVENTORY = 4096;
+	private ?array $checkedMainMapInventory = null;
+	private bool $checkedMainMapInventoryValid = false;
 
 	// Experimental, request-local observation only. Never an authorization
 	// to publish or replay any cached file.
@@ -130,6 +136,7 @@ class MessageCache implements LoggerAwareInterface {
 		'message-lookup-unproved' => true,
 		'message-content-unavailable' => true,
 		'message-main-map-miss-unproved' => true,
+		'message-main-map-no-page-observed' => true,
 		'message-revision-unproved' => true,
 		'message-not-found' => true,
 		'message-cache-disabled' => true,
@@ -683,14 +690,39 @@ class MessageCache implements LoggerAwareInterface {
 			);
 		}
 
-		// Set the stubs for oversized software-defined messages in the main cache map
-		$res = $dbr->newSelectQueryBuilder()
-			->select( [ 'page_title', 'page_latest' ] )
-			->from( 'page' )
-			->where( $conds )
-			->andWhere( $dbr->expr( 'page_len', '>', intval( $this->maxEntrySize ) ) )
-			->caller( __METHOD__ . "($code)-big" )->fetchResultSet();
+		// Set the stubs for oversized software-defined messages in the main cache map.
+		// TEST ONLY: for the full, non-adaptive content-language map, use
+		// this existing page scan to observe ALL titles in its native scope,
+		// including redirects and rows whose later revision join might fail.
+		// No extra query; native stub selection is unchanged.
+		$collectInventory = get_class( $this ) === self::class &&
+			!$this->adaptive && $code === $this->contLangCode;
+		$inventoryTitles = $collectInventory ? [] : null;
+		$bigQuery = $dbr->newSelectQueryBuilder()->from( 'page' );
+		if ( $collectInventory ) {
+			$inventoryConds = $conds;
+			unset( $inventoryConds['page_is_redirect'] );
+			$bigQuery->select( [ 'page_title', 'page_latest', 'page_len', 'page_is_redirect' ] )
+				->where( $inventoryConds );
+		} else {
+			$bigQuery->select( [ 'page_title', 'page_latest' ] )->where( $conds )
+				->andWhere( $dbr->expr( 'page_len', '>', intval( $this->maxEntrySize ) ) );
+		}
+		$res = $bigQuery->caller( __METHOD__ . "($code)-big" )->fetchResultSet();
 		foreach ( $res as $row ) {
+			if ( $collectInventory ) {
+				if ( $inventoryTitles !== null ) {
+					$inventoryTitles[$row->page_title] = true;
+					if ( count( $inventoryTitles ) > self::MAX_MAIN_MAP_INVENTORY ) {
+						// Never persist a truncated set as evidence of absence.
+						$inventoryTitles = null;
+					}
+				}
+				if ( (int)$row->page_is_redirect !== 0 ||
+					(int)$row->page_len <= intval( $this->maxEntrySize ) ) {
+					continue;
+				}
+			}
 			// Include entries/stubs for all keys in $mostused in adaptive mode
 			if ( $this->adaptive || $this->isMainCacheable( $row->page_title ) ) {
 				$cache[$row->page_title] = '!TOO BIG';
@@ -771,6 +803,14 @@ class MessageCache implements LoggerAwareInterface {
 			$cache['EXCESSIVE'][$row->page_title] = $row->page_latest;
 		}
 
+		if ( $inventoryTitles !== null ) {
+			ksort( $inventoryTitles, SORT_STRING );
+			$witnesses[self::MAIN_MAP_INVENTORY] = [
+				'code' => $code,
+				'titles' => $inventoryTitles,
+				'digest' => hash( 'sha256', serialize( [ $code, $inventoryTitles ] ) ),
+			];
+		}
 		$cache[self::REVISION_WITNESSES] = $witnesses;
 		$cache['VERSION'] = MSG_CACHE_VERSION;
 		ksort( $cache );
@@ -1485,10 +1525,13 @@ class MessageCache implements LoggerAwareInterface {
 		}
 		// The observed native fallback path already supplies an output
 		// reference. Do not allocate an intermediate public result array.
-		$message = $this->getMsgFromNamespaceInternal( $title, $code, $source, true );
+		$absenceAccountedFor = false;
+		$message = $this->getMsgFromNamespaceInternal( $title, $code, $source, true, $absenceAccountedFor );
 		if ( $message === false ) {
 			$source = null;
-			self::recordObservationReason( 'message-candidate-absence-unproved' );
+			if ( !$absenceAccountedFor ) {
+				self::recordObservationReason( 'message-candidate-absence-unproved' );
+			}
 		} elseif ( $source === null ) {
 			self::recordObservationReason( 'message-revision-unproved' );
 		}
@@ -1548,8 +1591,11 @@ class MessageCache implements LoggerAwareInterface {
 		return [ 'message' => $message, 'source' => $source ];
 	}
 
-	private function getMsgFromNamespaceInternal( $title, $code, ?array &$source, bool $observe ) {
+	private function getMsgFromNamespaceInternal( $title, $code, ?array &$source, bool $observe,
+		bool &$absenceAccountedFor = false
+	) {
 		$source = null;
+		$absenceAccountedFor = false;
 		$witness = null;
 		$negativeReason = null;
 		if ( $title === self::REVISION_WITNESSES ) {
@@ -1558,7 +1604,7 @@ class MessageCache implements LoggerAwareInterface {
 		// Load all MediaWiki page definitions into cache. Note that individual keys
 		// already loaded into the cache during this request remain in the cache, which
 		// includes the value of hook-defined messages.
-		$this->load( $code );
+		$loaded = $this->load( $code );
 
 		$entry = $this->cache->getField( $code, $title );
 
@@ -1573,7 +1619,7 @@ class MessageCache implements LoggerAwareInterface {
 			} elseif ( $entry === '!NONEXISTENT' ) {
 				// The legacy marker alone says nothing about the cause.
 				if ( $observe ) {
-					$this->observeCachedNegativeMessage( $code, $title );
+					$absenceAccountedFor = $this->observeCachedNegativeMessage( $code, $title );
 				}
 				return false;
 			}
@@ -1602,17 +1648,19 @@ class MessageCache implements LoggerAwareInterface {
 					$negativeReason
 				);
 			} else {
-				$negativeReason = 'message-main-map-miss-unproved';
+				$negativeReason = $loaded && $this->observedMainMapAbsence( $code, $title )
+					? 'message-main-map-no-page-observed' : 'message-main-map-miss-unproved';
 			}
 			if ( $entry === null || substr( $entry, 0, 1 ) !== ' ' ) {
 				// Message does not have a MediaWiki page definition; try hook handlers
 				$message = false;
 				// @phan-suppress-next-line PhanTypeMismatchArgument Type mismatch on pass-by-ref args
 				$hook = $this->observationHookContainer->isRegistered( 'MessagesPreLoad' );
-				if ( $observe ) {
-					self::observeNegativeMessageReason( $negativeReason, $hook );
-				}
 				$this->hookRunner->onMessagesPreLoad( $title, $message, $code );
+				if ( $observe ) {
+					$absenceAccountedFor = self::observeNegativeMessageReason( $negativeReason, $hook ) &&
+						$message === false;
+				}
 				if ( $message !== false ) {
 					$this->cache->setField( $code, $title, ' ' . $message );
 				} else {
@@ -1664,18 +1712,57 @@ class MessageCache implements LoggerAwareInterface {
 		}
 	}
 
-	private static function observeNegativeMessageReason( ?string $reason, bool $hook ): void {
+	private static function observeNegativeMessageReason( ?string $reason, bool $hook ): bool {
 		if ( $reason !== null && isset( self::NEGATIVE_MESSAGE_REASONS[$reason] ) ) {
 			self::recordObservationReason( $reason );
 		}
 		if ( $hook ) {
 			self::recordObservationReason( 'message-preload-hook' );
 		}
+		return !$hook && $reason === 'message-main-map-no-page-observed';
 	}
 
-	private function observeCachedNegativeMessage( string $code, string $title ): void {
+	/**
+	 * Evidence of no page observed in the original full page scan,
+	 * not current primary DB absence, nor whole-render completeness.
+	 * Never infer this from an incomplete map or a legacy negative.
+	 */
+	private function observedMainMapAbsence( string $code, string $title ): bool {
+		if ( get_class( $this ) !== self::class || $this->adaptive ||
+			$code !== $this->contLangCode || $this->disable ||
+			( $this->cacheVolatile[$code] ?? true ) ||
+			$this->cache->getField( $code, 'VERSION' ) !== MSG_CACHE_VERSION ||
+			strlen( $title ) > 255 || !preg_match( '/^[A-Za-z0-9][A-Za-z0-9_-]*$/D', $title ) ) {
+			return false;
+		}
+		$map = $this->cache->getField( $code, self::REVISION_WITNESSES );
+		$inventory = is_array( $map ) ? ( $map[self::MAIN_MAP_INVENTORY] ?? null ) : null;
+		if ( !is_array( $inventory ) || count( $inventory ) !== 3 ||
+			( $inventory['code'] ?? null ) !== $code ||
+			!is_array( $inventory['titles'] ?? null ) ||
+			count( $inventory['titles'] ) > self::MAX_MAIN_MAP_INVENTORY ||
+			!is_string( $inventory['digest'] ?? null ) ||
+			strlen( $inventory['digest'] ) !== 64 ) {
+			return false;
+		}
+		if ( $this->checkedMainMapInventory !== $inventory ) {
+			$this->checkedMainMapInventory = $inventory;
+			$this->checkedMainMapInventoryValid = hash_equals(
+				$inventory['digest'], hash( 'sha256', serialize( [ $code, $inventory['titles'] ] ) )
+			);
+			foreach ( $inventory['titles'] as $name => $present ) {
+				if ( (string)$name === '' || $present !== true ) {
+					$this->checkedMainMapInventoryValid = false;
+					break;
+				}
+			}
+		}
+		return $this->checkedMainMapInventoryValid && !array_key_exists( $title, $inventory['titles'] );
+	}
+
+	private function observeCachedNegativeMessage( string $code, string $title ): bool {
 		if ( $this->cache->getField( $code, 'VERSION' ) !== MSG_CACHE_VERSION ) {
-			return;
+			return false;
 		}
 		$map = $this->cache->getField( $code, self::REVISION_WITNESSES );
 		$metadata = is_array( $map ) ? ( $map[$title] ?? null ) : null;
@@ -1684,8 +1771,14 @@ class MessageCache implements LoggerAwareInterface {
 			( $metadata['negative'] === null ||
 				( is_string( $metadata['negative'] ) && isset( self::NEGATIVE_MESSAGE_REASONS[$metadata['negative']] ) ) ) &&
 			is_bool( $metadata['hook'] ?? null ) ) {
-			self::observeNegativeMessageReason( $metadata['negative'], $metadata['hook'] );
+			$reason = $metadata['negative'];
+			if ( $reason === 'message-main-map-no-page-observed' &&
+				!$this->observedMainMapAbsence( $code, $title ) ) {
+				$reason = 'message-main-map-miss-unproved';
+			}
+			return self::observeNegativeMessageReason( $reason, $metadata['hook'] );
 		}
+		return false;
 	}
 
 	/**
@@ -1756,7 +1849,8 @@ class MessageCache implements LoggerAwareInterface {
 		// Positive JSON origin qualifies the raw string only; other
 		// unresolved paths, including lookup absence, stay unresolved.
 		if ( $reason !== 'localisation-json-current-generation' &&
-			$reason !== 'localisation-json-persisted-preload' ) {
+			$reason !== 'localisation-json-persisted-preload' &&
+			$reason !== 'message-main-map-no-page-observed' ) {
 			$scope['unresolved'] = true;
 		}
 	}
@@ -2077,7 +2171,8 @@ class MessageCache implements LoggerAwareInterface {
 		if ( is_array( $payload ) && ( $payload['entry'] ?? null ) === '!NONEXISTENT' ) {
 			if ( count( $payload ) === 2 && is_string( $payload['negative'] ?? null ) &&
 				isset( self::NEGATIVE_MESSAGE_REASONS[$payload['negative']] ) &&
-				$payload['negative'] !== 'message-main-map-miss-unproved' ) {
+				$payload['negative'] !== 'message-main-map-miss-unproved' &&
+				$payload['negative'] !== 'message-main-map-no-page-observed' ) {
 				$negativeReason = $payload['negative'];
 			}
 			return '!NONEXISTENT';

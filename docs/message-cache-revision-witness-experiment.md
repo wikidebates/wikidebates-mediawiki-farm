@@ -181,3 +181,25 @@ explicit no-DB lookup with an observed JSON origin, prior unresolved
 parent, runtime hook, historical memoized value and DB fallback still
 unproved. This is a raw-message result, not a render-completeness or
 file-replay authorization; no publication code consumes it.
+
+The raw software-accounting campaign cb2b7e6a passed 260 native tests,
+782 assertions, one skipped. The next TEST ONLY increment addresses
+historical absence in the common full, non-adaptive content-language
+message map. Broaden the existing oversized-page scan to all titles in
+its native language scope (including redirects), preserving the original
+large-stub filtering in PHP and leaving the small revision query and
+other-language/adaptive scans unchanged. Store at most 4096 observed
+titles in a digest-bound nested reserved witness entry; overflow omits
+the entire inventory. Validate once per exact inventory, not per key.
+Only a canonical missing key, nonvolatile loaded native map, absent from
+that original inventory, with no registered preload hook, is accounted
+for in the actual native fallback chain. The original process negative
+retains its reason; revalidate the inventory on a hit. Legacy, wrong
+language, corrupt, partial, volatile, adaptive and actual present rows
+remain unresolved; direct namespace false remains unknown. This is a
+historical observation of the original scan, not a transactional proof
+of current DB absence. The two native queries can observe different
+points in time; never use this to authorize file replay. The broadened
+scan adds rows but no new query; measure real generation time and blob
+size before considering it for deployment. No file publication consumes
+these diagnostics. No production changes.

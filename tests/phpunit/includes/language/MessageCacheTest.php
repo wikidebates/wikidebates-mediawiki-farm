@@ -475,6 +475,7 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 			[ 'revision' => false, 'status' => 'no-page-id' ],
 			$lookup->getKnownCurrentRevisionWithLookupStatus( Title::makeTitle( NS_MEDIAWIKI, $softwareKey ) )
 		);
+		unset( $snapshot["\0wd-message-revision-witness-v1"]["\0wd-main-map-inventory-v1"] );
 		$wrapped->cache->set( 'de', $snapshot );
 		$software = MessageCache::captureRevisionObservations(
 			static fn () => $cache->getMsgFromNamespace( $softwareKey, 'de' )
@@ -938,7 +939,11 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$cache->enable();
 		$lang = $s->getLanguageFactory()->getLanguage( 'de' );
 		$key = 'allpages';
-		$this->assertArrayNotHasKey( 'Allpages', $wrapped->loadFromDB( 'de' ) );
+		$snapshot = $wrapped->loadFromDB( 'de' );
+		$this->assertArrayNotHasKey( 'Allpages', $snapshot );
+		unset( $snapshot["\0wd-message-revision-witness-v1"]["\0wd-main-map-inventory-v1"] );
+		$wrapped->cache->set( 'de', $snapshot );
+		$wrapped->cacheVolatile = [ 'de' => false ];
 		$raw = $lc->getSubitem( 'de', 'messages', $key );
 		$this->assertIsString( $raw );
 		$lookup = static fn () => MessageCache::captureRevisionObservations(
@@ -958,6 +963,113 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$this->assertFalse( $missing['value'] );
 		$this->assertTrue( $missing['observations']['unresolved'] );
 		$this->assertContains( 'message-not-found', $missing['observations']['reasons'] );
+	}
+
+	public function testOriginalFullMessageMapInventory(): void {
+		$this->overrideConfigValues( [
+			MainConfigNames::AdaptiveMessageCache => false,
+			MainConfigNames::LocalisationCacheConf => array_replace(
+				$this->getConfVar( MainConfigNames::LocalisationCacheConf ),
+				[ 'class' => LocalisationCache::class ]
+			),
+		] );
+		foreach ( [ 'LocalisationCacheRecacheFallback', 'LocalisationCacheRecache',
+			'MessageCacheFetchOverrides', 'MessageCache__get', 'MessagesPreLoad' ] as $hook ) {
+			$this->clearHook( $hook );
+		}
+		$s = $this->getServiceContainer();
+		$cache = $s->getMessageCache();
+		$cache->enable();
+		$wrapped = TestingAccessWrapper::newFromObject( $cache );
+		$lc = $s->getLocalisationCache();
+		$lc->recache( 'de' );
+		$lang = $s->getLanguageFactory()->getLanguage( 'de' );
+		$this->makePage( 'Recentchanges', 'de', '#REDIRECT [[Main Page]]' );
+		$redirect = Title::makeTitle( NS_MEDIAWIKI, 'Recentchanges' );
+		$this->assertSame( 1, (int)$this->getDb()->newSelectQueryBuilder()
+			->select( 'page_is_redirect' )->from( 'page' )
+			->where( [ 'page_namespace' => NS_MEDIAWIKI, 'page_title' => $redirect->getDBkey() ] )
+			->caller( __METHOD__ )->fetchField() );
+		$this->makePage( 'Wd-map-inventory-custom', 'de', 'Actual custom page' );
+		$snapshot = $wrapped->loadFromDB( 'de' );
+		$witnessKey = "\0wd-message-revision-witness-v1";
+		$inventoryKey = "\0wd-main-map-inventory-v1";
+		$inventory = $snapshot[$witnessKey][$inventoryKey];
+		$this->assertSame( 'de', $inventory['code'] );
+		$this->assertArrayHasKey( 'Recentchanges', $inventory['titles'] );
+		$this->assertArrayHasKey( 'Wd-map-inventory-custom', $inventory['titles'] );
+		$this->assertArrayHasKey( 'Go', $inventory['titles'] );
+		$this->assertArrayNotHasKey( 'Allpages', $inventory['titles'] );
+		$this->assertArrayNotHasKey( 'Allpages', $snapshot );
+		$this->assertArrayNotHasKey( 'Recentchanges', $snapshot );
+		$this->assertArrayNotHasKey( 'Wd-map-inventory-custom', $snapshot );
+		$wrapped->cacheVolatile = [ 'de' => false ];
+		$wrapped->cache->set( 'de', $snapshot );
+		$read = static fn () => MessageCache::captureRevisionObservations(
+			static fn () => $cache->get( 'allpages', true, $lang )
+		);
+		$cold = $read();
+		$this->assertSame( $lc->getSubitem( 'de', 'messages', 'allpages' ), $cold['value'] );
+		$this->assertSame( [
+			'sources' => [], 'unresolved' => false, 'overflow' => false,
+			'reasons' => [ 'localisation-json-current-generation', 'message-main-map-no-page-observed' ],
+		], $cold['observations'] );
+		$this->assertSame( $cold, $read(), 'original negative process hit' );
+		$this->assertFalse( $wrapped->observedMainMapAbsence( 'de', 'Recentchanges' ) );
+		$this->assertFalse( $wrapped->observedMainMapAbsence( 'de', 'Wd-map-inventory-custom' ) );
+		$this->assertFalse( $wrapped->observedMainMapAbsence( 'de', 'Allpages/en' ) );
+		$redirectFallback = MessageCache::captureRevisionObservations(
+			static fn () => $cache->get( 'recentchanges', true, $lang )
+		);
+		$this->assertTrue( $redirectFallback['observations']['unresolved'] );
+		$this->assertContains( 'message-main-map-miss-unproved', $redirectFallback['observations']['reasons'] );
+		$other = $wrapped->loadFromDB( 'en' );
+		$this->assertArrayNotHasKey( $inventoryKey, $other[$witnessKey] );
+
+		// Existing negative diagnostics and qualified historical absences
+		// must not survive a missing/corrupt inventory or a volatile map.
+		$qualified = $wrapped->cache->get( 'de' );
+		foreach ( [ null, array_replace( $inventory, [ 'digest' => str_repeat( '0', 64 ) ] ),
+			array_replace( $inventory, [ 'code' => 'en' ] ) ] as $bad ) {
+			$fixture = $qualified;
+			if ( $bad === null ) {
+				unset( $fixture[$witnessKey][$inventoryKey] );
+			} else {
+				$fixture[$witnessKey][$inventoryKey] = $bad;
+			}
+			$wrapped->cache->set( 'de', $fixture );
+			$result = $read();
+			$this->assertSame( $cold['value'], $result['value'] );
+			$this->assertTrue( $result['observations']['unresolved'] );
+			$this->assertNotContains( 'message-main-map-no-page-observed', $result['observations']['reasons'] );
+		}
+		$wrapped->cache->set( 'de', $snapshot );
+		$wrapped->cacheVolatile = [ 'de' => true ];
+		$this->assertTrue( $read()['observations']['unresolved'] );
+		$wrapped->cacheVolatile = [ 'de' => false ];
+		$wrapped->cache->set( 'de', $snapshot );
+		$wrapped->adaptive = true;
+		$this->assertTrue( $read()['observations']['unresolved'] );
+		$this->assertArrayNotHasKey( $inventoryKey, $wrapped->loadFromDB( 'de' )[$witnessKey] );
+		$wrapped->adaptive = false;
+
+		// A registered preload hook is unreviewed even if it leaves
+		// the returned negative unchanged. Preserve that fact on hit.
+		$wrapped->cache->set( 'de', $snapshot );
+		$this->setTemporaryHook( 'MessagesPreLoad', static function () {
+		} );
+		$hooked = $read();
+		$this->assertTrue( $hooked['observations']['unresolved'] );
+		$this->assertContains( 'message-preload-hook', $hooked['observations']['reasons'] );
+		$this->clearHook( 'MessagesPreLoad' );
+		$this->assertSame( $hooked, $read() );
+
+		// The original map said nothing about a subsequent page creation.
+		// Actual replacement changes the result; old bytes keep old evidence.
+		$this->makePage( 'Allpages', 'de', 'Actual new override' );
+		$this->assertSame( 'Actual new override', $cache->get( 'allpages', true, $lang ) );
+		$wrapped->cache->set( 'de', $snapshot );
+		$this->assertSame( $cold, $read() );
 	}
 
 	public function testObservationReasonsSurviveMergeAndRestore() {
