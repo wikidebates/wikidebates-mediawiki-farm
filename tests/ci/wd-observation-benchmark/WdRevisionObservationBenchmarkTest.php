@@ -99,7 +99,8 @@ class WdRevisionObservationBenchmarkTest extends MediaWikiIntegrationTestCase {
 		$this->assertStatusGood( $this->editPage( $title, $text ) );
 		$page = $s->getWikiPageFactory()->newFromTitle( $title )->toPageRecord();
 		$s->getLocalisationCache()->recache( $code );
-		$s->getMainWANObjectCache()->setMockTime( microtime( true ) + 10 );
+		$clock = microtime( true ) + 10;
+		$s->getMainWANObjectCache()->setMockTime( $clock );
 
 		// Calibrate the identical SQL counter. Count actual driver-call
 		// attempts via Database::attemptQuery, not inferred cache misses.
