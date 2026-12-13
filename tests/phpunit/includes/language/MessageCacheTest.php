@@ -7,6 +7,8 @@ use MediaWiki\MainConfigNames;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Title\Title;
+use Wikimedia\ObjectCache\HashBagOStuff;
+use Wikimedia\ObjectCache\WANObjectCache;
 use Wikimedia\TestingAccessWrapper;
 
 /**
@@ -328,6 +330,80 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		} finally {
 			$dbw->endAtomic( __METHOD__ );
 		}
+	}
+
+	/**
+	 * Exercise the real two-tier individual-message cache, including old
+	 * bytes surviving a later edit. No current revision can replace the
+	 * original identity on either warm path.
+	 */
+	public function testBigMessageRevisionWitness() {
+		$this->overrideConfigValues( [ MainConfigNames::MaxMsgCacheEntrySize => 32 ] );
+		$messageCache = $this->getServiceContainer()->getMessageCache();
+		$messageCache->enable();
+		$wrapped = TestingAccessWrapper::newFromObject( $messageCache );
+		// Isolated in-memory implementations of the actual native stores.
+		$wrapped->srvCache = new HashBagOStuff();
+		$wrapped->wanCache = new WANObjectCache( [ 'cache' => new HashBagOStuff() ] );
+
+		$oldText = str_repeat( 'Old large message. ', 12 );
+		$newText = str_repeat( 'New large message. ', 12 );
+		$original = $this->makePage( 'Log', 'de', $oldText );
+		$old = $wrapped->loadFromDB( 'de' );
+		$this->assertSame( '!TOO BIG', $old['Log'] );
+		// An unused hash forces the actual DB callback, not the value
+		// prepopulated by refreshAndReplaceInternal on save.
+		$old['HASH'] = md5( 'large-message-cold-witness' );
+		$wrapped->cache->set( 'de', $old );
+		$wrapped->cacheVolatile = [ 'de' => false ];
+		$expected = [
+			'pageid' => $original->getPageId(),
+			'revision' => $original->getId(),
+			'namespace' => NS_MEDIAWIKI,
+			'title' => 'Log',
+		];
+		// Ordinary first lookup must carry the original witness forward.
+		$this->assertSame( $oldText, $messageCache->getMsgFromNamespace( 'Log', 'de' ) );
+		$this->assertSame( [ 'message' => $oldText, 'source' => $expected ],
+			$messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+		$serverKey = $wrapped->bigMessageServerCacheKey( $old['HASH'], 'Log' );
+		$wanKey = $wrapped->bigMessageCacheKey( $old['HASH'], 'Log' );
+		$payload = [
+			'entry' => ' ' . $oldText,
+			'witness' => [ $original->getPageId(), $original->getId(), hash( 'sha256', ' ' . $oldText ) ],
+		];
+		$this->assertSame( $payload, $wrapped->srvCache->get( $serverKey ) );
+		$this->assertSame( $payload, $wrapped->wanCache->get( $wanKey ) );
+
+		$new = $this->makePage( 'Log', 'de', $newText );
+		$expectedNew = $expected;
+		$expectedNew['revision'] = $new->getId();
+		$this->assertSame( [ 'message' => $newText, 'source' => $expectedNew ],
+			$messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+
+		// With the DB now containing different text, the old server-cache
+		// hit must retain the old identity. Remove only the process value.
+		$wrapped->cache->set( 'de', $old );
+		$wrapped->cacheVolatile = [ 'de' => false ];
+		$this->assertSame( [ 'message' => $oldText, 'source' => $expected ],
+			$messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+		// Then force a WAN hit, with no server/process copy.
+		$wrapped->srvCache->delete( $serverKey );
+		$wrapped->cache->set( 'de', $old );
+		$this->assertSame( [ 'message' => $oldText, 'source' => $expected ],
+			$messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+		$this->assertSame( $payload, $wrapped->srvCache->get( $serverKey ) );
+
+		// Legacy strings and mismatched metadata are text-only, never
+		// retroactively witnessed from current DB content.
+		$wrapped->srvCache->set( $serverKey, ' ' . $oldText );
+		$wrapped->cache->set( 'de', $old );
+		$this->assertSame( [ 'message' => $oldText, 'source' => null ],
+			$messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+		$wrapped->srvCache->set( $serverKey, array_replace( $payload, [ 'entry' => ' Mismatched text' ] ) );
+		$wrapped->cache->set( 'de', $old );
+		$this->assertSame( [ 'message' => 'Mismatched text', 'source' => null ],
+			$messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
 	}
 
 	/**

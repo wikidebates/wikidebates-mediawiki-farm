@@ -17,7 +17,14 @@ of page_latest during observation. The immediate text-only replace clears
 the witness even for equal strings. Old payloads and mismatched bytes are
 unknown, not positively classified.
 
-Limitations: this increment does not prove large messages, hook-defined
+Large DB-backed and on-demand messages now use a version-separated
+payload in both native individual-message cache tiers. Both DB miss and
+deferred refresh attach the exact source to the string; the process cache
+retains it even after an ordinary, non-observing lookup. Legacy strings
+are still readable but unknown. Tests exercise cold DB, server, WAN and
+process paths, including old bytes after a later real edit.
+
+Limitations: this increment does not prove hook-defined
 values, fallback resolution as a whole, parser transformations, cached
 ParserOutput, sidebar or SiteNotice composites. It does not collect every
 source used by rendering, attest public visibility at replay, or authorize

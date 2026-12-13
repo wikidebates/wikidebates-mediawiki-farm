@@ -706,7 +706,7 @@ class MessageCache implements LoggerAwareInterface {
 				);
 			} else {
 				$entry = ' ' . $text;
-				$witness = self::makeSmallMessageWitness( $rev, $row->page_title, $entry );
+				$witness = self::makeMessageWitness( $rev, $row->page_title, $entry );
 				if ( $witness !== null ) {
 					$witnesses[$row->page_title] = $witness;
 				}
@@ -828,7 +828,7 @@ class MessageCache implements LoggerAwareInterface {
 
 		// replace() receives text, not the revision that produced it. Even
 		// identical bytes must not inherit the previous revision witness.
-		$this->forgetSmallMessageWitness( $code, $title );
+		$this->forgetMessageWitness( $code, $title );
 		// (a) Update the process cache with the new message text
 		if ( $text === false ) {
 			// Page deleted
@@ -877,6 +877,7 @@ class MessageCache implements LoggerAwareInterface {
 		}
 		$newTextByTitle = []; // map of (title => content)
 		$newBigTitles = []; // map of (title => latest revision ID), like EXCESSIVE in loadFromDB()
+		$newBigWitnesses = [];
 		// Can not inject the WikiPageFactory as it would break the installer since
 		// it instantiates MessageCache before the DB.
 		$wikiPageFactory = MediaWikiServices::getInstance()->getWikiPageFactory();
@@ -894,9 +895,10 @@ class MessageCache implements LoggerAwareInterface {
 			} elseif ( strlen( $text ) > $this->maxEntrySize ) {
 				$cache[$title] = '!TOO BIG';
 				$newBigTitles[$title] = $page->getLatest();
+				$newBigWitnesses[$title] = self::makeMessageWitness( $revision, $title, ' ' . $text );
 			} else {
 				$cache[$title] = ' ' . $text;
-				$witness = self::makeSmallMessageWitness( $revision, $title, $cache[$title] );
+				$witness = self::makeMessageWitness( $revision, $title, $cache[$title] );
 				if ( $witness !== null ) {
 					$witnesses[$title] = $witness;
 				}
@@ -913,7 +915,7 @@ class MessageCache implements LoggerAwareInterface {
 			// Match logic of loadCachedMessagePageEntry()
 			$this->wanCache->set(
 				$this->bigMessageCacheKey( $cache['HASH'], $title ),
-				' ' . $newTextByTitle[$title],
+				[ 'entry' => ' ' . $newTextByTitle[$title], 'witness' => $newBigWitnesses[$title] ],
 				self::WAN_TTL
 			);
 		}
@@ -1361,10 +1363,10 @@ class MessageCache implements LoggerAwareInterface {
 	}
 
 	/**
-	 * Experimental small-message observation. Null is UNKNOWN, not proof
-	 * of absence of wiki sources or an authorization to replay any file.
-	 * Large messages, hook values, and legacy cache payloads are not
-	 * witnessed by this increment. Text behavior stays identical.
+	 * Experimental message observation. Null is UNKNOWN, not proof of
+	 * absence of wiki sources or an authorization to replay any file.
+	 * Hook values and legacy cache payloads are not witnessed.
+	 * Text behavior stays identical.
 	 *
 	 * @internal
 	 * @return array{message:string|false, source:?array}
@@ -1377,6 +1379,7 @@ class MessageCache implements LoggerAwareInterface {
 
 	private function getMsgFromNamespaceInternal( $title, $code, ?array &$source, bool $observe ) {
 		$source = null;
+		$witness = null;
 		if ( $title === self::REVISION_WITNESSES ) {
 			return false;
 		}
@@ -1392,23 +1395,24 @@ class MessageCache implements LoggerAwareInterface {
 			if ( substr( $entry, 0, 1 ) === ' ' ) {
 				// The message exists and is not '!TOO BIG' or '!ERROR'
 				if ( $observe ) {
-					$source = $this->readSmallMessageWitness( $code, $title, $entry );
+					$source = $this->readMessageWitness( $code, $title, $entry );
 				}
 				return substr( $entry, 1 );
 			} elseif ( $entry === '!NONEXISTENT' ) {
 				// The text might be '-' or missing due to some data loss
 				return false;
 			}
-			$this->forgetSmallMessageWitness( $code, $title );
+			$this->forgetMessageWitness( $code, $title );
 			// Load the message page, utilizing the individual message cache.
 			// If the page does not exist, there will be no hook handler fallbacks.
 			$entry = $this->loadCachedMessagePageEntry(
 				$title,
 				$code,
-				$this->cache->getField( $code, 'HASH' )
+				$this->cache->getField( $code, 'HASH' ),
+				$witness
 			);
 		} else {
-			$this->forgetSmallMessageWitness( $code, $title );
+			$this->forgetMessageWitness( $code, $title );
 			// Message page either does not exist or does not override a software message
 			if ( !$this->isMainCacheable( $title, $code ) ) {
 				// Message page does not override any software-defined message. A custom
@@ -1417,7 +1421,8 @@ class MessageCache implements LoggerAwareInterface {
 				$entry = $this->loadCachedMessagePageEntry(
 					$title,
 					$code,
-					$this->cache->getField( $code, 'HASH' )
+					$this->cache->getField( $code, 'HASH' ),
+					$witness
 				);
 			}
 			if ( $entry === null || substr( $entry, 0, 1 ) !== ' ' ) {
@@ -1436,6 +1441,9 @@ class MessageCache implements LoggerAwareInterface {
 		}
 
 		if ( $entry !== false && substr( $entry, 0, 1 ) === ' ' ) {
+			if ( $observe ) {
+				$source = self::messageWitnessSource( $title, $entry, $witness );
+			}
 			if ( $this->cacheVolatile[$code] ) {
 				// Make sure that individual keys respect the WAN cache holdoff period too
 				$this->logger->debug(
@@ -1443,6 +1451,11 @@ class MessageCache implements LoggerAwareInterface {
 					[ 'titleKey' => $title, 'code' => $code ] );
 			} else {
 				$this->cache->setField( $code, $title, $entry );
+				// Preserve provenance even if this first lookup did not
+				// request it. A later observation may hit the process cache.
+				if ( $witness !== null ) {
+					$this->rememberMessageWitness( $code, $title, $witness );
+				}
 			}
 			// The message exists, so make sure a string is returned
 			return substr( $entry, 1 );
@@ -1457,7 +1470,7 @@ class MessageCache implements LoggerAwareInterface {
 	 * Capture only from the same revision object that supplied the cached
 	 * message text. No lookup of a later page_latest is permitted.
 	 */
-	private static function makeSmallMessageWitness( ?RevisionRecord $revision, string $title, string $entry ): ?array {
+	private static function makeMessageWitness( ?RevisionRecord $revision, string $title, string $entry ): ?array {
 		try {
 			if ( !$revision || $revision->getVisibility() !== 0 ||
 				$revision->getPage()->getNamespace() !== NS_MEDIAWIKI ||
@@ -1472,12 +1485,16 @@ class MessageCache implements LoggerAwareInterface {
 		}
 	}
 
-	private function readSmallMessageWitness( string $code, string $title, string $entry ): ?array {
+	private function readMessageWitness( string $code, string $title, string $entry ): ?array {
 		if ( $this->cache->getField( $code, 'VERSION' ) !== MSG_CACHE_VERSION ) {
 			return null;
 		}
 		$map = $this->cache->getField( $code, self::REVISION_WITNESSES );
 		$witness = is_array( $map ) ? ( $map[$title] ?? null ) : null;
+		return self::messageWitnessSource( $title, $entry, $witness );
+	}
+
+	private static function messageWitnessSource( string $title, string $entry, $witness ): ?array {
 		if ( !is_array( $witness ) || !array_is_list( $witness ) || count( $witness ) !== 3 ||
 			!is_int( $witness[0] ) || $witness[0] < 1 ||
 			!is_int( $witness[1] ) || $witness[1] < 1 ||
@@ -1492,7 +1509,19 @@ class MessageCache implements LoggerAwareInterface {
 		];
 	}
 
-	private function forgetSmallMessageWitness( string $code, string $title ): void {
+	private function rememberMessageWitness( string $code, string $title, array $witness ): void {
+		if ( $this->cache->getField( $code, 'VERSION' ) !== MSG_CACHE_VERSION ) {
+			return;
+		}
+		$map = $this->cache->getField( $code, self::REVISION_WITNESSES );
+		if ( !is_array( $map ) ) {
+			$map = [];
+		}
+		$map[$title] = $witness;
+		$this->cache->setField( $code, self::REVISION_WITNESSES, $map );
+	}
+
+	private function forgetMessageWitness( string $code, string $title ): void {
 		$map = $this->cache->getField( $code, self::REVISION_WITNESSES );
 		if ( is_array( $map ) && array_key_exists( $title, $map ) ) {
 			unset( $map[$title] );
@@ -1504,12 +1533,14 @@ class MessageCache implements LoggerAwareInterface {
 	 * @param string $dbKey
 	 * @param string $code
 	 * @param string $hash
-	 * @return string Either " <MESSAGE>" or "!NONEXISTANT"
+	 * @param array|null &$witness Original revision metadata, or unknown
+	 * @return string|false Either " <MESSAGE>", "!NONEXISTENT", or failure
 	 */
-	private function loadCachedMessagePageEntry( $dbKey, $code, $hash ) {
+	private function loadCachedMessagePageEntry( $dbKey, $code, $hash, ?array &$witness ) {
 		$fname = __METHOD__;
-		return $this->srvCache->getWithSetCallback(
-			$this->srvCache->makeKey( 'messages-big', $hash, $dbKey ),
+		$witness = null;
+		$payload = $this->srvCache->getWithSetCallback(
+			$this->bigMessageServerCacheKey( $hash, $dbKey ),
 			BagOStuff::TTL_HOUR,
 			function () use ( $code, $dbKey, $hash, $fname ) {
 				return $this->wanCache->getWithSetCallback(
@@ -1551,11 +1582,30 @@ class MessageCache implements LoggerAwareInterface {
 							return '!NONEXISTENT';
 						}
 
-						return ' ' . $message;
+						$entry = ' ' . $message;
+						return [
+							'entry' => $entry,
+							'witness' => self::makeMessageWitness( $revision, $dbKey, $entry ),
+						];
 					}
 				);
 			}
 		);
+
+		// Never reconstruct metadata for a legacy string. Preserve its
+		// ordinary text behavior, but do not grant any source authority.
+		if ( is_string( $payload ) ) {
+			return $payload;
+		}
+		if ( !is_array( $payload ) || !is_string( $payload['entry'] ?? null ) ||
+			!str_starts_with( $payload['entry'], ' ' ) ) {
+			return false;
+		}
+		$entry = $payload['entry'];
+		if ( self::messageWitnessSource( $dbKey, $entry, $payload['witness'] ?? null ) !== null ) {
+			$witness = $payload['witness'];
+		}
+		return $entry;
 	}
 
 	/**
@@ -1799,6 +1849,10 @@ class MessageCache implements LoggerAwareInterface {
 	 * @return string
 	 */
 	private function bigMessageCacheKey( $hash, $title ) {
-		return $this->wanCache->makeKey( 'messages-big', $hash, $title );
+		return $this->wanCache->makeKey( 'messages-big', $hash, $title, self::WITNESS_CACHE_KEY );
+	}
+
+	private function bigMessageServerCacheKey( $hash, $title ) {
+		return $this->srvCache->makeKey( 'messages-big', $hash, $title, self::WITNESS_CACHE_KEY );
 	}
 }
