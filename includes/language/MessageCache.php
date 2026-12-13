@@ -1657,7 +1657,20 @@ class MessageCache implements LoggerAwareInterface {
 		if ( !self::revisionObservationActive() ) {
 			return;
 		}
-		$set = self::mergeRevisionObservationSets( $output->getExtensionData( self::PARSER_OBSERVATION_DATA ) );
+		self::restoreRevisionObservationSet( $output->getExtensionData( self::PARSER_OBSERVATION_DATA ) );
+	}
+
+	/**
+	 * Restore diagnostic observations stored with the original cached value.
+	 * A missing or malformed set remains unresolved.
+	 *
+	 * @internal
+	 */
+	public static function restoreRevisionObservationSet( mixed $observations ): void {
+		if ( !self::revisionObservationActive() ) {
+			return;
+		}
+		$set = self::mergeRevisionObservationSets( $observations );
 		foreach ( $set['sources'] as $source ) {
 			self::recordRevisionObservation( $source );
 		}

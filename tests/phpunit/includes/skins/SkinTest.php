@@ -593,6 +593,102 @@ class SkinTest extends MediaWikiIntegrationTestCase {
 		$this->assertArrayContains( [ 'myhook' => 'bar 2' ], $bar->buildSidebar(), 'cache miss' );
 	}
 
+	/**
+	 * A native WAN hit and the same Skin instance must retain the exact
+	 * original sidebar source without a new menu construction.
+	 */
+	public function testSidebarOriginalRevisionObservations() {
+		$this->overrideConfigValues( [
+			MainConfigNames::UseDatabaseMessages => true,
+			MainConfigNames::EnableSidebarCache => true,
+			MainConfigNames::SidebarCacheExpiry => 3600,
+		] );
+		$services = $this->getServiceContainer();
+		$title = Title::makeTitle( NS_MEDIAWIKI, 'Sidebar' );
+		$this->assertStatusGood( $this->editPage( $title, "* navigation\n** Main_Page|Original label" ) );
+		$revision = $services->getRevisionLookup()->getRevisionByTitle( $title )->getId();
+		$clock = microtime( true ) + 10;
+		$services->getMainWANObjectCache()->setMockTime( $clock );
+		$calls = 0;
+		$this->setTemporaryHook( 'SkinBuildSidebar',
+			static function ( Skin $skin, array &$bar ) use ( &$calls ) {
+				$calls++;
+			}
+		);
+		$context = RequestContext::newExtraneousContext( Title::makeTitle( NS_SPECIAL, 'Blankpage' ) );
+		$makeSkin = static function () use ( $context ) {
+			$skin = new class( 'witness-sidebar' ) extends Skin {
+				public function outputPage() {
+				}
+			};
+			$skin->setContext( $context );
+			return $skin;
+		};
+		$first = $makeSkin();
+		$second = $makeSkin();
+		// Generation even with no outer observation scope.
+		$value = $first->buildSidebar();
+		$this->assertSame( 1, $calls );
+		foreach ( [ $first, $second, $second ] as $skin ) {
+			$result = MessageCache::captureRevisionObservations( static fn () => $skin->buildSidebar() );
+			$this->assertSame( $value, $result['value'] );
+			$this->assertContains( $revision, array_column( $result['observations']['sources'], 'revision' ) );
+			$this->assertTrue( $result['observations']['unresolved'] );
+			$this->assertSame( 1, $calls );
+		}
+		// The request-local copy survives even an ordinary edit of the menu.
+		$this->assertStatusGood( $this->editPage( $title, "* navigation\n** Main_Page|Updated label" ) );
+		$new = $services->getRevisionLookup()->getRevisionByTitle( $title )->getId();
+		$result = MessageCache::captureRevisionObservations( static fn () => $first->buildSidebar() );
+		$this->assertSame( $value, $result['value'] );
+		$this->assertContains( $revision, array_column( $result['observations']['sources'], 'revision' ) );
+		$this->assertNotContains( $new, array_column( $result['observations']['sources'], 'revision' ) );
+	}
+
+	/**
+	 * Equal raw notice text does not imply the same historical revision.
+	 * A warm HTML fragment retains the original notice and template sources.
+	 */
+	public function testSiteNoticeOriginalRevisionObservations() {
+		$this->overrideConfigValue( MainConfigNames::UseDatabaseMessages, true );
+		$services = $this->getServiceContainer();
+		$notice = Title::makeTitle( NS_MEDIAWIKI, 'Wd-witness-notice' );
+		$template = Title::makeTitle( NS_TEMPLATE, 'Wd-witness-notice-source' );
+		$text = '{{Wd-witness-notice-source}}';
+		$this->assertStatusGood( $this->editPage( $template, 'Original fragment' ) );
+		$this->assertStatusGood( $this->editPage( $notice, $text ) );
+		$oldTemplate = $services->getRevisionLookup()->getRevisionByTitle( $template )->getId();
+		$oldNotice = $services->getRevisionLookup()->getRevisionByTitle( $notice )->getId();
+		$skin = new class( 'witness-notice' ) extends Skin {
+			public function outputPage() {
+			}
+		};
+		$skin->setContext( RequestContext::newExtraneousContext( Title::makeTitle( NS_MAIN, 'Main Page' ) ) );
+		$wrapper = \Wikimedia\TestingAccessWrapper::newFromObject( $skin );
+		// The original fragment is generated outside an outer scope.
+		$first = $wrapper->getCachedNotice( 'wd-witness-notice' );
+		$this->assertStringContainsString( 'Original fragment', $first );
+
+		$this->assertStatusGood( $this->editPage( $template, 'Updated fragment' ) );
+		$this->assertStatusGood( $this->editPage( $notice, 'Different text' ) );
+		$this->assertStatusGood( $this->editPage( $notice, $text ) );
+		$newTemplate = $services->getRevisionLookup()->getRevisionByTitle( $template )->getId();
+		$newNotice = $services->getRevisionLookup()->getRevisionByTitle( $notice )->getId();
+		$this->assertNotSame( $oldNotice, $newNotice );
+		$this->assertNotSame( $oldTemplate, $newTemplate );
+		$result = MessageCache::captureRevisionObservations(
+			static fn () => $wrapper->getCachedNotice( 'wd-witness-notice' )
+		);
+		$this->assertSame( $first, $result['value'] );
+		$ids = array_column( $result['observations']['sources'], 'revision' );
+		$this->assertContains( $oldNotice, $ids );
+		$this->assertContains( $oldTemplate, $ids );
+		$this->assertNotContains( $newTemplate, $ids );
+		// The current selection also occurred: it cannot substitute for
+		// the original cached HTML source.
+		$this->assertContains( $newNotice, $ids );
+	}
+
 	public function testBuildSidebarWithUserAddedContent() {
 		$this->overrideConfigValues( [
 			MainConfigNames::UseDatabaseMessages => true,

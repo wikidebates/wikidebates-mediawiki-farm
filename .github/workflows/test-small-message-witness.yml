@@ -33,7 +33,7 @@
 				},
 				{
 					"name": "Lint exact code and install locked dependencies",
-					"run": "set -euo pipefail\nphp -l includes/language/MessageCache.php\nphp -l includes/Message/Message.php\nphp -l includes/parser/Parser.php\nphp -l includes/parser/ParserOutput.php\nphp -l includes/Output/OutputPage.php\nphp -l tests/phpunit/includes/parser/ParserCacheTest.php\nphp -l tests/phpunit/includes/language/MessageCacheTest.php\ncomposer install --no-interaction --prefer-dist --no-progress"
+					"run": "set -euo pipefail\nphp -l includes/language/MessageCache.php\nphp -l includes/Message/Message.php\nphp -l includes/parser/Parser.php\nphp -l includes/parser/ParserOutput.php\nphp -l includes/Output/OutputPage.php\nphp -l includes/skins/Skin.php\nphp -l tests/phpunit/includes/skins/SkinTest.php\nphp -l tests/phpunit/includes/parser/ParserCacheTest.php\nphp -l tests/phpunit/includes/language/MessageCacheTest.php\ncomposer install --no-interaction --prefer-dist --no-progress"
 				},
 				{
 					"name": "Install disposable SQLite MediaWiki",
@@ -41,7 +41,7 @@
 				},
 				{
 					"name": "Real MediaWiki database witness and message regressions",
-					"run": "set -euo pipefail\ncomposer phpunit -- tests/phpunit/includes/language/MessageCacheTest.php\ncomposer phpunit -- tests/phpunit/includes/language/MessageTest.php\ncomposer phpunit -- tests/phpunit/includes/parser/ParserCacheTest.php\nprintf '%s\\n' WD_PARSER_OUTPUT_WITNESS=PASS"
+					"run": "set -euo pipefail\ncomposer phpunit -- tests/phpunit/includes/language/MessageCacheTest.php\ncomposer phpunit -- tests/phpunit/includes/language/MessageTest.php\ncomposer phpunit -- tests/phpunit/includes/parser/ParserCacheTest.php\ncomposer phpunit -- tests/phpunit/includes/skins/SkinTest.php\nprintf '%s\\n' WD_SKIN_COMPOSITE_WITNESS=PASS"
 				}
 			]
 		}

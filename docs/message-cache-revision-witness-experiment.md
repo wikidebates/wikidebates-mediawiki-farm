@@ -55,11 +55,20 @@ actual parse, a subsequent edit, native ParserCache save/get, merge and
 collectMetadata, and depth limit. These remain diagnostics only.
 Always-on capture in this experiment has not been performance-qualified.
 
+Native sidebar WAN values and the request-local final Skin menu now
+retain diagnostic observations. Site notices use the same native
+text hash and TTL but an isolated envelope key; original raw selection
+and parse observations travel with the HTML. A warm hit restores that
+set even when the current raw text is identical after an edit.
+Current selection is separately observed. Unreviewed sidebar/notice
+hooks remain unresolved. Test the original sidebar WAN/request-local
+paths and notice revisions after an edit and revert. No new cache
+tier or SQL reads are introduced by restoring observations.
+
 Limitations: this increment does not prove hook-defined
 values, complete fallback/control-flow dependencies, parser transformations, cached
-ParserOutput provenance completeness, sidebar or SiteNotice composites. It does not collect every
+ParserOutput, sidebar or SiteNotice provenance completeness. It does not collect every
 source used by rendering, attest public visibility at replay, or authorize
 class publication. Measure blob growth and regeneration/rollback behavior
-before a release proposal. Later work must retain provenance through
-composite caches and use the existing batched FileTransclusionWitness
+before a release proposal. Later work must qualify composite provenance and use the existing batched FileTransclusionWitness
 security predicate. Do not treat unknown or absent observations as proof.

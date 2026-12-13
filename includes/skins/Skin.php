@@ -96,6 +96,10 @@ abstract class Skin extends ContextSource {
 	/** @var array|null Cache for buildSidebar() */
 	private $sidebar;
 
+	// TEST ONLY: diagnostics stored alongside the native request-local value.
+	private ?array $sidebarRevisionObservations = null;
+	private const REVISION_OBSERVATION_CACHE_VERSION = 'wd-original-observations-v1';
+
 	/**
 	 * @var SkinComponentRegistry Initialised in constructor.
 	 */
@@ -1566,57 +1570,75 @@ abstract class Skin extends ContextSource {
 	 */
 	public function buildSidebar() {
 		if ( $this->sidebar === null ) {
-			$services = MediaWikiServices::getInstance();
-			$callback = function ( $old = null, &$ttl = null ) {
+			$result = MessageCache::captureRevisionObservations( fn () => $this->buildSidebarWithObservations() );
+			$this->sidebar = $result['value'];
+			$this->sidebarRevisionObservations = $result['observations'];
+		} else {
+			MessageCache::restoreRevisionObservationSet( $this->sidebarRevisionObservations );
+		}
+		return $this->sidebar;
+	}
+
+	private function buildSidebarWithObservations(): array {
+		$services = MediaWikiServices::getInstance();
+		$callback = function ( $old = null, &$ttl = null ) {
+			$result = MessageCache::captureRevisionObservations( function () {
 				$bar = [];
 				$this->addToSidebar( $bar, 'sidebar' );
 
-				// This hook may vary its behaviour by skin.
+				// This hook may vary its behaviour by skin. Its arbitrary
+				// external sources are not attested by these diagnostics.
+				MessageCache::recordRevisionObservation( null );
 				$this->getHookRunner()->onSkinBuildSidebar( $this, $bar );
-				$msgCache = MediaWikiServices::getInstance()->getMessageCache();
-				if ( $msgCache->isDisabled() ) {
-					// Don't cache the fallback if DB query failed. T133069
-					$ttl = WANObjectCache::TTL_UNCACHEABLE;
-				}
-
 				return $bar;
-			};
+			} );
+			$msgCache = MediaWikiServices::getInstance()->getMessageCache();
+			if ( $msgCache->isDisabled() ) {
+				// Don't cache the fallback if DB query failed. T133069
+				$ttl = WANObjectCache::TTL_UNCACHEABLE;
+			}
 
-			$msgCache = $services->getMessageCache();
-			$wanCache = $services->getMainWANObjectCache();
-			$config = $this->getConfig();
-			$languageCode = $this->getLanguage()->getCode();
+			return $result;
+		};
 
-			$sidebar = $config->get( MainConfigNames::EnableSidebarCache )
-				? $wanCache->getWithSetCallback(
-					$wanCache->makeKey( 'sidebar', $languageCode, $this->getSkinName() ?? '' ),
-					$config->get( MainConfigNames::SidebarCacheExpiry ),
-					$callback,
-					[
-						'checkKeys' => [
-							// Unless there is both no exact $code override nor an i18n definition
-							// in the software, the only MediaWiki page to check is for $code.
-							$msgCache->getCheckKey( $languageCode )
-						],
-						'lockTSE' => 30
-					]
-				)
-				: $callback();
+		$msgCache = $services->getMessageCache();
+		$wanCache = $services->getMainWANObjectCache();
+		$config = $this->getConfig();
+		$languageCode = $this->getLanguage()->getCode();
 
-			$sidebar['TOOLBOX'] = array_merge(
-				$this->makeToolbox(
-					$this->buildNavUrls(),
-					$this->buildFeedUrls()
-				), $sidebar['TOOLBOX'] ?? []
-			);
+		$cached = $config->get( MainConfigNames::EnableSidebarCache )
+			? $wanCache->getWithSetCallback(
+				$wanCache->makeKey( 'sidebar', $languageCode, $this->getSkinName() ?? '', self::REVISION_OBSERVATION_CACHE_VERSION ),
+				$config->get( MainConfigNames::SidebarCacheExpiry ),
+				$callback,
+				[
+					'checkKeys' => [
+						// Unless there is both no exact $code override nor an i18n definition
+						// in the software, the only MediaWiki page to check is for $code.
+						$msgCache->getCheckKey( $languageCode )
+					],
+					'lockTSE' => 30
+				]
+			)
+			: $callback();
 
-			$sidebar['LANGUAGES'] = $this->getLanguages();
-			// Apply post-processing to the cached value
-			$this->getHookRunner()->onSidebarBeforeOutput( $this, $sidebar );
-			$this->sidebar = $sidebar;
-		}
+		// The versioned key isolates this envelope from older workers.
+		// On a native WAN hit, restore exactly what the callback observed.
+		$sidebar = $cached['value'];
+		MessageCache::restoreRevisionObservationSet( $cached['observations'] ?? null );
 
-		return $this->sidebar;
+		$sidebar['TOOLBOX'] = array_merge(
+			$this->makeToolbox(
+				$this->buildNavUrls(),
+				$this->buildFeedUrls()
+			), $sidebar['TOOLBOX'] ?? []
+		);
+
+		$sidebar['LANGUAGES'] = $this->getLanguages();
+		// Apply post-processing to the cached value
+		MessageCache::recordRevisionObservation( null );
+		$this->getHookRunner()->onSidebarBeforeOutput( $this, $sidebar );
+		return $sidebar;
 	}
 
 	/**
@@ -1894,35 +1916,48 @@ abstract class Skin extends ContextSource {
 	private function getCachedNotice( $name ) {
 		$config = $this->getConfig();
 
-		if ( $name === 'default' ) {
-			// special case
-			$notice = $config->get( MainConfigNames::SiteNotice );
-			if ( !$notice ) {
-				return false;
+		// Capture the original raw message together with the decision to
+		// use it. The current decision is also relevant on a warm hit,
+		// but cannot replace the original sources of the cached HTML.
+		$selection = MessageCache::captureRevisionObservations( function () use ( $name, $config ) {
+			if ( $name === 'default' ) {
+				MessageCache::recordRevisionObservation( null );
+				$notice = $config->get( MainConfigNames::SiteNotice );
+				return [ 'render' => (bool)$notice, 'text' => $notice ?: false ];
 			}
-		} else {
 			$msg = $this->msg( $name )->inContentLanguage();
 			if ( $msg->isBlank() ) {
-				return '';
+				return [ 'render' => false, 'text' => '' ];
 			} elseif ( $msg->isDisabled() ) {
-				return false;
+				return [ 'render' => false, 'text' => false ];
 			}
-			$notice = $msg->plain();
+			return [ 'render' => true, 'text' => $msg->plain() ];
+		} );
+		$notice = $selection['value']['text'];
+		if ( !$selection['value']['render'] ) {
+			return $notice;
 		}
 
 		$services = MediaWikiServices::getInstance();
 		$cache = $services->getMainWANObjectCache();
-		$parsed = $cache->getWithSetCallback(
-			// Use the extra hash appender to let eg SSL variants separately cache
-			// Key is verified with md5 hash of unparsed wikitext
+		$cached = $cache->getWithSetCallback(
+			// Keep the native hash and TTL. Separate the envelope format.
 			$cache->makeKey(
-				$name, $config->get( MainConfigNames::RenderHashAppend ), md5( $notice ) ),
-			// TTL in seconds
+				$name, $config->get( MainConfigNames::RenderHashAppend ), md5( $notice ),
+				self::REVISION_OBSERVATION_CACHE_VERSION ),
 			600,
-			function () use ( $notice ) {
-				return $this->getOutput()->parseAsInterface( $notice );
+			function () use ( $notice, $selection ) {
+				$result = MessageCache::captureRevisionObservations(
+					fn () => $this->getOutput()->parseAsInterface( $notice )
+				);
+				$result['observations'] = MessageCache::mergeRevisionObservationSets(
+					$selection['observations'], $result['observations']
+				);
+				return $result;
 			}
 		);
+		$parsed = $cached['value'];
+		MessageCache::restoreRevisionObservationSet( $cached['observations'] ?? null );
 
 		$contLang = $services->getContentLanguage();
 		return Html::rawElement(
@@ -1942,6 +1977,7 @@ abstract class Skin extends ContextSource {
 	public function getSiteNotice() {
 		$siteNotice = '';
 
+		MessageCache::recordRevisionObservation( null );
 		if ( $this->getHookRunner()->onSiteNoticeBefore( $siteNotice, $this ) ) {
 			if ( $this->getUser()->isRegistered() ) {
 				$siteNotice = $this->getCachedNotice( 'sitenotice' );
@@ -1968,6 +2004,7 @@ abstract class Skin extends ContextSource {
 			}
 		}
 
+		MessageCache::recordRevisionObservation( null );
 		$this->getHookRunner()->onSiteNoticeAfter( $siteNotice, $this );
 		if ( $this->getOptions()[ 'wrapSiteNotice' ] ) {
 			$siteNotice = Html::rawElement( 'div', [ 'id' => 'siteNotice' ], $siteNotice );
