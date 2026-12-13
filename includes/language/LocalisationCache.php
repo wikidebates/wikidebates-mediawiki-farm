@@ -89,7 +89,10 @@ class LocalisationCache {
 	// TEST ONLY: actual JSON selections from recaches executed by this
 	// instance, or atomically stored with the original native preload.
 	private array $observedJsonMessageKeys = [];
-	private array $persistedJsonMessageKeys = [];
+	// The original source-prefixed values and bindings share their
+	// native preload arrays through PHP copy-on-write. A digest is checked
+	// only when the corresponding message is actually selected.
+	private array $persistedJsonPreloads = [];
 	private const JSON_ORIGIN_PRELOAD = 'wd-json-origin-preload-v1';
 	/** @var callable[] See comment for parameter in constructor */
 	private $clearStoreCallbacks;
@@ -466,10 +469,22 @@ class LocalisationCache {
 		if ( isset( $this->observedJsonMessageKeys[$code][$key] ) ) {
 			return 'localisation-json-current-generation';
 		}
-		if ( isset( $this->persistedJsonMessageKeys[$code][$key] ) ) {
-			return 'localisation-json-persisted-preload';
+		if ( !isset( $this->persistedJsonPreloads[$code]['bindings'][$key] ) ) {
+			return null;
 		}
-		return null;
+		$preload = &$this->persistedJsonPreloads[$code];
+		$digest = $preload['bindings'][$key];
+		$prefixed = $preload['messages'][$key] ?? null;
+		if ( !is_string( $digest ) || strlen( $digest ) !== 64 || !is_string( $prefixed ) ||
+			$prefixed !== ( $this->sourceLanguage[$code]['messages'][$key] ?? $code ) .
+				self::SOURCEPREFIX_SEPARATOR . $raw ) {
+			return null;
+		}
+		// Check each historical binding at most once in this generation.
+		// Even on a checked hit, the selected bytes and source language
+		// above must still equal the original value.
+		$preload['checked'][$key] ??= hash_equals( $digest, hash( 'sha256', $prefixed ) );
+		return $preload['checked'][$key] ? 'localisation-json-persisted-preload' : null;
 	}
 
 	/**
@@ -690,17 +705,16 @@ class LocalisationCache {
 		// localisation data and never attach it to an existing message.
 		$origin = $preload[self::JSON_ORIGIN_PRELOAD] ?? null;
 		unset( $preload[self::JSON_ORIGIN_PRELOAD] );
-		if ( $this->hasReviewedJsonProducer() && is_array( $origin ) ) {
-			foreach ( $preload['messages'] ?? [] as $subkey => $prefixed ) {
-				if ( array_key_exists( $subkey, $this->data[$code]['messages'] ?? [] ) ||
-					!is_string( $prefixed ) || !is_string( $origin[$subkey] ?? null ) ||
-					strlen( $origin[$subkey] ) !== 64 ) {
-					continue;
-				}
-				if ( hash_equals( $origin[$subkey], hash( 'sha256', $prefixed ) ) ) {
-					$this->persistedJsonMessageKeys[$code][$subkey] = true;
-				}
-			}
+		if ( $this->hasReviewedJsonProducer() && is_array( $origin ) &&
+			is_array( $preload['messages'] ?? null ) ) {
+			// Do not attribute a historical binding to a message already
+			// present before this preload, even if its raw bytes match.
+			$existing = $this->data[$code]['messages'] ?? [];
+			$this->persistedJsonPreloads[$code] = [
+				'bindings' => $existing === [] ? $origin : array_diff_key( $origin, $existing ),
+				'messages' => $preload['messages'],
+				'checked' => [],
+			];
 		}
 
 		foreach ( self::SOURCE_PREFIX_KEYS as $key ) {
@@ -1137,7 +1151,7 @@ class LocalisationCache {
 			throw new InvalidArgumentException( "Invalid language code requested" );
 		}
 		$this->recachedLangs[ $code ] = true;
-		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonMessageKeys[$code] );
+		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonPreloads[$code] );
 
 		# Initial values
 		$initialData = array_fill_keys( self::ALL_KEYS, null );
@@ -1437,7 +1451,7 @@ class LocalisationCache {
 		unset( $this->initialisedLangs[$code] );
 		unset( $this->shallowFallbacks[$code] );
 		unset( $this->sourceLanguage[$code] );
-		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonMessageKeys[$code] );
+		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonPreloads[$code] );
 		unset( $this->coreDataLoaded[$code] );
 
 		foreach ( $this->shallowFallbacks as $shallowCode => $fbCode ) {

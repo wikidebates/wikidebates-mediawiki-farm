@@ -48,9 +48,38 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( $preload['messages']['mainpage'], $readerStore->get( $code, 'messages:mainpage' ) );
 		$reader = $make( LocalisationCache::class, $readerStore );
 		$this->assertSame( $raw, $reader->getSubitem( $code, 'messages', 'mainpage' ) );
+		$wrapped = TestingAccessWrapper::newFromObject( $reader );
+		$this->assertSame( [], $wrapped->persistedJsonPreloads[$code]['checked'] );
 		$this->assertSame( 'localisation-json-persisted-preload',
 			$reader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		$this->assertSame( [ 'mainpage' => true ], $wrapped->persistedJsonPreloads[$code]['checked'] );
+		$this->assertSame( 'localisation-json-persisted-preload',
+			$reader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		$this->assertSame( [ 'mainpage' => true ], $wrapped->persistedJsonPreloads[$code]['checked'] );
 		$this->assertNull( $reader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw . 'changed' ) );
+
+		// A checked digest is not a license to reattribute different text
+		// or a different source language to the historical preload.
+		$data = $wrapped->data;
+		$changed = $data;
+		$changed[$code]['messages']['mainpage'] = $raw . 'changed';
+		$wrapped->data = $changed;
+		$this->assertNull( $reader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw . 'changed' ) );
+		$wrapped->data = $data;
+		$source = $wrapped->sourceLanguage;
+		$changedSource = $source;
+		$changedSource[$code]['messages']['mainpage'] = 'wd-other-source';
+		$wrapped->sourceLanguage = $changedSource;
+		$this->assertNull( $reader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		$wrapped->sourceLanguage = $source;
+
+		// Do not qualify bytes already present before the preload is
+		// attached, even if they happen to have identical content.
+		$existing = $make( LocalisationCache::class, $newStore() );
+		$existingWrapped = TestingAccessWrapper::newFromObject( $existing );
+		$existingWrapped->data = [ $code => [ 'messages' => [ 'mainpage' => $raw ] ] ];
+		$this->assertSame( $raw, $existing->getSubitem( $code, 'messages', 'mainpage' ) );
+		$this->assertNull( $existing->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
 		$other = $reader->getSubitem( $code, 'messages', 'go' );
 		$this->assertIsString( $other );
 		$this->assertArrayNotHasKey( 'go', $preload['messages'] );
@@ -89,6 +118,12 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 			$oldReader = $make( LocalisationCache::class, $newStore() );
 			$this->assertSame( $raw, $oldReader->getSubitem( $code, 'messages', 'mainpage' ) );
 			$this->assertNull( $oldReader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+			if ( $binding !== null ) {
+				$oldWrapped = TestingAccessWrapper::newFromObject( $oldReader );
+				$this->assertSame( [ 'mainpage' => false ], $oldWrapped->persistedJsonPreloads[$code]['checked'] );
+				$this->assertNull( $oldReader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+			}
+
 		}
 	}
 

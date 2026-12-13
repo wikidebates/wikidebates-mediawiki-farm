@@ -148,3 +148,18 @@ and non-preloaded messages, same bytes after hook generation, old process
 values, legacy and mismatched bindings. No new replay authority, no change
 of production cache settings; non-preloaded persistent origins still
 unknown. A future benchmark must include preload bytes and cold reads.
+
+CDB compatibility and cost campaign 49098000458 passed all four
+installed/experimental reader-writer combinations, 7305 messages per
+language with identical text/source-language digest. Of 12 distinct
+software keys selected by the native workload, 8 were bound (11 of 16
+selection events); 108 of 111 preload keys were bound. CDB size +0.78%
+FR/+0.87% EN; recache +1.1%/+2.0%; cold preload +45/+47 us, no extra
+CDB reads. Not real Wikidebates page coverage. The next increment
+keeps the existing storage format and defers per-key verification to
+actual origin requests. Retain the same original preload arrays using
+PHP copy-on-write, exclude any previously present message, memoize
+only the verification result, and on every use compare current raw
+bytes and source prefix to the original. Legacy/malformed/hook values
+still unknown. Recheck actual selected origins and compare cold text
+loading AND a cold multi-message selection before choosing this version.

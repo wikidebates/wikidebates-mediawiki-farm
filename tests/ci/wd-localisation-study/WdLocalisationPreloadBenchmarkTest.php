@@ -126,7 +126,8 @@ class WdLocalisationPreloadBenchmarkTest extends MediaWikiIntegrationTestCase {
 			$report['bound_keys'] = count( $preload[self::ORIGIN_KEY] ?? [] );
 			$report['origin_map_bytes'] = isset( $preload[self::ORIGIN_KEY] )
 				? strlen( serialize( $preload[self::ORIGIN_KEY] ) ) : 0;
-			$this->assertSame( $variant === 'experiment', $report['bound_keys'] > 0 );
+			$this->assertGreaterThan( 0, $report['bound_keys'] );
+			$report['origin_digest'] = hash( 'sha256', serialize( $preload[self::ORIGIN_KEY] ) );
 		} else {
 			$make = fn () => $this->makeLocalisation( LocalisationCache::class, $dir );
 			$GLOBALS['wdL10nReads'] = 0;
@@ -147,6 +148,18 @@ class WdLocalisationPreloadBenchmarkTest extends MediaWikiIntegrationTestCase {
 					$lc->getSubitemWithSource( $code, 'messages', 'mainpage' ),
 					$lc->getSubitemWithSource( $code, 'messages', 'go' ),
 				];
+			} );
+			// Measure the cost that is deferred by the lazy implementation,
+			// not merely raw text loading without requesting any provenance.
+			$report['cold_selected_origins'] = $this->measure( 150, static function () use ( $make, $code ) {
+				$lc = $make();
+				$result = [];
+				foreach ( [ 'mainpage', 'edit', 'help', 'recentchanges', 'sidebar',
+					'search', 'randompage', 'toolbox', 'go', 'mainpage' ] as $key ) {
+					$raw = $lc->getSubitem( $code, 'messages', $key );
+					$result[] = [ $raw, $lc->getObservedJsonMessageOrigin( $code, $key, $raw ) ];
+				}
+				return $result;
 			} );
 			$report['all_messages'] = self::messageDigest( $make(), $code );
 			$this->assertGreaterThan( 1000, $report['all_messages']['count'] );
@@ -198,7 +211,7 @@ class WdLocalisationPreloadBenchmarkTest extends MediaWikiIntegrationTestCase {
 			$report['origin_reasons'] = $result['observations']['reasons'] ?? [];
 			$report['parser_reasons'] = [];
 			if ( $observed ) {
-				$expected = $producer === 'experiment' ? 'localisation-json-persisted-preload' : 'localisation-origin-unproved';
+				$expected = 'localisation-json-persisted-preload';
 				$this->assertSame( $expected,
 					$reader->getObservedJsonMessageOrigin( $code, 'mainpage', $result['value']['values'][0] )
 					?? 'localisation-origin-unproved' );

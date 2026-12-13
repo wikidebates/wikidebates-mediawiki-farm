@@ -1,5 +1,5 @@
 {
-	"name": "TEST ONLY - localisation CDB compatibility and cost 398",
+	"name": "TEST ONLY - localisation lazy verification cost 398",
 	"on": {
 		"push": {
 			"branches": [
@@ -30,7 +30,7 @@
 				{
 					"uses": "actions/checkout@v5",
 					"with": {
-						"ref": "fcb3bc127e2d4f326ddd4ff36881f399ff2231a7",
+						"ref": "1ff2d5e46452f1c5d740dc37e63ae41a2021dddf",
 						"path": "baseline",
 						"persist-credentials": false,
 						"submodules": false
@@ -39,7 +39,7 @@
 				{
 					"uses": "actions/checkout@v5",
 					"with": {
-						"ref": "1ff2d5e46452f1c5d740dc37e63ae41a2021dddf",
+						"ref": "${{ github.sha }}",
 						"path": "experiment",
 						"persist-credentials": false,
 						"submodules": false
@@ -56,7 +56,7 @@
 				},
 				{
 					"name": "Install exact disposable native wikis",
-					"run": "set -euo pipefail\ntest \"$(git -C baseline rev-parse HEAD)\" = fcb3bc127e2d4f326ddd4ff36881f399ff2231a7\ntest \"$(git -C experiment rev-parse HEAD)\" = 1ff2d5e46452f1c5d740dc37e63ae41a2021dddf\ncmp baseline/composer.lock experiment/composer.lock\nharness=\"$PWD/harness/tests/ci/wd-localisation-study\"\nmkdir -p \"$RUNNER_TEMP/wd-l10n-results\"\nfor side in baseline experiment; do\n\tpython3 \"$harness/compare.py\" instrument \"$side\" \"$side\"\n\tcp \"$harness/WdLocalisationPreloadBenchmarkTest.php\" \"$side/tests/phpunit/includes/language/\"\n\t(\n\t\tcd \"$side\"\n\t\tphp -l includes/language/LCStoreCDB.php\n\t\tphp -l includes/language/MessageCache.php\n\t\tphp -l tests/phpunit/includes/language/WdLocalisationPreloadBenchmarkTest.php\n\t\tcomposer install --no-interaction --prefer-dist --no-progress\n\t\ttest ! -e LocalSettings.php\n\t\tmkdir -p \"$RUNNER_TEMP/wd-l10n-db-$side\"\n\t\tphp maintenance/run.php install --server=http://127.0.0.1:8080 --dbtype sqlite --dbpath=\"$RUNNER_TEMP/wd-l10n-db-$side\" --scriptpath= --pass test-only-password 'Localisation study' Admin\n\t)\ndone"
+					"run": "set -euo pipefail\ntest \"$(git -C baseline rev-parse HEAD)\" = 1ff2d5e46452f1c5d740dc37e63ae41a2021dddf\ntest \"$(git -C experiment rev-parse HEAD)\" = \"$GITHUB_SHA\"\nprintf 'WD_L10N_LAZY_HEAD=%s\\n' \"$GITHUB_SHA\"\ncmp baseline/composer.lock experiment/composer.lock\nharness=\"$PWD/harness/tests/ci/wd-localisation-study\"\nmkdir -p \"$RUNNER_TEMP/wd-l10n-results\"\nfor side in baseline experiment; do\n\tpython3 \"$harness/compare.py\" instrument \"$side\" \"$side\"\n\tcp \"$harness/WdLocalisationPreloadBenchmarkTest.php\" \"$side/tests/phpunit/includes/language/\"\n\t(\n\t\tcd \"$side\"\n\t\tphp -l includes/language/LCStoreCDB.php\n\t\tphp -l includes/language/MessageCache.php\n\t\tphp -l tests/phpunit/includes/language/WdLocalisationPreloadBenchmarkTest.php\n\t\tcomposer install --no-interaction --prefer-dist --no-progress\n\t\ttest ! -e LocalSettings.php\n\t\tmkdir -p \"$RUNNER_TEMP/wd-l10n-db-$side\"\n\t\tphp maintenance/run.php install --server=http://127.0.0.1:8080 --dbtype sqlite --dbpath=\"$RUNNER_TEMP/wd-l10n-db-$side\" --scriptpath= --pass test-only-password 'Localisation study' Admin\n\t)\ndone"
 				},
 				{
 					"name": "Produce CDB files and cross-read four combinations",

@@ -16,7 +16,7 @@ if sys.argv[1] == "instrument":
 		"\tpublic function get( $code, $key ) {\n"
 		"\t\tif ( isset( $GLOBALS['wdL10nReads'] ) ) {\n"
 		"\t\t\t$GLOBALS['wdL10nReads']++;\n\t\t}\n")
-	if sys.argv[3] == "experiment":
+	if sys.argv[3] in ("baseline", "experiment"):
 		replace_once(root / "includes/language/MessageCache.php",
 			"\t\tself::recordObservationReason(\n"
 			"\t\t\t$this->localisationCache->getObservedJsonMessageOrigin( $code, $key, $message )\n"
@@ -47,6 +47,7 @@ report = {}
 for lang in ("fr", "en"):
 	b, e = (producers[side][lang] for side in ("baseline", "experiment"))
 	assert b["recache"]["digest"] == e["recache"]["digest"]
+	assert b["origin_digest"] == e["origin_digest"], (lang, "storage format changed")
 	expected = readers["baseline", "baseline"][lang]["all_messages"]
 	out = {"messages": expected["count"], "producers": {}, "readers": {}}
 	for name, row in (("baseline", b), ("experiment", e)):
@@ -58,10 +59,15 @@ for lang in ("fr", "en"):
 		assert row["php"] == b["php"] == e["php"]
 		assert row["all_messages"] == expected, (lang, reader, writer, "message/source mismatch")
 		assert row["render_digest"] == readers[reader, "baseline"][lang]["render_digest"], (lang, reader, writer, "render mismatch")
+		for key in ("selected", "origin_reasons", "parser_reasons"):
+			assert row[key] == readers["baseline", "baseline"][lang][key], (lang, reader, writer, key)
+		for phase in ("cold_preload", "cold_preload_plus_subitem", "cold_selected_origins"):
+			assert row[phase]["digest"] == readers["baseline", "baseline"][lang][phase]["digest"], (lang, reader, writer, phase)
+			assert summarize(row[phase])["cdb_reads"] == summarize(readers["baseline", "baseline"][lang][phase])["cdb_reads"], (lang, reader, writer, phase, "extra reads")
 		label = f"{reader}-reads-{writer}"
 		out["readers"][label] = {phase: summarize(row[phase]) for phase in (
-			"cold_preload", "cold_preload_plus_subitem")}
-		if reader == "experiment":
+			"cold_preload", "cold_preload_plus_subitem", "cold_selected_origins")}
+		if reader in ("baseline", "experiment"):
 			selected = row["selected"]
 			reasons = {}
 			for values in selected.values():
@@ -77,5 +83,5 @@ for lang in ("fr", "en"):
 			})
 	report[lang] = out
 (root / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
-print("WD_L10N_CROSS_VERSION=" + json.dumps(report, separators=(",", ":")))
-print("WD_L10N_CROSS_VERSION=PASS")
+print("WD_L10N_LAZY_COMPARISON=" + json.dumps(report, separators=(",", ":")))
+print("WD_L10N_LAZY_COMPARISON=PASS")

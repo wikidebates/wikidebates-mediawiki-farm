@@ -1,26 +1,19 @@
-# Localisation CDB compatibility and cost (#398)
+# Localisation CDB lazy verification study (#398)
 
-TEST ONLY. Exact installed Farm fcb3bc12 and experiment 1ff2d5e4
-produce real FR/EN CDB files through the native bulk maintenance producer.
-Both native reader versions read both producer versions in separate PHP
-processes. All localisation message keys, raw bytes and source-language
-values must match by SHA-256 digest. The same reader must return identical
-small native render results for either producer. This checks format
-compatibility only, not a production mixed-worker deployment or rollback
-of all other experimental caches.
+TEST ONLY. The previous cross-version compatibility campaign 49098000458
+passed all four combinations of installed fcb3bc12 and experiment
+1ff2d5e4 readers/writers. Its results are retained on issue #398.
+The next campaign compares the exact previous implementation 1ff2d5e4
+with the exact workflow head using the same native CDB fixtures on one
+runner. The on-disk preload binding format is unchanged. Check identical
+origin maps, all message/source digests, selected message origins,
+diagnostic reasons, content and CDB read counts across both versions.
+In addition to cold text loading, time a cold selection of eight
+preloaded keys, a non-preloaded key and a repeated key to include the
+cost of the deferred validation. Five samples per phase. Cold means new
+objects/readers with the OS cache warm. Not production measurements.
 
-Report actual CDB bytes, serialized preload/map bytes, preloaded/bound
-key counts, five samples of recache and fresh object/file reader times,
-CDB get calls and PHP allocation peak deltas. Cold means new PHP objects
-and CDB reader, with a warm OS page cache, not cold disk or full PHP startup.
-One runner, fixed execution order: timing differences are descriptive.
-
-An identical small native workload selects messages, parses wikitext,
-and builds a native sidebar. Count actual selected software strings by
-language/key and origin using a temporary local test-only instrument at
-MessageCache::observeLocalisationChoice, outside timing measurements.
-No text recorded by the instrument. Check propagation into Message and
-ParserOutput, including old-producer data with unknown origin. These are
-synthetic native components, not actual Wikidebates pages/skins, and
-selection events are not unique rendered messages or page coverage.
-No production operations, no additional cache tier, no replay authority.
+Instrumentation counts actual selected software keys outside timed
+regions. No text recorded by the instrument. No new backend, no SQL
+introduced by the changed validation, no replay authority or production
+changes. This fixture is not a representative Wikidebates page sample.
