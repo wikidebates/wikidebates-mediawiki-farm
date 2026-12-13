@@ -242,6 +242,10 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 	 */
 	protected $message;
 
+	// Observation of the exact raw text memoized in this object. It is not
+	// provenance for the final formatted/parsed message or its parameters.
+	private ?array $rawRevisionObservation = null;
+
 	/**
 	 * @stable to call
 	 * @since 1.17
@@ -333,6 +337,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 		if ( !is_array( $data ) ) {
 			throw new InvalidArgumentException( __METHOD__ . ': Invalid serialized data' );
 		}
+		$this->rawRevisionObservation = null;
 		$this->isInterface = $data['interface'];
 		$this->key = $data['key'];
 		$this->keysToTry = $data['keysToTry'];
@@ -913,6 +918,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 		if ( $this->language !== $previousLanguage ) {
 			// The language has changed. Clear the message cache.
 			$this->message = null;
+			$this->rawRevisionObservation = null;
 		}
 		$this->isInterface = false;
 		return $this;
@@ -930,6 +936,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 		if ( $this->language ) {
 			// The language has changed. Clear the message cache.
 			$this->message = null;
+			$this->rawRevisionObservation = null;
 		}
 		$this->language = null;
 		$this->isInterface = true;
@@ -982,6 +989,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 	public function useDatabase( $useDatabase ) {
 		$this->useDatabase = (bool)$useDatabase;
 		$this->message = null;
+		$this->rawRevisionObservation = null;
 		return $this;
 	}
 
@@ -1550,8 +1558,19 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			$cache = MediaWikiServices::getInstance()->getMessageCache();
 
 			$usedKey = null;
+			$this->rawRevisionObservation = null;
 			foreach ( $this->keysToTry as $key ) {
-				$message = $cache->get( $key, $this->useDatabase, $this->getLanguage(), $usedKey );
+				$source = null;
+				if ( get_class( $this ) === self::class && get_class( $cache ) === \MessageCache::class ) {
+					$result = $cache->getWithRevisionWitness( $key, $this->useDatabase, $this->getLanguage(), $usedKey );
+					$message = $result['message'];
+					$source = $result['source'];
+				} else {
+					// Preserve custom Message/MessageCache subclass behavior.
+					$message = $cache->get( $key, $this->useDatabase, $this->getLanguage(), $usedKey );
+				}
+				$this->rawRevisionObservation = $source !== null && is_string( $message )
+					? [ 'source' => $source, 'digest' => hash( 'sha256', $message ) ] : null;
 				if ( $message !== false && $message !== '' ) {
 					if ( $usedKey !== $key ) {
 						$this->overriddenKey = $usedKey;
@@ -1569,6 +1588,24 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			$this->message = $message;
 		}
 		return $this->message;
+	}
+
+	/**
+	 * Original selected raw wiki revision, if witnessed. Reuse an already
+	 * fetched value without consulting a newer revision. Null remains
+	 * unknown; parameters, transforms and rendering are not covered here.
+	 *
+	 * @internal
+	 */
+	public function getRawRevisionWitness(): ?array {
+		if ( get_class( $this ) !== self::class ) {
+			return null;
+		}
+		$message = $this->fetchMessage();
+		$observation = $this->rawRevisionObservation;
+		return $observation !== null && is_string( $message ) &&
+			hash_equals( $observation['digest'], hash( 'sha256', $message ) )
+			? $observation['source'] : null;
 	}
 
 	/**

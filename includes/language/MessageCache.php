@@ -1092,6 +1092,32 @@ class MessageCache implements LoggerAwareInterface {
 	 *   message (which can be empty)
 	 */
 	public function get( $key, $useDB = true, $language = null, &$usedKey = '' ) {
+		$unused = null;
+		return $this->getInternal( $key, $useDB, $language, $usedKey, $unused, false );
+	}
+
+	/**
+	 * Observe the selected raw message through the actual native fallback
+	 * chain, not a second lookup in the requested language.
+	 *
+	 * Null source is unknown, including non-wiki/default/hook values.
+	 * This is not a complete proof of all renderer or control-flow sources.
+	 *
+	 * @internal
+	 * @return array{message:string|false, source:?array}
+	 */
+	public function getWithRevisionWitness( $key, $useDB = true, $language = null, &$usedKey = '' ): array {
+		$source = null;
+		// Do not bypass an extension's overridden text API.
+		$message = get_class( $this ) === self::class
+			? $this->getInternal( $key, $useDB, $language, $usedKey, $source, true )
+			: $this->get( $key, $useDB, $language, $usedKey );
+		return [ 'message' => $message, 'source' => $source ];
+	}
+
+	private function getInternal( $key, $useDB, $language, &$usedKey, ?array &$source, bool $observe ) {
+		$source = null;
+		$unknownOverride = false;
 		if ( is_int( $key ) ) {
 			// Fix numerical strings that somehow become ints on their way here
 			$key = (string)$key;
@@ -1122,6 +1148,8 @@ class MessageCache implements LoggerAwareInterface {
 			if ( is_string( $override ) ) {
 				$lckey = $override;
 			} else {
+				// A callable can consult arbitrary additional sources.
+				$unknownOverride = true;
 				$lckey = $override( $lckey, $this, $language, $useDB );
 			}
 		}
@@ -1134,7 +1162,9 @@ class MessageCache implements LoggerAwareInterface {
 		$message = $this->getMessageFromFallbackChain(
 			$language,
 			$lckey,
-			!$this->disable && $useDB
+			!$this->disable && $useDB,
+			$source,
+			$observe
 		);
 
 		// If we still have no message, maybe the key was in fact a full key so try that
@@ -1168,6 +1198,10 @@ class MessageCache implements LoggerAwareInterface {
 				],
 				$message
 			);
+		}
+
+		if ( $unknownOverride || $message === false ) {
+			$source = null;
 		}
 
 		return $message;
@@ -1233,17 +1267,17 @@ class MessageCache implements LoggerAwareInterface {
 	 * @param bool $useDB Whether to include messages from the wiki database
 	 * @return string|false The message, or false if not found
 	 */
-	private function getMessageFromFallbackChain( $lang, $lckey, $useDB ) {
+	private function getMessageFromFallbackChain( $lang, $lckey, $useDB, ?array &$source, bool $observe ) {
 		$alreadyTried = [];
 
 		// First try the requested language.
-		$message = $this->getMessageForLang( $lang, $lckey, $useDB, $alreadyTried );
+		$message = $this->getMessageForLang( $lang, $lckey, $useDB, $alreadyTried, $source, $observe );
 		if ( $message !== false ) {
 			return $message;
 		}
 
 		// Now try checking the site language.
-		$message = $this->getMessageForLang( $this->contLang, $lckey, $useDB, $alreadyTried );
+		$message = $this->getMessageForLang( $this->contLang, $lckey, $useDB, $alreadyTried, $source, $observe );
 		return $message;
 	}
 
@@ -1257,7 +1291,8 @@ class MessageCache implements LoggerAwareInterface {
 	 * @param bool[] &$alreadyTried Contains true for each language that has been tried already
 	 * @return string|false The message, or false if not found
 	 */
-	private function getMessageForLang( $lang, $lckey, $useDB, &$alreadyTried ) {
+	private function getMessageForLang( $lang, $lckey, $useDB, &$alreadyTried, ?array &$source, bool $observe ) {
+		$source = null;
 		$langcode = $lang->getCode();
 
 		// Try checking the database for the requested language
@@ -1265,9 +1300,8 @@ class MessageCache implements LoggerAwareInterface {
 			$uckey = $this->contLang->ucfirst( $lckey );
 
 			if ( !isset( $alreadyTried[$langcode] ) ) {
-				$message = $this->getMsgFromNamespace(
-					$this->getMessagePageName( $langcode, $uckey ),
-					$langcode
+				$message = $this->getMessageCandidate(
+					$this->getMessagePageName( $langcode, $uckey ), $langcode, $source, $observe
 				);
 				if ( $message !== false ) {
 					return $message;
@@ -1309,9 +1343,9 @@ class MessageCache implements LoggerAwareInterface {
 					continue;
 				}
 
-				$message = $this->getMsgFromNamespace(
+				$message = $this->getMessageCandidate(
 					// @phan-suppress-next-line PhanTypeMismatchArgumentNullable uckey is set when used
-					$this->getMessagePageName( $code, $uckey ), $code );
+					$this->getMessagePageName( $code, $uckey ), $code, $source, $observe );
 
 				if ( $message !== false ) {
 					return $message;
@@ -1327,6 +1361,16 @@ class MessageCache implements LoggerAwareInterface {
 		}
 
 		return $defaultMessage ?? false;
+	}
+
+	private function getMessageCandidate( $title, $code, ?array &$source, bool $observe ) {
+		$source = null;
+		if ( !$observe ) {
+			return $this->getMsgFromNamespace( $title, $code );
+		}
+		$result = $this->getMsgFromNamespaceWithRevisionWitness( $title, $code );
+		$source = $result['message'] === false ? null : $result['source'];
+		return $result['message'];
 	}
 
 	/**

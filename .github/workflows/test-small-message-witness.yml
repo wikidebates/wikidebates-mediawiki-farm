@@ -1,5 +1,5 @@
 {
-	"name": "TEST ONLY - small message revision witness",
+	"name": "TEST ONLY - interface message revision witness",
 	"on": {
 		"push": {
 			"branches": [
@@ -33,7 +33,7 @@
 				},
 				{
 					"name": "Lint exact code and install locked dependencies",
-					"run": "set -euo pipefail\nphp -l includes/language/MessageCache.php\nphp -l tests/phpunit/includes/language/MessageCacheTest.php\ncomposer install --no-interaction --prefer-dist --no-progress"
+					"run": "set -euo pipefail\nphp -l includes/language/MessageCache.php\nphp -l includes/Message/Message.php\nphp -l tests/phpunit/includes/language/MessageCacheTest.php\ncomposer install --no-interaction --prefer-dist --no-progress"
 				},
 				{
 					"name": "Install disposable SQLite MediaWiki",
@@ -41,7 +41,7 @@
 				},
 				{
 					"name": "Real MediaWiki database witness and message regressions",
-					"run": "set -euo pipefail\ncomposer phpunit -- tests/phpunit/includes/language/MessageCacheTest.php\nprintf '%s\\n' WD_SMALL_MESSAGE_WITNESS=PASS"
+					"run": "set -euo pipefail\ncomposer phpunit -- tests/phpunit/includes/language/MessageCacheTest.php\ncomposer phpunit -- tests/phpunit/includes/language/MessageTest.php\nprintf '%s\\n' WD_MESSAGE_RESOLUTION_WITNESS=PASS"
 				}
 			]
 		}

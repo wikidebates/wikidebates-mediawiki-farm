@@ -407,6 +407,92 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 	}
 
 	/**
+	 * The requested language is not necessarily the actual wiki source.
+	 */
+	public function testResolvedMessageRevisionWitness() {
+		$ru = $this->makePage( 'Wd-witness-fallback', 'ru', 'Russian witness&#32;' );
+		$de = $this->makePage( 'Wd-witness-fallback', 'de', 'German witness' );
+		$cache = $this->getServiceContainer()->getMessageCache();
+		$expectedRu = [
+			'pageid' => $ru->getPageId(),
+			'revision' => $ru->getId(),
+			'namespace' => NS_MEDIAWIKI,
+			'title' => 'Wd-witness-fallback/ru',
+		];
+		$expectedDe = [
+			'pageid' => $de->getPageId(),
+			'revision' => $de->getId(),
+			'namespace' => NS_MEDIAWIKI,
+			'title' => 'Wd-witness-fallback',
+		];
+		$used = '';
+		$this->assertSame( [ 'message' => 'Russian witness ', 'source' => $expectedRu ],
+			$cache->getWithRevisionWitness( 'wd-witness-fallback', true, 'ab', $used ) );
+		$this->assertSame( 'wd-witness-fallback', $used );
+		$this->assertSame( 'Russian witness ', $cache->get( 'wd-witness-fallback', true, 'ab' ) );
+		$this->assertSame( [ 'message' => 'German witness', 'source' => $expectedDe ],
+			$cache->getWithRevisionWitness( 'wd-witness-fallback', true, 'de' ) );
+
+		$missing = $cache->getWithRevisionWitness( 'wd-witness-not-existing', true, 'ab' );
+		$this->assertSame( [ 'message' => false, 'source' => null ], $missing );
+		$software = $cache->getWithRevisionWitness( 'go', false, 'en' );
+		$this->assertSame( $cache->get( 'go', false, 'en' ), $software['message'] );
+		$this->assertIsString( $software['message'] );
+		$this->assertNull( $software['source'] );
+
+		// A dynamic override can itself read more sources than its target.
+		$wrapped = TestingAccessWrapper::newFromObject( $cache );
+		$wrapped->messageKeyOverrides = [
+			'wd-witness-alias' => 'wd-witness-fallback',
+			'wd-witness-callable' => static fn () => 'wd-witness-fallback',
+		];
+		$this->assertSame( [ 'message' => 'Russian witness ', 'source' => $expectedRu ],
+			$cache->getWithRevisionWitness( 'wd-witness-alias', true, 'ab', $used ) );
+		$this->assertSame( 'wd-witness-fallback', $used );
+		$this->assertSame( [ 'message' => 'Russian witness ', 'source' => null ],
+			$cache->getWithRevisionWitness( 'wd-witness-callable', true, 'ab' ) );
+	}
+
+	public function testMemoizedMessageRevisionWitness() {
+		$ru = $this->makePage( 'Wd-witness-object', 'ru', 'Original object text' );
+		$de = $this->makePage( 'Wd-witness-object', 'de', 'German object text' );
+		$expected = [
+			'pageid' => $ru->getPageId(),
+			'revision' => $ru->getId(),
+			'namespace' => NS_MEDIAWIKI,
+			'title' => 'Wd-witness-object/ru',
+		];
+		$message = ( new \MediaWiki\Message\Message( [
+			'wd-witness-object-missing', 'wd-witness-object',
+		] ) )->inLanguage( 'ab' );
+		// Initial ordinary formatting must retain the witness.
+		$this->assertSame( 'Original object text', $message->plain() );
+		$this->assertSame( $expected, $message->getRawRevisionWitness() );
+		$new = $this->makePage( 'Wd-witness-object', 'ru', 'Updated object text' );
+		$this->assertSame( 'Original object text', $message->plain() );
+		$this->assertSame( $expected, $message->getRawRevisionWitness() );
+		$this->assertSame( $expected, ( clone $message )->getRawRevisionWitness() );
+
+		$fresh = ( new \MediaWiki\Message\Message( 'wd-witness-object' ) )->inLanguage( 'ab' );
+		$this->assertSame( 'Updated object text', $fresh->plain() );
+		$this->assertSame( array_replace( $expected, [ 'revision' => $new->getId() ] ),
+			$fresh->getRawRevisionWitness() );
+
+		$message->inLanguage( 'de' );
+		$this->assertSame( 'German object text', $message->plain() );
+		$this->assertSame( [
+			'pageid' => $de->getPageId(), 'revision' => $de->getId(),
+			'namespace' => NS_MEDIAWIKI, 'title' => 'Wd-witness-object',
+		], $message->getRawRevisionWitness() );
+		$message->useDatabase( false );
+		$this->assertNull( $message->getRawRevisionWitness() );
+
+		$restored = unserialize( serialize( $fresh ) );
+		$this->assertSame( 'Updated object text', $restored->plain() );
+		$this->assertSame( $fresh->getRawRevisionWitness(), $restored->getRawRevisionWitness() );
+	}
+
+	/**
 	 * @dataProvider provideIsMainCacheable
 	 * @param string|null $code The language code
 	 * @param string $message The message key

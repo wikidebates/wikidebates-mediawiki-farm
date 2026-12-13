@@ -24,8 +24,18 @@ retains it even after an ordinary, non-observing lookup. Legacy strings
 are still readable but unknown. Tests exercise cold DB, server, WAN and
 process paths, including old bytes after a later real edit.
 
+The selected raw message can now carry its exact original wiki revision
+through native language fallback and key aliases. Callable overrides,
+software values, absent or unproved sources remain unknown. Native
+Message objects retain the selected raw witness alongside their memoized
+text, including after a later edit; a language or DB-mode change clears
+it. Serialization does not add a witness to the existing wire format.
+Custom Message/MessageCache classes keep their ordinary text API.
+This observation describes the selected raw string only, not all control
+decisions, transformations or formatted parameter values.
+
 Limitations: this increment does not prove hook-defined
-values, fallback resolution as a whole, parser transformations, cached
+values, complete fallback/control-flow dependencies, parser transformations, cached
 ParserOutput, sidebar or SiteNotice composites. It does not collect every
 source used by rendering, attest public visibility at replay, or authorize
 class publication. Measure blob growth and regeneration/rollback behavior
