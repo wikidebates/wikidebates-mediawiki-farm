@@ -1,0 +1,78 @@
+{
+	"name": "TEST ONLY - native message map inventory cost 398",
+	"on": {
+		"push": {
+			"branches": [
+				"test/message-cache-small-witness-398"
+			],
+			"paths": [
+				"tests/ci/wd-map-inventory-study/**",
+				".github/workflows/test-map-inventory-study-398.yml"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"study": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 20,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"path": "harness",
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"ref": "cb2b7e6afd487be409bd7511f8d5a37410435ce2",
+						"path": "baseline",
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"ref": "4d0d180c8e48de4f934bd3b2f877498c611dabfd",
+						"path": "experiment",
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, pdo_sqlite, sqlite3, curl",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Install matched disposable wikis and identical counters",
+					"run": "set -euo pipefail\ntest \"$(git -C baseline rev-parse HEAD)\" = cb2b7e6afd487be409bd7511f8d5a37410435ce2\ntest \"$(git -C experiment rev-parse HEAD)\" = 4d0d180c8e48de4f934bd3b2f877498c611dabfd\ncmp baseline/composer.lock experiment/composer.lock\nharness=\"$PWD/harness/tests/ci/wd-map-inventory-study\"\nmkdir -p \"$RUNNER_TEMP/wd-map-results\"\nfor side in baseline experiment; do\n\tpython3 \"$harness/compare.py\" instrument \"$side\"\n\tcp \"$harness/WdMessageMapInventoryBenchmarkTest.php\" \"$side/tests/phpunit/includes/language/\"\n\t(\n\t\tcd \"$side\"\n\t\tphp -l includes/libs/rdbms/database/Database.php\n\t\tphp -l includes/language/MessageCache.php\n\t\tphp -l tests/phpunit/includes/language/WdMessageMapInventoryBenchmarkTest.php\n\t\tcomposer install --no-interaction --prefer-dist --no-progress\n\t\ttest ! -e LocalSettings.php\n\t\tmkdir -p \"$RUNNER_TEMP/wd-map-db-$side\"\n\t\tphp maintenance/run.php install --server=http://127.0.0.1:8080 --dbtype sqlite --dbpath=\"$RUNNER_TEMP/wd-map-db-$side\" --scriptpath= --pass test-only-password 'Message map lab' Admin\n\t)\ndone"
+				},
+				{
+					"name": "Paired measurements AB then BA",
+					"run": "set -euo pipefail\nrun_pair() {\n\tlocal pair=\"$1\"\n\tshift\n\tfor side in \"$@\"; do\n\t\t(\n\t\t\tcd \"$side\"\n\t\t\texport WD_MAP_REPORT=\"$RUNNER_TEMP/wd-map-results/$side-$pair.jsonl\"\n\t\t\ttest ! -e \"$WD_MAP_REPORT\"\n\t\t\tcomposer phpunit -- tests/phpunit/includes/language/WdMessageMapInventoryBenchmarkTest.php\n\t\t)\n\tdone\n}\nrun_pair 1 baseline experiment\nrun_pair 2 experiment baseline\npython3 harness/tests/ci/wd-map-inventory-study/compare.py compare \"$RUNNER_TEMP/wd-map-results\""
+				},
+				{
+					"uses": "actions/upload-artifact@v4",
+					"if": "always()",
+					"with": {
+						"name": "wd-map-inventory-study-398",
+						"path": "${{ runner.temp }}/wd-map-results/",
+						"if-no-files-found": "warn",
+						"retention-days": 7
+					}
+				}
+			]
+		}
+	}
+}
