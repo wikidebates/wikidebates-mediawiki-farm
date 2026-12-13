@@ -1,0 +1,81 @@
+{
+	"name": "TEST ONLY - first page render performance gate 398",
+	"on": {
+		"push": {
+			"branches": [
+				"test/message-cache-small-witness-398"
+			],
+			"paths": [
+				".github/workflows/test-first-render-cost-398.yml",
+				"tests/ci/wd-first-render-cost/**"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"concurrency": {
+		"group": "${{ github.workflow }}-${{ github.ref }}",
+		"cancel-in-progress": true
+	},
+	"jobs": {
+		"http": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 45,
+			"strategy": {
+				"fail-fast": false,
+				"matrix": {
+					"language": [
+						"fr",
+						"en"
+					]
+				}
+			},
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false,
+						"path": "harness"
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, pdo_sqlite, sqlite3, mysqli, curl",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Verify exact installed and experimental checkouts with identical dependencies",
+					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact baseline https://github.com/wikidebates/wikidebates-mediawiki-farm.git fcb3bc127e2d4f326ddd4ff36881f399ff2231a7\ncheckout_exact experiment https://github.com/wikidebates/wikidebates-mediawiki-farm.git 5d599a951dc07df20e9169ff8d2ea5ab99d7167f\ncmp baseline/composer.lock experiment/composer.lock\nfor path in skins/Vector extensions/MobileFrontend extensions/Wikidebates; do\n\ttest \"$(git -C baseline ls-tree HEAD \"$path\" | awk '{print $3}')\" = \"$(git -C experiment ls-tree HEAD \"$path\" | awk '{print $3}')\"\ndone\nfor side in baseline experiment; do\n\t(\n\t\tcd \"$side\"\n\t\tcheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\n\t\t# The private fork cannot be fetched by a public PR runner.\n\t\t# Exact private-fork HTTP validation runs separately inside its own repository.\n\t\tcheckout_exact skins/MinervaNeue https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git 3e1384140e74b1c17d1286dd0f021f25819bb057\n\t\tcheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\n\t\tcheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"$(git ls-tree HEAD extensions/Wikidebates | awk '{print $3}')\"\n\t\ttest \"$(git -C extensions/Wikidebates rev-parse HEAD)\" = eadfe0fed3adaba822fb92c20c168964aab71fb7\n\t\tprintf 'Farm: %s\\n' \"$(git rev-parse HEAD)\"\n\t)\ndone"
+				},
+				{
+					"name": "Install exact farm Composer dependencies",
+					"run": "set -euo pipefail\nfor side in baseline experiment; do\n\t( cd \"$side\" && composer install --no-interaction --prefer-dist --no-progress )\ndone"
+				},
+				{
+					"name": "Paired first-render comparisons on fresh disposable graph fixtures",
+					"env": {
+						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
+					},
+					"run": "set -euo pipefail\nexport WD_COLD_HARNESS=\"$PWD/harness/tests/ci/wd-first-render-cost\"\nresult=\"$RUNNER_TEMP/wd-first-render-$WD_GRAPH_HTTP_LANGUAGE\"\nmkdir -p \"$result\"\n# Patch the two disposable checkouts only once; each fixture invocation\n# has a new database, temporary directory and loopback server.\n# Restore original tracked source files before the next fixture so the\n# exact-match instrumentation is applied once per run.\nrun_pair() {\n\tlocal pair=\"$1\"\n\tshift\n\tfor side in \"$@\"; do\n\t\t(\n\t\t\tcd \"$side\"\n\t\t\texport WD_COLD_LOG=\"$result/$side-$pair.log\"\n\t\t\tbash \"$WD_COLD_HARNESS/run.sh\"\n\t\t\tgit restore -- includes/parser/ParserCache.php includes/libs/rdbms/database/Database.php\n\t\t\tgit -C extensions/Wikidebates restore -- tests/argumentGraphRecentDebates.php tests/argumentGraphHttpLab.php tests/argumentGraphHttpSettings.php tests/argumentGraphHttpRouter.php\n\t\t)\n\tdone\n}\nrun_pair 1 baseline experiment\nrun_pair 2 experiment baseline\nrun_pair 3 baseline experiment\nrun_pair 4 experiment baseline\npython3 \"$WD_COLD_HARNESS/compare.py\" \"$result\" \"$WD_GRAPH_HTTP_LANGUAGE\""
+				},
+				{
+					"name": "Retain HTTP measurements and diagnostics",
+					"if": "${{ always() }}",
+					"uses": "actions/upload-artifact@v7.0.2",
+					"with": {
+						"name": "wd-first-render-cost-${{ matrix.language }}",
+						"path": "${{ runner.temp }}/wd-first-render-${{ matrix.language }}/",
+						"if-no-files-found": "warn"
+					}
+				}
+			],
+			"name": "first-render-cost (${{ matrix.language }})"
+		}
+	}
+}
