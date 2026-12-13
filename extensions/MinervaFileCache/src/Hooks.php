@@ -64,7 +64,7 @@ class Hooks {
 		$indirect = false;
 		try {
 			$policy = \MediaWiki\Extension\Wikidebates\Reading\FileReplayPolicy::class;
-			$indirect = $title->getNamespace() === NS_MAIN &&
+			$indirect = $title->canExist() &&
 				is_callable([$policy, 'indirectEnabled']) && $policy::indirectEnabled();
 		} catch (\Throwable $e) {
 			self::logFailure('indirect-policy', $e);
