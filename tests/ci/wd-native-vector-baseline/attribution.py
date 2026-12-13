@@ -29,7 +29,7 @@ replace("includes/libs/rdbms/database/Database.php",
 	"$GLOBALS['wdNativeVectorBench']['sql_attempts']++;",
 	"""$GLOBALS['wdNativeVectorBench']['sql_attempts']++;
 			$caller = preg_match('/\\A[A-Za-z0-9_\\\\\\\\:.-]{1,200}\\z/D', $fname) ? $fname : 'other';
-			$key = $caller . '|' . $sql->getVerb() . '|' . $this->getReferenceRole();
+			$key = $caller . '|' . $sql->getVerb();
 			$GLOBALS['wdNativeVectorBench']['sql_callers'][$key] =
 				($GLOBALS['wdNativeVectorBench']['sql_callers'][$key] ?? 0) + 1;""")
 replace(tests + "argumentGraphHttpRouter.php",
