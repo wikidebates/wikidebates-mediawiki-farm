@@ -43,6 +43,7 @@ use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\ParserOutput;
 use MediaWiki\Parser\ParserOutputLinkTypes;
 use MediaWiki\Revision\RevisionRecord;
+use MediaWiki\Revision\RevisionStore;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\StubObject\StubObject;
 use MediaWiki\StubObject\StubUserLang;
@@ -95,6 +96,17 @@ class MessageCache implements LoggerAwareInterface {
 	// Isolate the experimental cache format from older workers and rollback
 	// readers. The native invalidation check key and locks are unchanged.
 	private const WITNESS_CACHE_KEY = 'wd-message-witness-v1';
+	private const INDIVIDUAL_WITNESS_CACHE_KEY = 'wd-message-witness-negative-v1';
+	// These are diagnostic outcomes of the original lookup, not
+	// authorization or a proof of primary-database nonexistence.
+	private const NEGATIVE_MESSAGE_REASONS = [
+		'message-lookup-no-page-id' => true,
+		'message-lookup-no-latest-id' => true,
+		'message-lookup-revision-row-missing' => true,
+		'message-lookup-unproved' => true,
+		'message-content-unavailable' => true,
+		'message-main-map-miss-unproved' => true,
+	];
 	// NUL cannot occur in a valid MediaWiki page title.
 	private const REVISION_WITNESSES = "\0wd-message-revision-witness-v1";
 
@@ -111,6 +123,12 @@ class MessageCache implements LoggerAwareInterface {
 		'localisation-json-current-generation' => true,
 		'localisation-origin-unproved' => true,
 		'message-candidate-absence-unproved' => true,
+		'message-lookup-no-page-id' => true,
+		'message-lookup-no-latest-id' => true,
+		'message-lookup-revision-row-missing' => true,
+		'message-lookup-unproved' => true,
+		'message-content-unavailable' => true,
+		'message-main-map-miss-unproved' => true,
 		'message-revision-unproved' => true,
 		'message-not-found' => true,
 		'message-cache-disabled' => true,
@@ -1510,6 +1528,7 @@ class MessageCache implements LoggerAwareInterface {
 	private function getMsgFromNamespaceInternal( $title, $code, ?array &$source, bool $observe ) {
 		$source = null;
 		$witness = null;
+		$negativeReason = null;
 		if ( $title === self::REVISION_WITNESSES ) {
 			return false;
 		}
@@ -1529,7 +1548,10 @@ class MessageCache implements LoggerAwareInterface {
 				}
 				return substr( $entry, 1 );
 			} elseif ( $entry === '!NONEXISTENT' ) {
-				// The text might be '-' or missing due to some data loss
+				// The legacy marker alone says nothing about the cause.
+				if ( $observe ) {
+					$this->observeCachedNegativeMessage( $code, $title );
+				}
 				return false;
 			}
 			$this->forgetMessageWitness( $code, $title );
@@ -1539,7 +1561,8 @@ class MessageCache implements LoggerAwareInterface {
 				$title,
 				$code,
 				$this->cache->getField( $code, 'HASH' ),
-				$witness
+				$witness,
+				$negativeReason
 			);
 		} else {
 			$this->forgetMessageWitness( $code, $title );
@@ -1552,22 +1575,26 @@ class MessageCache implements LoggerAwareInterface {
 					$title,
 					$code,
 					$this->cache->getField( $code, 'HASH' ),
-					$witness
+					$witness,
+					$negativeReason
 				);
+			} else {
+				$negativeReason = 'message-main-map-miss-unproved';
 			}
 			if ( $entry === null || substr( $entry, 0, 1 ) !== ' ' ) {
 				// Message does not have a MediaWiki page definition; try hook handlers
 				$message = false;
 				// @phan-suppress-next-line PhanTypeMismatchArgument Type mismatch on pass-by-ref args
-				if ( self::revisionObservationActive() &&
-					$this->observationHookContainer->isRegistered( 'MessagesPreLoad' ) ) {
-					self::recordObservationReason( 'message-preload-hook' );
+				$hook = $this->observationHookContainer->isRegistered( 'MessagesPreLoad' );
+				if ( $observe ) {
+					self::observeNegativeMessageReason( $negativeReason, $hook );
 				}
 				$this->hookRunner->onMessagesPreLoad( $title, $message, $code );
 				if ( $message !== false ) {
 					$this->cache->setField( $code, $title, ' ' . $message );
 				} else {
 					$this->cache->setField( $code, $title, '!NONEXISTENT' );
+					$this->rememberNegativeMessage( $code, $title, $negativeReason, $hook );
 				}
 
 				return $message;
@@ -1596,8 +1623,46 @@ class MessageCache implements LoggerAwareInterface {
 		}
 
 		$this->cache->setField( $code, $title, '!NONEXISTENT' );
+		$this->rememberNegativeMessage( $code, $title, $negativeReason, false );
+		if ( $observe ) {
+			self::observeNegativeMessageReason( $negativeReason, false );
+		}
 
 		return false;
+	}
+
+	/**
+	 * Keep the original negative reason with the existing process marker.
+	 * replace()/refresh() already clear that title's witness metadata.
+	 */
+	private function rememberNegativeMessage( string $code, string $title, ?string $reason, bool $hook ): void {
+		if ( $reason !== null || $hook ) {
+			$this->rememberMessageWitness( $code, $title, [ 'negative' => $reason, 'hook' => $hook ] );
+		}
+	}
+
+	private static function observeNegativeMessageReason( ?string $reason, bool $hook ): void {
+		if ( $reason !== null && isset( self::NEGATIVE_MESSAGE_REASONS[$reason] ) ) {
+			self::recordObservationReason( $reason );
+		}
+		if ( $hook ) {
+			self::recordObservationReason( 'message-preload-hook' );
+		}
+	}
+
+	private function observeCachedNegativeMessage( string $code, string $title ): void {
+		if ( $this->cache->getField( $code, 'VERSION' ) !== MSG_CACHE_VERSION ) {
+			return;
+		}
+		$map = $this->cache->getField( $code, self::REVISION_WITNESSES );
+		$metadata = is_array( $map ) ? ( $map[$title] ?? null ) : null;
+		if ( is_array( $metadata ) && count( $metadata ) === 2 &&
+			array_key_exists( 'negative', $metadata ) &&
+			( $metadata['negative'] === null ||
+				( is_string( $metadata['negative'] ) && isset( self::NEGATIVE_MESSAGE_REASONS[$metadata['negative']] ) ) ) &&
+			is_bool( $metadata['hook'] ?? null ) ) {
+			self::observeNegativeMessageReason( $metadata['negative'], $metadata['hook'] );
+		}
 	}
 
 	/**
@@ -1909,11 +1974,13 @@ class MessageCache implements LoggerAwareInterface {
 	 * @param string $code
 	 * @param string $hash
 	 * @param array|null &$witness Original revision metadata, or unknown
+	 * @param string|null &$negativeReason Original diagnostic outcome, or unknown
 	 * @return string|false Either " <MESSAGE>", "!NONEXISTENT", or failure
 	 */
-	private function loadCachedMessagePageEntry( $dbKey, $code, $hash, ?array &$witness ) {
+	private function loadCachedMessagePageEntry( $dbKey, $code, $hash, ?array &$witness, ?string &$negativeReason = null ) {
 		$fname = __METHOD__;
 		$witness = null;
+		$negativeReason = null;
 		$payload = $this->srvCache->getWithSetCallback(
 			$this->bigMessageServerCacheKey( $hash, $dbKey ),
 			BagOStuff::TTL_HOUR,
@@ -1930,13 +1997,24 @@ class MessageCache implements LoggerAwareInterface {
 						$title = Title::makeTitle( NS_MEDIAWIKI, $dbKey );
 						// Injecting RevisionStore breaks installer since it
 						// instantiates MessageCache before DB.
-						$revision = MediaWikiServices::getInstance()
-							->getRevisionLookup()
-							->getKnownCurrentRevision( $title );
+						$lookup = MediaWikiServices::getInstance()->getRevisionLookup();
+						$reason = 'message-lookup-unproved';
+						if ( get_class( $lookup ) === RevisionStore::class ) {
+							$result = $lookup->getKnownCurrentRevisionWithLookupStatus( $title );
+							$revision = $result['revision'];
+							$reason = match ( $result['status'] ) {
+								'no-page-id' => 'message-lookup-no-page-id',
+								'no-latest-id' => 'message-lookup-no-latest-id',
+								'revision-row-missing' => 'message-lookup-revision-row-missing',
+								default => 'message-lookup-unproved',
+							};
+						} else {
+							$revision = $lookup->getKnownCurrentRevision( $title );
+						}
 						if ( !$revision ) {
-							// The wiki doesn't have a local override page. Cache absence with normal TTL.
-							// When overrides are created, self::replace() takes care of the cache.
-							return '!NONEXISTENT';
+							// Preserve native TTL and negative text semantics. Do not
+							// claim that every false result means no override page.
+							return [ 'entry' => '!NONEXISTENT', 'negative' => $reason ];
 						}
 						$content = $revision->getContent( SlotRecord::MAIN );
 						if ( $content ) {
@@ -1954,7 +2032,7 @@ class MessageCache implements LoggerAwareInterface {
 							// Possibly a temporary loading failure.
 							$ttl = 5;
 
-							return '!NONEXISTENT';
+							return [ 'entry' => '!NONEXISTENT', 'negative' => 'message-content-unavailable' ];
 						}
 
 						$entry = ' ' . $message;
@@ -1971,6 +2049,14 @@ class MessageCache implements LoggerAwareInterface {
 		// ordinary text behavior, but do not grant any source authority.
 		if ( is_string( $payload ) ) {
 			return $payload;
+		}
+		if ( is_array( $payload ) && ( $payload['entry'] ?? null ) === '!NONEXISTENT' ) {
+			if ( count( $payload ) === 2 && is_string( $payload['negative'] ?? null ) &&
+				isset( self::NEGATIVE_MESSAGE_REASONS[$payload['negative']] ) &&
+				$payload['negative'] !== 'message-main-map-miss-unproved' ) {
+				$negativeReason = $payload['negative'];
+			}
+			return '!NONEXISTENT';
 		}
 		if ( !is_array( $payload ) || !is_string( $payload['entry'] ?? null ) ||
 			!str_starts_with( $payload['entry'], ' ' ) ) {
@@ -2224,10 +2310,10 @@ class MessageCache implements LoggerAwareInterface {
 	 * @return string
 	 */
 	private function bigMessageCacheKey( $hash, $title ) {
-		return $this->wanCache->makeKey( 'messages-big', $hash, $title, self::WITNESS_CACHE_KEY );
+		return $this->wanCache->makeKey( 'messages-big', $hash, $title, self::INDIVIDUAL_WITNESS_CACHE_KEY );
 	}
 
 	private function bigMessageServerCacheKey( $hash, $title ) {
-		return $this->srvCache->makeKey( 'messages-big', $hash, $title, self::WITNESS_CACHE_KEY );
+		return $this->srvCache->makeKey( 'messages-big', $hash, $title, self::INDIVIDUAL_WITNESS_CACHE_KEY );
 	}
 }

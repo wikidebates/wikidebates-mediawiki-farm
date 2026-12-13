@@ -409,6 +409,95 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 	/**
 	 * The requested language is not necessarily the actual wiki source.
 	 */
+	public function testOriginalNegativeMessageLookupDiagnostics() {
+		$services = $this->getServiceContainer();
+		$cache = $services->getMessageCache();
+		$wrapped = TestingAccessWrapper::newFromObject( $cache );
+		$wrapped->srvCache = new HashBagOStuff();
+		$wrapped->wanCache = new WANObjectCache( [ 'cache' => new HashBagOStuff() ] );
+		$this->clearHook( 'MessagesPreLoad' );
+		$title = 'Wd-negative-witness';
+		$lookup = $services->getRevisionLookup();
+		$this->assertSame( \MediaWiki\Revision\RevisionStore::class, get_class( $lookup ) );
+		$result = $lookup->getKnownCurrentRevisionWithLookupStatus( Title::makeTitle( NS_MEDIAWIKI, $title ) );
+		$this->assertSame( [ 'revision' => false, 'status' => 'no-page-id' ], $result );
+		$snapshot = $wrapped->loadFromDB( 'de' );
+		$snapshot['HASH'] = md5( 'negative-witness-original' );
+		$wrapped->cache->set( 'de', $snapshot );
+		$wrapped->cacheVolatile = [ 'de' => false ];
+		$serverKey = $wrapped->bigMessageServerCacheKey( $snapshot['HASH'], $title );
+		$wanKey = $wrapped->bigMessageCacheKey( $snapshot['HASH'], $title );
+		$observe = static fn () => MessageCache::captureRevisionObservations(
+			static fn () => $cache->getMsgFromNamespace( $title, 'de' )
+		);
+		$cold = $observe();
+		$this->assertFalse( $cold['value'] );
+		$this->assertTrue( $cold['observations']['unresolved'] );
+		$this->assertContains( 'message-lookup-no-page-id', $cold['observations']['reasons'] );
+		$this->assertSame( $cold, $observe(), 'process hit retains original reason' );
+		$payload = [ 'entry' => '!NONEXISTENT', 'negative' => 'message-lookup-no-page-id' ];
+		$this->assertSame( $payload, $wrapped->srvCache->get( $serverKey ) );
+		$this->assertSame( $payload, $wrapped->wanCache->get( $wanKey ) );
+
+		// Historical negative values remain negative after the page is
+		// created; the historical reason does not assert current absence.
+		$created = $this->makePage( $title, 'de', 'New actual override' );
+		$this->assertSame( 'New actual override', $cache->getMsgFromNamespace( $title, 'de' ) );
+		$actual = $lookup->getKnownCurrentRevisionWithLookupStatus( Title::makeTitle( NS_MEDIAWIKI, $title ) );
+		$this->assertSame( 'revision-row', $actual['status'] );
+		$this->assertSame( $created->getId(), $actual['revision']->getId() );
+		$wrapped->cache->set( 'de', $snapshot );
+		$this->assertSame( $cold, $observe(), 'original server-cache hit' );
+		$wrapped->srvCache->delete( $serverKey );
+		$wrapped->cache->set( 'de', $snapshot );
+		$this->assertSame( $cold, $observe(), 'original WAN-cache hit' );
+
+		// Legacy negatives and malformed metadata must not acquire a
+		// new positive classification from the page's present state.
+		foreach ( [ '!NONEXISTENT', [ 'entry' => '!NONEXISTENT', 'negative' => 'invalid' ] ] as $legacy ) {
+			$wrapped->srvCache->set( $serverKey, $legacy );
+			$wrapped->cache->set( 'de', $snapshot );
+			$unknown = $observe();
+			$this->assertFalse( $unknown['value'] );
+			$this->assertTrue( $unknown['observations']['unresolved'] );
+			$this->assertArrayNotHasKey( 'reasons', $unknown['observations'] );
+			$this->assertSame( $unknown, $observe() );
+		}
+
+		// A cache miss for a known software key is not a native
+		// individual page lookup and must remain unproved.
+		$wrapped->cache->set( 'de', $snapshot );
+		$software = MessageCache::captureRevisionObservations(
+			static fn () => $cache->getMsgFromNamespace( 'Go', 'de' )
+		);
+		$this->assertFalse( $software['value'] );
+		$this->assertContains( 'message-main-map-miss-unproved', $software['observations']['reasons'] );
+		$this->assertTrue( $software['observations']['unresolved'] );
+	}
+
+	public function testNegativeMessageHookReasonSurvivesProcessHit() {
+		$cache = $this->getServiceContainer()->getMessageCache();
+		$wrapped = TestingAccessWrapper::newFromObject( $cache );
+		$wrapped->srvCache = new HashBagOStuff();
+		$wrapped->wanCache = new WANObjectCache( [ 'cache' => new HashBagOStuff() ] );
+		$calls = 0;
+		$this->setTemporaryHook( 'MessagesPreLoad', static function () use ( &$calls ) {
+			$calls++;
+		} );
+		$wrapped->cache->set( 'de', $wrapped->loadFromDB( 'de' ) );
+		$observe = static fn () => MessageCache::captureRevisionObservations(
+			static fn () => $cache->getMsgFromNamespace( 'Wd-negative-hook', 'de' )
+		);
+		$cold = $observe();
+		$this->assertFalse( $cold['value'] );
+		$this->assertContains( 'message-preload-hook', $cold['observations']['reasons'] );
+		$this->assertTrue( $cold['observations']['unresolved'] );
+		$this->assertSame( 1, $calls );
+		$this->clearHook( 'MessagesPreLoad' );
+		$this->assertSame( $cold, $observe() );
+		$this->assertSame( 1, $calls );
+	}
+
 	public function testResolvedMessageRevisionWitness() {
 		$ru = $this->makePage( 'Wd-witness-fallback', 'ru', 'Russian witness&#32;' );
 		$de = $this->makePage( 'Wd-witness-fallback', 'de', 'German witness' );

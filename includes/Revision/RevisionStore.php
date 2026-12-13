@@ -2956,10 +2956,32 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @return RevisionRecord|false Returns false if missing
 	 */
 	public function getKnownCurrentRevision( PageIdentity $page, $revId = 0 ) {
+		$status = 'unproved';
+		return $this->getKnownCurrentRevisionInternal( $page, $revId, $status );
+	}
+
+	/**
+	 * Diagnostic status from the actual native lookup, not a second query.
+	 * No-page-id describes what this lookup observed, not authoritative
+	 * nonexistence on the primary or the absence of all render sources.
+	 *
+	 * @internal TEST ONLY
+	 * @return array{revision:RevisionRecord|false,status:string}
+	 */
+	public function getKnownCurrentRevisionWithLookupStatus( PageIdentity $page, $revId = 0 ): array {
+		$status = 'unproved';
+		$revision = get_class( $this ) === self::class
+			? $this->getKnownCurrentRevisionInternal( $page, $revId, $status )
+			: $this->getKnownCurrentRevision( $page, $revId );
+		return [ 'revision' => $revision, 'status' => $status ];
+	}
+
+	private function getKnownCurrentRevisionInternal( PageIdentity $page, $revId, string &$status ) {
 		$db = $this->getReplicaConnection();
 		$revIdPassed = $revId;
 		$pageId = $this->getArticleId( $page );
 		if ( !$pageId ) {
+			$status = 'no-page-id';
 			return false;
 		}
 
@@ -2975,6 +2997,7 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 		}
 
 		if ( !$revId ) {
+			$status = 'no-latest-id';
 			$this->logger->warning(
 				'No latest revision known for page {page} even though it exists with page ID {page_id}', [
 					'page' => $page->__toString(),
@@ -3013,8 +3036,10 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 				'rev_id_requested' => $revIdPassed,
 			] );
 
+			$status = 'revision-row';
 			return $this->newRevisionFromRow( $row, 0, $title, $fromCache );
 		} else {
+			$status = 'revision-row-missing';
 			return false;
 		}
 	}

@@ -111,3 +111,19 @@ already contains its selected source; only overflow requires separately
 restoring that source. The persistent MessageCache digest is unchanged.
 The native fallback uses its internal output reference directly. Recompare
 against da6de295 on the same runner, including diagnostic identities.
+
+The second optimization (96c9b615) passed 255 native tests, one skipped,
+664 assertions and the paired benchmark with matching diagnostic identities.
+New Message objects and notices were 6.5% and 7.5% faster than da6de295.
+
+The next increment separates original negative lookup outcomes without
+changing the native false/text API or adding SQL: RevisionStore reports
+whether the existing lookup had no page ID, no latest ID or no revision
+row. MessageCache retains the original diagnostic outcome with individual
+negative values in a separately versioned key, including a distinction from
+content load failure. Process negatives retain a registered preload hook
+marker, even after the hook is removed. Main map misses, legacy strings,
+malformed metadata, unreviewed hooks and custom lookups remain unproved.
+No-page-id is only the observation of the original native lookup, not proof
+of current primary-database absence. All negative reasons remain unresolved;
+this is a prerequisite for qualification, not a grant of file authority.
