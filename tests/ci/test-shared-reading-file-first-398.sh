@@ -11,7 +11,7 @@ test ! -e LocalSettings.php
 test -f extensions/Wikidebates/tests/argumentGraphHttpRouter.php
 test -f extensions/MinervaFileCache/extension.json
 # The candidate Core is explicit in this isolated test, never a deployment.
-expected_core="2a5c617ac8296ddb6bef3bda295c25a76b4376f2"
+expected_core="2d16882fff0712d480dfcfa4acd639d37b3bf657"
 [[ "$expected_core" =~ ^[0-9a-f]{40}$ ]]
 test "$(git -C extensions/Wikidebates rev-parse HEAD)" = "$expected_core"
 lab="$(mktemp -d /tmp/wikidebates-lab-XXXXXXXX)"
