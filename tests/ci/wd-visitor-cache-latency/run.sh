@@ -49,5 +49,5 @@ python3 tests/ci/wd-visitor-cache-latency/instrument.py "$PWD"
 for file in includes/parser/ParserCache.php includes/libs/rdbms/database/Database.php extensions/Wikidebates/tests/argumentGraphRecentDebates.php extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wikidebates/tests/argumentGraphHttpRouter.php extensions/Wikidebates/tests/argumentGraphHttpSettings.php; do
 	php -l "$file"
 done
-WD_TEST_COLD_RENDER_COST=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/wd-visitor-$WD_GRAPH_HTTP_LANGUAGE-$WD_TEST_VISITOR_DEVICE.log"
-grep -Fxq WD_VISITOR_CACHE_LATENCY=PASS "$RUNNER_TEMP/wd-visitor-$WD_GRAPH_HTTP_LANGUAGE-$WD_TEST_VISITOR_DEVICE.log"
+WD_TEST_COLD_RENDER_COST=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/wd-connected-$WD_GRAPH_HTTP_LANGUAGE-$WD_TEST_VISITOR_DEVICE.log"
+grep -Fxq WD_CONNECTED_CACHE_LATENCY=PASS "$RUNNER_TEMP/wd-connected-$WD_GRAPH_HTTP_LANGUAGE-$WD_TEST_VISITOR_DEVICE.log"
