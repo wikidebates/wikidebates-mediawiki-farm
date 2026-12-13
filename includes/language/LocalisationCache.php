@@ -83,6 +83,12 @@ class LocalisationCache {
 	private $logger;
 	/** @var HookRunner */
 	private $hookRunner;
+
+	private HookContainer $observationHookContainer;
+
+	// TEST ONLY: actual JSON selections from recaches executed by this
+	// instance. A value loaded from the persistent store is not upgraded.
+	private array $observedJsonMessageKeys = [];
 	/** @var callable[] See comment for parameter in constructor */
 	private $clearStoreCallbacks;
 	/** @var LanguageNameUtils */
@@ -346,6 +352,7 @@ class LocalisationCache {
 		$this->clearStoreCallbacks = $clearStoreCallbacks;
 		$this->langNameUtils = $langNameUtils;
 		$this->hookRunner = new HookRunner( $hookContainer );
+		$this->observationHookContainer = $hookContainer;
 
 		// Keep this separate from $this->options so that it can be mutable
 		$this->manualRecache = $options->get( 'manualRecache' );
@@ -425,6 +432,19 @@ class LocalisationCache {
 
 		// The source language should have been set, but to avoid a Phan error and to be double sure.
 		return [ $subitem, $this->sourceLanguage[$code][$key][$subkey] ?? $code ];
+	}
+
+	/**
+	 * Classify only the exact raw value already selected by the caller,
+	 * from an observed, hook-free JSON generation in this instance.
+	 * No file, database or localisation-store read is performed here.
+	 *
+	 * @internal This is not a completeness or replay assertion.
+	 */
+	public function isObservedJsonMessage( string $code, string $key, string $raw ): bool {
+		return get_class( $this ) === self::class &&
+			isset( $this->observedJsonMessageKeys[$code][$key] ) &&
+			( $this->data[$code]['messages'][$key] ?? null ) === $raw;
 	}
 
 	/**
@@ -1073,6 +1093,7 @@ class LocalisationCache {
 			throw new InvalidArgumentException( "Invalid language code requested" );
 		}
 		$this->recachedLangs[ $code ] = true;
+		unset( $this->observedJsonMessageKeys[$code] );
 
 		# Initial values
 		$initialData = array_fill_keys( self::ALL_KEYS, null );
@@ -1124,6 +1145,8 @@ class LocalisationCache {
 
 		# Load the localisation data for each fallback, then merge it into the full array
 		$allData = $initialData;
+		$observedJsonKeys = [];
+		$unreviewedHook = false;
 		foreach ( $codeSequence as $csCode ) {
 			$csData = $initialData;
 
@@ -1141,6 +1164,10 @@ class LocalisationCache {
 					$deps[] = new FileDependency( $fileName );
 				}
 			}
+
+			// These keys were populated by the actual JSON reads above.
+			// Subsequent native map merges only fill missing keys.
+			$csJsonKeys = array_fill_keys( array_keys( $csData['messages'] ?? [] ), true );
 
 			foreach ( $translationAliasesDirs as $dirs ) {
 				foreach ( (array)$dirs as $dir ) {
@@ -1201,12 +1228,16 @@ class LocalisationCache {
 			}
 
 			# Allow extensions an opportunity to adjust the data for this fallback
+			$unreviewedHook = $unreviewedHook ||
+				$this->observationHookContainer->isRegistered( 'LocalisationCacheRecacheFallback' );
 			$this->hookRunner->onLocalisationCacheRecacheFallback( $this, $csCode, $csData );
 
 			# Merge the data for this fallback into the final array
 			if ( $csCode === $code ) {
+				$observedJsonKeys = $csJsonKeys;
 				$allData = $csData;
 			} else {
+				$observedJsonKeys += array_diff_key( $csJsonKeys, $allData['messages'] ?? [] );
 				foreach ( self::ALL_KEYS as $key ) {
 					if ( !isset( $csData[$key] ) ) {
 						continue;
@@ -1259,7 +1290,15 @@ class LocalisationCache {
 		}
 		# Run hooks
 		$unused = true; // Used to be $purgeBlobs, removed in 1.34
+		$unreviewedHook = $unreviewedHook ||
+			$this->observationHookContainer->isRegistered( 'LocalisationCacheRecache' );
 		$this->hookRunner->onLocalisationCacheRecache( $this, $code, $allData, $unused );
+
+		// A handler that leaves identical bytes still does not establish
+		// provenance. Do not infer proof from the current hook registry.
+		if ( !$unreviewedHook && get_class( $this ) === self::class ) {
+			$this->observedJsonMessageKeys[$code] = $observedJsonKeys;
+		}
 
 		# Save to the process cache and register the items loaded
 		$this->data[$code] = $allData;
@@ -1342,6 +1381,7 @@ class LocalisationCache {
 		unset( $this->initialisedLangs[$code] );
 		unset( $this->shallowFallbacks[$code] );
 		unset( $this->sourceLanguage[$code] );
+		unset( $this->observedJsonMessageKeys[$code] );
 		unset( $this->coreDataLoaded[$code] );
 
 		foreach ( $this->shallowFallbacks as $shallowCode => $fbCode ) {

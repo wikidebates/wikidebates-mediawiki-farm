@@ -65,6 +65,23 @@ hooks remain unresolved. Test the original sidebar WAN/request-local
 paths and notice revisions after an edit and revert. No new cache
 tier or SQL reads are introduced by restoring observations.
 
+Diagnostic sets now carry a bounded vocabulary of observed reasons,
+preserved across nested scopes, JSON/ParserOutput, composite hits and
+memoized Message lookups (including earlier fallback attempts). No reason
+clears an unresolved flag. A raw localisation string is identified as an
+observed JSON selection only when the native recache in this same
+LocalisationCache instance read the winning JSON key, with no registered
+recache hooks. Subsequent PHP/alias merges do not override existing keys.
+Legacy persistent localisation values and hook-involved generations stay
+unproved; removing a hook does not upgrade historical values. No change
+to the native localisation storage format, no extra read on observation.
+This is deliberately a process-local experiment, not yet a persistent
+software-origin contract. It does not establish absence of a wiki
+override or full renderer provenance. Skin hooks are marked when a
+handler is registered, not merely when an empty hook is invoked.
+Tests cover same-byte recache with hook, old memoized Message, unloading,
+bounded reason union, restore and malformed reasons.
+
 Limitations: this increment does not prove hook-defined
 values, complete fallback/control-flow dependencies, parser transformations, cached
 ParserOutput, sidebar or SiteNotice provenance completeness. It does not collect every

@@ -1588,7 +1588,9 @@ abstract class Skin extends ContextSource {
 
 				// This hook may vary its behaviour by skin. Its arbitrary
 				// external sources are not attested by these diagnostics.
-				MessageCache::recordRevisionObservation( null );
+				if ( $this->getHookContainer()->isRegistered( 'SkinBuildSidebar' ) ) {
+					MessageCache::recordObservationReason( 'skin-hook' );
+				}
 				$this->getHookRunner()->onSkinBuildSidebar( $this, $bar );
 				return $bar;
 			} );
@@ -1636,7 +1638,9 @@ abstract class Skin extends ContextSource {
 
 		$sidebar['LANGUAGES'] = $this->getLanguages();
 		// Apply post-processing to the cached value
-		MessageCache::recordRevisionObservation( null );
+		if ( $this->getHookContainer()->isRegistered( 'SidebarBeforeOutput' ) ) {
+			MessageCache::recordObservationReason( 'skin-hook' );
+		}
 		$this->getHookRunner()->onSidebarBeforeOutput( $this, $sidebar );
 		return $sidebar;
 	}
@@ -1921,7 +1925,7 @@ abstract class Skin extends ContextSource {
 		// but cannot replace the original sources of the cached HTML.
 		$selection = MessageCache::captureRevisionObservations( function () use ( $name, $config ) {
 			if ( $name === 'default' ) {
-				MessageCache::recordRevisionObservation( null );
+				MessageCache::recordObservationReason( 'notice-config' );
 				$notice = $config->get( MainConfigNames::SiteNotice );
 				return [ 'render' => (bool)$notice, 'text' => $notice ?: false ];
 			}
@@ -1977,7 +1981,9 @@ abstract class Skin extends ContextSource {
 	public function getSiteNotice() {
 		$siteNotice = '';
 
-		MessageCache::recordRevisionObservation( null );
+		if ( $this->getHookContainer()->isRegistered( 'SiteNoticeBefore' ) ) {
+			MessageCache::recordObservationReason( 'skin-hook' );
+		}
 		if ( $this->getHookRunner()->onSiteNoticeBefore( $siteNotice, $this ) ) {
 			if ( $this->getUser()->isRegistered() ) {
 				$siteNotice = $this->getCachedNotice( 'sitenotice' );
@@ -2004,7 +2010,9 @@ abstract class Skin extends ContextSource {
 			}
 		}
 
-		MessageCache::recordRevisionObservation( null );
+		if ( $this->getHookContainer()->isRegistered( 'SiteNoticeAfter' ) ) {
+			MessageCache::recordObservationReason( 'skin-hook' );
+		}
 		$this->getHookRunner()->onSiteNoticeAfter( $siteNotice, $this );
 		if ( $this->getOptions()[ 'wrapSiteNotice' ] ) {
 			$siteNotice = Html::rawElement( 'div', [ 'id' => 'siteNotice' ], $siteNotice );

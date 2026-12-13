@@ -660,6 +660,77 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$this->assertFalse( MessageCache::revisionObservationActive() );
 	}
 
+	public function testLocalisationOriginObservedAtGeneration() {
+		$services = $this->getServiceContainer();
+		$lc = $services->getLocalisationCache();
+		$cache = $services->getMessageCache();
+		$lang = $services->getLanguageFactory()->getLanguage( 'en' );
+
+		$this->clearHook( 'LocalisationCacheRecacheFallback' );
+		$this->clearHook( 'LocalisationCacheRecache' );
+		$lc->recache( 'en' );
+		$raw = $lc->getSubitem( 'en', 'messages', 'go' );
+		$this->assertIsString( $raw );
+		$this->assertTrue( $lc->isObservedJsonMessage( 'en', 'go', $raw ) );
+		$this->assertFalse( $lc->isObservedJsonMessage( 'en', 'go', $raw . 'different' ) );
+		$original = ( new \MediaWiki\Message\Message( 'go' ) )->inLanguage( 'en' )->useDatabase( false );
+		$original->plain();
+		$result = MessageCache::captureRevisionObservations(
+			static fn () => $cache->get( 'go', false, $lang )
+		);
+		$this->assertSame( $raw, $result['value'] );
+		$this->assertContains( 'localisation-json-current-generation', $result['observations']['reasons'] );
+		// Classification of raw JSON is not complete render authority.
+		$this->assertTrue( $result['observations']['unresolved'] );
+
+		// Even a no-op handler makes a new generation unreviewed.
+		$this->setTemporaryHook( 'LocalisationCacheRecache', static function () {
+		} );
+		$lc->recache( 'en' );
+		$this->assertSame( $raw, $lc->getSubitem( 'en', 'messages', 'go' ) );
+		$this->assertFalse( $lc->isObservedJsonMessage( 'en', 'go', $raw ) );
+		$this->clearHook( 'LocalisationCacheRecache' );
+		$this->assertFalse( $lc->isObservedJsonMessage( 'en', 'go', $raw ) );
+		$result = MessageCache::captureRevisionObservations(
+			static fn () => $cache->get( 'go', false, $lang )
+		);
+		$this->assertContains( 'localisation-origin-unproved', $result['observations']['reasons'] );
+		$warm = MessageCache::captureRevisionObservations( static fn () => $original->plain() );
+		$this->assertContains( 'localisation-json-current-generation', $warm['observations']['reasons'] );
+		$this->assertNotContains( 'localisation-origin-unproved', $warm['observations']['reasons'] );
+
+		// Native storage format stays unchanged; a reload without observed
+		// generation never borrows the previous process marker.
+		$lc->unload( 'en' );
+		$this->assertFalse( $lc->isObservedJsonMessage( 'en', 'go', $raw ) );
+	}
+
+	public function testObservationReasonsSurviveMergeAndRestore() {
+		$set = MessageCache::captureRevisionObservations( static function () {
+			MessageCache::recordObservationReason( 'localisation-json-current-generation' );
+			MessageCache::captureRevisionObservations( static function () {
+				MessageCache::recordObservationReason( 'message-candidate-absence-unproved' );
+				MessageCache::recordObservationReason( 'message-candidate-absence-unproved' );
+			} );
+		} )['observations'];
+		$this->assertSame( [
+			'localisation-json-current-generation', 'message-candidate-absence-unproved',
+		], $set['reasons'] );
+		$this->assertTrue( $set['unresolved'] );
+		$merged = MessageCache::mergeRevisionObservationSets( $set, $set );
+		$this->assertSame( $set, $merged );
+		$restored = MessageCache::captureRevisionObservations( static function () use ( $merged ) {
+			MessageCache::restoreRevisionObservationSet( $merged );
+		} );
+		$this->assertSame( $set, $restored['observations'] );
+		$unknown = MessageCache::mergeRevisionObservationSets( [
+			'sources' => [], 'unresolved' => false, 'overflow' => false,
+			'reasons' => [ 'arbitrary external value' ],
+		] );
+		$this->assertSame( [ 'observation-format-unproved' ], $unknown['reasons'] );
+		$this->assertTrue( $unknown['unresolved'] );
+	}
+
 	/**
 	 * @dataProvider provideIsMainCacheable
 	 * @param string|null $code The language code

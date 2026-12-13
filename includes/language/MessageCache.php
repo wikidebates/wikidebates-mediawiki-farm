@@ -105,6 +105,26 @@ class MessageCache implements LoggerAwareInterface {
 	private const MAX_OBSERVED_REVISIONS = 2000;
 	private const MAX_OBSERVATION_DEPTH = 8;
 	private static array $revisionObservationScopes = [];
+	// Fixed vocabulary only: never retain arbitrary message text, keys,
+	// titles or hook-supplied diagnostic strings in this dimension.
+	private const OBSERVATION_REASONS = [
+		'localisation-json-current-generation',
+		'localisation-origin-unproved',
+		'message-candidate-absence-unproved',
+		'message-revision-unproved',
+		'message-not-found',
+		'message-cache-disabled',
+		'message-override-hook',
+		'message-get-hook',
+		'message-preload-hook',
+		'message-callable-override',
+		'message-generated',
+		'skin-hook',
+		'notice-config',
+		'parser-media',
+		'parser-source-unproved',
+		'observation-format-unproved',
+	];
 
 	/** How long to wait for memcached locks */
 	private const WAIT_SEC = 15;
@@ -192,6 +212,8 @@ class MessageCache implements LoggerAwareInterface {
 	private $languageFallback;
 	/** @var HookRunner */
 	private $hookRunner;
+	private HookContainer $observationHookContainer;
+	private bool $observationOverridesUnreviewed = true;
 	/** @var ParserFactory */
 	private $parserFactory;
 
@@ -263,6 +285,7 @@ class MessageCache implements LoggerAwareInterface {
 		$this->languageNameUtils = $languageNameUtils;
 		$this->languageFallback = $languageFallback;
 		$this->hookRunner = new HookRunner( $hookContainer );
+		$this->observationHookContainer = $hookContainer;
 		$this->parserFactory = $parserFactory;
 
 		// limit size
@@ -1156,9 +1179,14 @@ class MessageCache implements LoggerAwareInterface {
 		// Initialize the overrides here to prevent calling the hook too early.
 		if ( $this->messageKeyOverrides === null ) {
 			$this->messageKeyOverrides = [];
+			$this->observationOverridesUnreviewed =
+				$this->observationHookContainer->isRegistered( 'MessageCacheFetchOverrides' );
 			$this->hookRunner->onMessageCacheFetchOverrides( $this->messageKeyOverrides );
 		}
 
+		if ( self::revisionObservationActive() && $this->observationOverridesUnreviewed ) {
+			self::recordObservationReason( 'message-override-hook' );
+		}
 		if ( isset( $this->messageKeyOverrides[$lckey] ) ) {
 			$override = $this->messageKeyOverrides[$lckey];
 
@@ -1169,11 +1197,19 @@ class MessageCache implements LoggerAwareInterface {
 			} else {
 				// A callable can consult arbitrary additional sources.
 				$unknownOverride = true;
+				self::recordObservationReason( 'message-callable-override' );
 				$lckey = $override( $lckey, $this, $language, $useDB );
 			}
 		}
 
+		if ( self::revisionObservationActive() &&
+			$this->observationHookContainer->isRegistered( 'MessageCache__get' ) ) {
+			self::recordObservationReason( 'message-get-hook' );
+		}
 		$this->hookRunner->onMessageCache__get( $lckey );
+		if ( $this->disable && $useDB ) {
+			self::recordObservationReason( 'message-cache-disabled' );
+		}
 
 		$usedKey = $lckey;
 
@@ -1194,6 +1230,7 @@ class MessageCache implements LoggerAwareInterface {
 			// They usually have more than one slash.
 			if ( count( $parts ) === 2 && $parts[1] !== '' ) {
 				$message = $this->localisationCache->getSubitem( $parts[1], 'messages', $parts[0] ) ?? false;
+				$this->observeLocalisationChoice( $parts[1], $parts[0], $message );
 			}
 		}
 
@@ -1219,6 +1256,9 @@ class MessageCache implements LoggerAwareInterface {
 			);
 		}
 
+		if ( $message === false ) {
+			self::recordObservationReason( 'message-not-found' );
+		}
 		if ( $unknownOverride || $message === false ) {
 			$source = null;
 		}
@@ -1335,6 +1375,7 @@ class MessageCache implements LoggerAwareInterface {
 		// (and fallback keys) and the parameters passed to the message.
 		// TODO: Move to a better place.
 		if ( $langcode === 'qqx' ) {
+			self::recordObservationReason( 'message-generated' );
 			return '($*)';
 		} elseif (
 			$langcode === 'x-xss' &&
@@ -1343,6 +1384,7 @@ class MessageCache implements LoggerAwareInterface {
 		) {
 			$xssViaInnerHtml = "<script>alert('$lckey')</script>";
 			$xssViaAttribute = '">' . $xssViaInnerHtml . '<x y="';
+			self::recordObservationReason( 'message-generated' );
 			return $xssViaInnerHtml . $xssViaAttribute . '($*)';
 		}
 
@@ -1350,6 +1392,7 @@ class MessageCache implements LoggerAwareInterface {
 		[ $defaultMessage, $messageSource ] =
 			$this->localisationCache->getSubitemWithSource( $langcode, 'messages', $lckey );
 		if ( $messageSource === $langcode ) {
+			$this->observeLocalisationChoice( $langcode, $lckey, $defaultMessage );
 			return $defaultMessage;
 		}
 
@@ -1374,12 +1417,24 @@ class MessageCache implements LoggerAwareInterface {
 				// Reached the source language of the default message. Don't look for DB overrides
 				// further back in the fallback chain. (T229992)
 				if ( $code === $messageSource ) {
+					$this->observeLocalisationChoice( $langcode, $lckey, $defaultMessage );
 					return $defaultMessage;
 				}
 			}
 		}
 
+		$this->observeLocalisationChoice( $langcode, $lckey, $defaultMessage );
 		return $defaultMessage ?? false;
+	}
+
+	private function observeLocalisationChoice( string $code, string $key, $message ): void {
+		if ( !self::revisionObservationActive() || !is_string( $message ) ) {
+			return;
+		}
+		self::recordObservationReason(
+			$this->localisationCache->isObservedJsonMessage( $code, $key, $message )
+				? 'localisation-json-current-generation' : 'localisation-origin-unproved'
+		);
 	}
 
 	private function getMessageCandidate( $title, $code, ?array &$source, bool $observe ) {
@@ -1389,6 +1444,11 @@ class MessageCache implements LoggerAwareInterface {
 		}
 		$result = $this->getMsgFromNamespaceWithRevisionWitness( $title, $code );
 		$source = $result['message'] === false ? null : $result['source'];
+		if ( $result['message'] === false ) {
+			self::recordObservationReason( 'message-candidate-absence-unproved' );
+		} elseif ( $source === null ) {
+			self::recordObservationReason( 'message-revision-unproved' );
+		}
 		return $result['message'];
 	}
 
@@ -1497,6 +1557,10 @@ class MessageCache implements LoggerAwareInterface {
 				// Message does not have a MediaWiki page definition; try hook handlers
 				$message = false;
 				// @phan-suppress-next-line PhanTypeMismatchArgument Type mismatch on pass-by-ref args
+				if ( self::revisionObservationActive() &&
+					$this->observationHookContainer->isRegistered( 'MessagesPreLoad' ) ) {
+					self::recordObservationReason( 'message-preload-hook' );
+				}
 				$this->hookRunner->onMessagesPreLoad( $title, $message, $code );
 				if ( $message !== false ) {
 					$this->cache->setField( $code, $title, ' ' . $message );
@@ -1565,20 +1629,58 @@ class MessageCache implements LoggerAwareInterface {
 					self::recordRevisionObservation( $source );
 				}
 				$index = count( self::$revisionObservationScopes ) - 1;
+				self::$revisionObservationScopes[$index]['reasons'] =
+					( self::$revisionObservationScopes[$index]['reasons'] ?? [] ) + ( $scope['reasons'] ?? [] );
 				self::$revisionObservationScopes[$index]['unresolved'] =
 					self::$revisionObservationScopes[$index]['unresolved'] || $scope['unresolved'] || !$finished;
 				self::$revisionObservationScopes[$index]['overflow'] =
 					self::$revisionObservationScopes[$index]['overflow'] || $scope['overflow'];
 			}
 		}
-		ksort( $scope['sources'], SORT_NUMERIC );
-		$scope['sources'] = array_values( $scope['sources'] );
-		return [ 'value' => $value, 'observations' => $scope ];
+		return [ 'value' => $value, 'observations' => self::finalizeRevisionObservationSet( $scope ) ];
 	}
 
 	/** @internal */
 	public static function revisionObservationActive(): bool {
 		return self::$revisionObservationScopes !== [];
+	}
+
+	/**
+	 * Record a bounded diagnostic category. None of these categories
+	 * grants a new authority or clears an existing unresolved flag.
+	 *
+	 * @internal
+	 */
+	public static function recordObservationReason( string $reason ): void {
+		if ( !self::revisionObservationActive() ) {
+			return;
+		}
+		$index = count( self::$revisionObservationScopes ) - 1;
+		self::addObservationReason( self::$revisionObservationScopes[$index], $reason );
+	}
+
+	private static function addObservationReason( array &$scope, string $reason ): void {
+		if ( !in_array( $reason, self::OBSERVATION_REASONS, true ) ) {
+			$reason = 'observation-format-unproved';
+		}
+		$scope['reasons'][$reason] = true;
+		// Positive JSON origin qualifies the raw string only; other
+		// unresolved paths, including lookup absence, stay unresolved.
+		if ( $reason !== 'localisation-json-current-generation' ) {
+			$scope['unresolved'] = true;
+		}
+	}
+
+	private static function finalizeRevisionObservationSet( array $scope ): array {
+		ksort( $scope['sources'], SORT_NUMERIC );
+		$scope['sources'] = array_values( $scope['sources'] );
+		if ( !empty( $scope['reasons'] ) ) {
+			$scope['reasons'] = array_keys( $scope['reasons'] );
+			sort( $scope['reasons'], SORT_STRING );
+		} else {
+			unset( $scope['reasons'] );
+		}
+		return $scope;
 	}
 
 	/** @internal Record the actual source, or null when unproved. */
@@ -1629,11 +1731,22 @@ class MessageCache implements LoggerAwareInterface {
 	public static function mergeRevisionObservationSets( mixed ...$sets ): array {
 		$scope = [ 'sources' => [], 'unresolved' => false, 'overflow' => false ];
 		foreach ( $sets as $set ) {
-			if ( !is_array( $set ) || count( $set ) !== 3 ||
+			if ( !is_array( $set ) || count( $set ) < 3 || count( $set ) > 4 ||
+				( count( $set ) === 4 && !array_key_exists( 'reasons', $set ) ) ||
 				!is_array( $set['sources'] ?? null ) || !array_is_list( $set['sources'] ) ||
 				!is_bool( $set['unresolved'] ?? null ) || !is_bool( $set['overflow'] ?? null ) ) {
-				$scope['unresolved'] = true;
+				self::addObservationReason( $scope, 'observation-format-unproved' );
 				continue;
+			}
+			if ( array_key_exists( 'reasons', $set ) ) {
+				if ( !is_array( $set['reasons'] ) || !array_is_list( $set['reasons'] ) ||
+					count( $set['reasons'] ) > count( self::OBSERVATION_REASONS ) ) {
+					self::addObservationReason( $scope, 'observation-format-unproved' );
+				} else {
+					foreach ( $set['reasons'] as $reason ) {
+						self::addObservationReason( $scope, is_string( $reason ) ? $reason : 'observation-format-unproved' );
+					}
+				}
 			}
 			$scope['overflow'] = $scope['overflow'] || $set['overflow'] ||
 				count( $set['sources'] ) > self::MAX_OBSERVED_REVISIONS;
@@ -1642,9 +1755,7 @@ class MessageCache implements LoggerAwareInterface {
 				self::accumulateRevisionObservation( $scope, is_array( $source ) ? $source : null );
 			}
 		}
-		ksort( $scope['sources'], SORT_NUMERIC );
-		$scope['sources'] = array_values( $scope['sources'] );
-		return $scope;
+		return self::finalizeRevisionObservationSet( $scope );
 	}
 
 	/**
@@ -1674,6 +1785,9 @@ class MessageCache implements LoggerAwareInterface {
 		foreach ( $set['sources'] as $source ) {
 			self::recordRevisionObservation( $source );
 		}
+		foreach ( $set['reasons'] ?? [] as $reason ) {
+			self::recordObservationReason( $reason );
+		}
 		$index = count( self::$revisionObservationScopes ) - 1;
 		self::$revisionObservationScopes[$index]['unresolved'] =
 			self::$revisionObservationScopes[$index]['unresolved'] || $set['unresolved'];
@@ -1694,14 +1808,14 @@ class MessageCache implements LoggerAwareInterface {
 		}
 		try {
 			if ( $output->getLinkList( ParserOutputLinkTypes::MEDIA ) !== [] ) {
-				self::recordRevisionObservation( null );
+				self::recordObservationReason( 'parser-media' );
 			}
 			foreach ( $output->getLinkList( ParserOutputLinkTypes::TEMPLATE ) as $item ) {
 				$link = $item['link'];
 				$page = $item['pageid'] ?? null;
 				$revision = $item['revid'] ?? null;
 				if ( $link->isExternal() || !is_int( $page ) || !is_int( $revision ) ) {
-					self::recordRevisionObservation( null );
+					self::recordObservationReason( 'parser-source-unproved' );
 					continue;
 				}
 				if ( $page === 0 && $revision === 0 ) {

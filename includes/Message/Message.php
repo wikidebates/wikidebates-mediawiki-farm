@@ -245,6 +245,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 	// Observation of the exact raw text memoized in this object. It is not
 	// provenance for the final formatted/parsed message or its parameters.
 	private ?array $rawRevisionObservation = null;
+	private ?array $rawLookupObservations = null;
 
 	/**
 	 * @stable to call
@@ -338,6 +339,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			throw new InvalidArgumentException( __METHOD__ . ': Invalid serialized data' );
 		}
 		$this->rawRevisionObservation = null;
+		$this->rawLookupObservations = null;
 		$this->isInterface = $data['interface'];
 		$this->key = $data['key'];
 		$this->keysToTry = $data['keysToTry'];
@@ -919,6 +921,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			// The language has changed. Clear the message cache.
 			$this->message = null;
 			$this->rawRevisionObservation = null;
+			$this->rawLookupObservations = null;
 		}
 		$this->isInterface = false;
 		return $this;
@@ -937,6 +940,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			// The language has changed. Clear the message cache.
 			$this->message = null;
 			$this->rawRevisionObservation = null;
+			$this->rawLookupObservations = null;
 		}
 		$this->language = null;
 		$this->isInterface = true;
@@ -990,6 +994,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 		$this->useDatabase = (bool)$useDatabase;
 		$this->message = null;
 		$this->rawRevisionObservation = null;
+		$this->rawLookupObservations = null;
 		return $this;
 	}
 
@@ -1558,42 +1563,53 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 	 */
 	protected function fetchMessage() {
 		if ( $this->message === null ) {
-			$cache = MediaWikiServices::getInstance()->getMessageCache();
-
-			$usedKey = null;
-			$this->rawRevisionObservation = null;
-			foreach ( $this->keysToTry as $key ) {
-				$source = null;
-				if ( get_class( $this ) === self::class && get_class( $cache ) === \MessageCache::class ) {
-					$result = $cache->getWithRevisionWitness( $key, $this->useDatabase, $this->getLanguage(), $usedKey );
-					$message = $result['message'];
-					$source = $result['source'];
-				} else {
-					// Preserve custom Message/MessageCache subclass behavior.
-					$message = $cache->get( $key, $this->useDatabase, $this->getLanguage(), $usedKey );
-				}
-				$this->rawRevisionObservation = $source !== null && is_string( $message )
-					? [ 'source' => $source, 'digest' => hash( 'sha256', $message ) ] : null;
-				if ( $message !== false && $message !== '' ) {
-					if ( $usedKey !== $key ) {
-						$this->overriddenKey = $usedKey;
-					}
-					break;
-				}
+			if ( get_class( $this ) === self::class ) {
+				$result = \MessageCache::captureRevisionObservations( fn () => $this->fetchMessageFromCache() );
+				$this->rawLookupObservations = $result['observations'];
+			} else {
+				$this->fetchMessageFromCache();
 			}
-
-			// NOTE: The constructor makes sure keysToTry isn't empty,
-			//       so we know that $key and $message are initialized.
-			// @phan-suppress-next-next-line PhanPossiblyUndeclaredVariable False positive
-			// @phan-suppress-next-line PhanPossiblyNullTypeMismatchProperty False positive
-			$this->key = $key;
-			// @phan-suppress-next-line PhanPossiblyUndeclaredVariable False positive
-			$this->message = $message;
 		}
 		if ( \MessageCache::revisionObservationActive() ) {
+			\MessageCache::restoreRevisionObservationSet( $this->rawLookupObservations );
 			\MessageCache::recordRevisionObservation( $this->rawWitnessForText( $this->message ) );
 		}
 		return $this->message;
+	}
+
+	private function fetchMessageFromCache(): void {
+		$cache = MediaWikiServices::getInstance()->getMessageCache();
+
+		$usedKey = null;
+		$this->rawRevisionObservation = null;
+		$this->rawLookupObservations = null;
+		foreach ( $this->keysToTry as $key ) {
+			$source = null;
+			if ( get_class( $this ) === self::class && get_class( $cache ) === \MessageCache::class ) {
+				$result = $cache->getWithRevisionWitness( $key, $this->useDatabase, $this->getLanguage(), $usedKey );
+				$message = $result['message'];
+				$source = $result['source'];
+			} else {
+				// Preserve custom Message/MessageCache subclass behavior.
+				$message = $cache->get( $key, $this->useDatabase, $this->getLanguage(), $usedKey );
+			}
+			$this->rawRevisionObservation = $source !== null && is_string( $message )
+				? [ 'source' => $source, 'digest' => hash( 'sha256', $message ) ] : null;
+			if ( $message !== false && $message !== '' ) {
+				if ( $usedKey !== $key ) {
+					$this->overriddenKey = $usedKey;
+				}
+				break;
+			}
+		}
+
+		// NOTE: The constructor makes sure keysToTry isn't empty,
+		//       so we know that $key and $message are initialized.
+		// @phan-suppress-next-next-line PhanPossiblyUndeclaredVariable False positive
+		// @phan-suppress-next-line PhanPossiblyNullTypeMismatchProperty False positive
+		$this->key = $key;
+		// @phan-suppress-next-line PhanPossiblyUndeclaredVariable False positive
+		$this->message = $message;
 	}
 
 	/**
