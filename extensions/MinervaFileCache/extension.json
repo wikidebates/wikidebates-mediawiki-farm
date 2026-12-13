@@ -23,7 +23,8 @@
 		"MinervaFileCacheTTL": {"value": 0},
 		"MinervaFileCacheEpoch": {"value": "1"},
 		"MinervaFileCacheDebugHeaders": {"value": true},
-		"MinervaFileCacheMaxBytes": {"value": 4194304}
+		"MinervaFileCacheMaxBytes": {"value": 4194304},
+		"MinervaFileCachePairConfigurationReader": {"value": false}
 	},
 	"manifest_version": 2
 }

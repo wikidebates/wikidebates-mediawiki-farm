@@ -3,6 +3,7 @@
 require_once (getenv('MW_INSTALL_PATH') ?: dirname(__DIR__, 3)) . '/maintenance/Maintenance.php';
 
 use MediaWiki\Extension\MinervaFileCache\Hooks;
+use MediaWiki\Extension\MinervaFileCache\PairConfigurationGuard;
 use MediaWiki\Extension\MinervaFileCache\Prewarm;
 use MediaWiki\Extension\MinervaFileCache\TargetedHttpPacing;
 use MediaWiki\Title\Title;
@@ -68,6 +69,11 @@ class PrewarmMinervaFileCache extends Maintenance {
 				$this->error('Device pair unsupported by current review or permissions.');
 				return false;
 			}
+			$configuration = PairConfigurationGuard::open($services->getMainConfig());
+			if ($configuration === null) {
+				$this->error('Device pair requires a current reviewed configuration reader.');
+				return false;
+			}
 			$fresh = static function () use ($services): bool {
 				$db = $services->getConnectionProvider()->getPrimaryDatabase();
 				$factory = $services->getDBLoadBalancerFactory();
@@ -93,8 +99,9 @@ class PrewarmMinervaFileCache extends Maintenance {
 				$this->error('Device pair requires a clean graph and public subject.');
 				return false;
 			}
-			$boundary = static fn(): bool => $fresh() && $window() &&
-				\MediaWiki\Extension\Wikidebates\Reading\AnonymousCacheSafety::fingerprint($id) === $identity;
+			$boundary = static fn(): bool => $configuration() && $fresh() && $window() &&
+				\MediaWiki\Extension\Wikidebates\Reading\AnonymousCacheSafety::fingerprint($id) === $identity &&
+				$configuration();
 			$statuses = [];
 			$pace = false;
 			foreach (['android', 'iphone'] as $device) {

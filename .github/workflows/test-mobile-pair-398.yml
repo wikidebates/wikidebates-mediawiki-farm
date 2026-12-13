@@ -1,14 +1,16 @@
 {
-	"name": "TEST ONLY - grouped mobile CLI shared profile race 398",
+	"name": "TEST ONLY - grouped mobile CLI configuration guard 398",
 	"on": {
 		"push": {
 			"branches": [
-				"test/mobile-pair-profile-race-398"
+				"test/mobile-pair-configuration-guard-398"
 			],
 			"paths": [
 				".github/workflows/test-mobile-pair-398.yml",
 				"tests/ci/wd-mobile-pair-study/**",
-				"extensions/MinervaFileCache/maintenance/prewarm.php"
+				"extensions/MinervaFileCache/maintenance/prewarm.php",
+				"extensions/MinervaFileCache/src/PairConfigurationGuard.php",
+				"extensions/MinervaFileCache/extension.json"
 			]
 		}
 	},
@@ -52,14 +54,14 @@
 				},
 				{
 					"name": "Check out exact tracked public dependencies and Core gitlink",
-					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\n# The private fork cannot be fetched by a public PR runner.\n# Exact private-fork HTTP validation runs separately inside its own repository.\ncheckout_exact skins/MinervaNeue https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git 3e1384140e74b1c17d1286dd0f021f25819bb057\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"$(git ls-tree HEAD extensions/Wikidebates | awk '{print $3}')\"\ntest \"$(git -C extensions/Wikidebates rev-parse HEAD)\" = eadfe0fed3adaba822fb92c20c168964aab71fb7\ntest \"$(git rev-parse HEAD^)\" = b39c072a3791cfe11f68da28ee2f8a922804133c\nprintf 'Farm: %s\\n' \"$(git rev-parse HEAD)\""
+					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\n# The private fork cannot be fetched by a public PR runner.\n# Exact private-fork HTTP validation runs separately inside its own repository.\ncheckout_exact skins/MinervaNeue https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git 3e1384140e74b1c17d1286dd0f021f25819bb057\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"$(git ls-tree HEAD extensions/Wikidebates | awk '{print $3}')\"\ntest \"$(git -C extensions/Wikidebates rev-parse HEAD)\" = eadfe0fed3adaba822fb92c20c168964aab71fb7\ntest \"$(git rev-parse HEAD^)\" = 9cd5286f5b532be618c4c4593c0229c5bfa8253d\nprintf 'Farm: %s\\n' \"$(git rev-parse HEAD)\""
 				},
 				{
 					"name": "Install exact farm Composer dependencies",
 					"run": "composer install --no-interaction --prefer-dist --no-progress"
 				},
 				{
-					"name": "Characterize actual shared profile approval rotation",
+					"name": "Require fail-closed configuration guard at actual profile boundary",
 					"env": {
 						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
 					},
@@ -76,7 +78,7 @@
 					}
 				}
 			],
-			"name": "mobile-pair-profile-race (${{ matrix.language }})"
+			"name": "mobile-pair-config-guard (${{ matrix.language }})"
 		}
 	}
 }

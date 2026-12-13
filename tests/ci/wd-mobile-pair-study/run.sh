@@ -46,8 +46,11 @@ for file in extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wik
 done
 # Instrument only the disposable checkout after exact dependency verification.
 python3 tests/ci/wd-mobile-pair-study/instrument.py "$PWD"
-for file in extensions/MinervaFileCache/src/TargetedHttpPacing.php extensions/MinervaFileCache/maintenance/prewarm.php extensions/Wikidebates/maintenance/prepareVectorViewCache.php extensions/Wikidebates/maintenance/prepareReadingCache.php extensions/Wikidebates/tests/argumentGraphRecentDebates.php extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wikidebates/tests/argumentGraphHttpMaintenance.php; do
+for file in extensions/MinervaFileCache/src/PairConfigurationGuard.php extensions/MinervaFileCache/src/TargetedHttpPacing.php extensions/MinervaFileCache/maintenance/prewarm.php extensions/Wikidebates/maintenance/prepareVectorViewCache.php extensions/Wikidebates/maintenance/prepareReadingCache.php extensions/Wikidebates/tests/argumentGraphRecentDebates.php extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wikidebates/tests/argumentGraphHttpMaintenance.php; do
 	php -l "$file"
 done
 WD_TEST_MOBILE_PAIR=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/wd-mobile-pair-study-$WD_GRAPH_HTTP_LANGUAGE.log"
 grep -Fxq WD_MOBILE_PAIR_PROFILE_STUDY=PASS "$RUNNER_TEMP/wd-mobile-pair-study-$WD_GRAPH_HTTP_LANGUAGE.log"
+
+grep -Fxq WD_MOBILE_PAIR_GUARD_DEFAULTS=PASS "$RUNNER_TEMP/wd-mobile-pair-study-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -Fq 'WD_MOBILE_PAIR_PROFILE_RACE={"decision":"PASS"' "$RUNNER_TEMP/wd-mobile-pair-study-$WD_GRAPH_HTTP_LANGUAGE.log"
