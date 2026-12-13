@@ -164,3 +164,38 @@ replace("includes/skins/Skin.php",
 		if ( isset( $GLOBALS['wdOriginalRenderTrace'] ) ) {
 			$GLOBALS['wdOriginalRenderTrace']['notices'][$name] = $cached['observations'] ?? null;
 		}""")
+# Count selected raw software strings at their actual native selection.
+# This is a key/reason frequency diagnostic, not a coverage proof.
+replace("includes/language/MessageCache.php",
+	"\t\tself::recordObservationReason(\n"
+	"\t\t\t$this->localisationCache->getObservedJsonMessageOrigin( $code, $key, $message )\n"
+	"\t\t\t\t?? 'localisation-origin-unproved'\n\t\t);",
+	"""		$wdOrigin = $this->localisationCache->getObservedJsonMessageOrigin( $code, $key, $message )
+			?? 'localisation-origin-unproved';
+		if ( isset( $GLOBALS['wdOriginalRenderTrace'] ) ) {
+			$wdKey = $code . ':' . $key;
+			$GLOBALS['wdOriginalRenderTrace']['software_selections'][$wdKey][$wdOrigin] =
+				( $GLOBALS['wdOriginalRenderTrace']['software_selections'][$wdKey][$wdOrigin] ?? 0 ) + 1;
+		}
+		self::recordObservationReason( $wdOrigin );""")
+# Ensure the originals are present IN their own native cache value, not
+# merely somewhere else in the request's union of observed sources.
+replace(core + "argumentGraphHttpLab.php",
+	"\t\t\t$ids = array_column( $row['observations']['sources'], 'revision' );",
+	"""			$sidebarIds = [];
+			foreach ( $trace['sidebar'] as $set ) {
+				$sidebarIds = array_merge( $sidebarIds, array_column( $set['sources'] ?? [], 'revision' ) );
+			}
+			check( in_array( $expected['sidebar'], $sidebarIds, true ), 'Sidebar envelope has its actual source' );
+			$noticeIds = array_column( $trace['notices']['anonnotice']['sources'] ?? [], 'revision' );
+			check( in_array( $expected['notice'], $noticeIds, true ), 'Notice envelope has its actual source' );
+			check( in_array( $expected['notice_template'], $noticeIds, true ), 'Notice envelope has its actual template' );
+			$modelObserved = false;
+			foreach ( $trace['imports'] as $import ) {
+				if ( $import['graph_reason'] === 'page-view' &&
+					in_array( $expected['model'], array_column( $import['observations']['sources'] ?? [], 'revision' ), true ) ) {
+					$modelObserved = true;
+				}
+			}
+			check( $modelObserved, 'Actual graph ParserOutput has its original model' );
+			$ids = array_column( $row['observations']['sources'], 'revision' );""")
