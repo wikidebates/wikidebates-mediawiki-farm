@@ -87,8 +87,10 @@ class LocalisationCache {
 	private HookContainer $observationHookContainer;
 
 	// TEST ONLY: actual JSON selections from recaches executed by this
-	// instance. A value loaded from the persistent store is not upgraded.
+	// instance, or atomically stored with the original native preload.
 	private array $observedJsonMessageKeys = [];
+	private array $persistedJsonMessageKeys = [];
+	private const JSON_ORIGIN_PRELOAD = 'wd-json-origin-preload-v1';
 	/** @var callable[] See comment for parameter in constructor */
 	private $clearStoreCallbacks;
 	/** @var LanguageNameUtils */
@@ -436,15 +438,38 @@ class LocalisationCache {
 
 	/**
 	 * Classify only the exact raw value already selected by the caller,
-	 * from an observed, hook-free JSON generation in this instance.
-	 * No file, database or localisation-store read is performed here.
+	 * from an observed, hook-free JSON generation, or an exact binding
+	 * within the original native preload. No file, database or
+	 * localisation-store read is performed here.
 	 *
 	 * @internal This is not a completeness or replay assertion.
 	 */
 	public function isObservedJsonMessage( string $code, string $key, string $raw ): bool {
-		return get_class( $this ) === self::class &&
-			isset( $this->observedJsonMessageKeys[$code][$key] ) &&
-			( $this->data[$code]['messages'][$key] ?? null ) === $raw;
+		return $this->getObservedJsonMessageOrigin( $code, $key, $raw ) !== null;
+	}
+
+	/**
+	 * Exact native producer or the reviewed native maintenance bulk loader.
+	 * Custom subclasses are not qualified by their parent class alone.
+	 */
+	private function hasReviewedJsonProducer(): bool {
+		$class = get_class( $this );
+		return $class === self::class || $class === LocalisationCacheBulkLoad::class;
+	}
+
+	/** @internal Diagnostic origin of the selected raw value only. */
+	public function getObservedJsonMessageOrigin( string $code, string $key, string $raw ): ?string {
+		if ( !$this->hasReviewedJsonProducer() ||
+			( $this->data[$code]['messages'][$key] ?? null ) !== $raw ) {
+			return null;
+		}
+		if ( isset( $this->observedJsonMessageKeys[$code][$key] ) ) {
+			return 'localisation-json-current-generation';
+		}
+		if ( isset( $this->persistedJsonMessageKeys[$code][$key] ) ) {
+			return 'localisation-json-persisted-preload';
+		}
+		return null;
 	}
 
 	/**
@@ -656,6 +681,25 @@ class LocalisationCache {
 				return;
 			} else {
 				throw new RuntimeException( 'Invalid or missing localisation cache.' );
+			}
+		}
+
+		// The optional metadata is in the SAME value as the preloaded
+		// messages. No companion cache read and no assumption about the
+		// consistency of separate backend reads. Keep it out of native
+		// localisation data and never attach it to an existing message.
+		$origin = $preload[self::JSON_ORIGIN_PRELOAD] ?? null;
+		unset( $preload[self::JSON_ORIGIN_PRELOAD] );
+		if ( $this->hasReviewedJsonProducer() && is_array( $origin ) ) {
+			foreach ( $preload['messages'] ?? [] as $subkey => $prefixed ) {
+				if ( array_key_exists( $subkey, $this->data[$code]['messages'] ?? [] ) ||
+					!is_string( $prefixed ) || !is_string( $origin[$subkey] ?? null ) ||
+					strlen( $origin[$subkey] ) !== 64 ) {
+					continue;
+				}
+				if ( hash_equals( $origin[$subkey], hash( 'sha256', $prefixed ) ) ) {
+					$this->persistedJsonMessageKeys[$code][$subkey] = true;
+				}
 			}
 		}
 
@@ -1093,7 +1137,7 @@ class LocalisationCache {
 			throw new InvalidArgumentException( "Invalid language code requested" );
 		}
 		$this->recachedLangs[ $code ] = true;
-		unset( $this->observedJsonMessageKeys[$code] );
+		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonMessageKeys[$code] );
 
 		# Initial values
 		$initialData = array_fill_keys( self::ALL_KEYS, null );
@@ -1296,7 +1340,7 @@ class LocalisationCache {
 
 		// A handler that leaves identical bytes still does not establish
 		// provenance. Do not infer proof from the current hook registry.
-		if ( !$unreviewedHook && get_class( $this ) === self::class ) {
+		if ( !$unreviewedHook && $this->hasReviewedJsonProducer() ) {
 			$this->observedJsonMessageKeys[$code] = $observedJsonKeys;
 		}
 
@@ -1320,6 +1364,18 @@ class LocalisationCache {
 
 		# Set the preload key
 		$allData['preload'] = $this->buildPreload( $allData );
+		// Native individual values keep their original source-prefixed
+		// string format. Only the already-loaded preload gains an optional
+		// versioned map of bindings. Legacy readers see unchanged text.
+		$origin = [];
+		foreach ( $allData['preload']['messages'] as $key => $prefixed ) {
+			if ( isset( $this->observedJsonMessageKeys[$code][$key] ) && is_string( $prefixed ) ) {
+				$origin[$key] = hash( 'sha256', $prefixed );
+			}
+		}
+		if ( $origin !== [] ) {
+			$allData['preload'][self::JSON_ORIGIN_PRELOAD] = $origin;
+		}
 
 		# Save to the persistent cache
 		$this->store->startWrite( $code );
@@ -1381,7 +1437,7 @@ class LocalisationCache {
 		unset( $this->initialisedLangs[$code] );
 		unset( $this->shallowFallbacks[$code] );
 		unset( $this->sourceLanguage[$code] );
-		unset( $this->observedJsonMessageKeys[$code] );
+		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonMessageKeys[$code] );
 		unset( $this->coreDataLoaded[$code] );
 
 		foreach ( $this->shallowFallbacks as $shallowCode => $fbCode ) {

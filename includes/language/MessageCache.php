@@ -121,6 +121,7 @@ class MessageCache implements LoggerAwareInterface {
 	// titles or hook-supplied diagnostic strings in this dimension.
 	private const OBSERVATION_REASONS = [
 		'localisation-json-current-generation' => true,
+		'localisation-json-persisted-preload' => true,
 		'localisation-origin-unproved' => true,
 		'message-candidate-absence-unproved' => true,
 		'message-lookup-no-page-id' => true,
@@ -1450,8 +1451,8 @@ class MessageCache implements LoggerAwareInterface {
 			return;
 		}
 		self::recordObservationReason(
-			$this->localisationCache->isObservedJsonMessage( $code, $key, $message )
-				? 'localisation-json-current-generation' : 'localisation-origin-unproved'
+			$this->localisationCache->getObservedJsonMessageOrigin( $code, $key, $message )
+				?? 'localisation-origin-unproved'
 		);
 	}
 
@@ -1732,7 +1733,8 @@ class MessageCache implements LoggerAwareInterface {
 		$scope['reasons'][$reason] = true;
 		// Positive JSON origin qualifies the raw string only; other
 		// unresolved paths, including lookup absence, stay unresolved.
-		if ( $reason !== 'localisation-json-current-generation' ) {
+		if ( $reason !== 'localisation-json-current-generation' &&
+			$reason !== 'localisation-json-persisted-preload' ) {
 			$scope['unresolved'] = true;
 		}
 	}

@@ -127,3 +127,24 @@ malformed metadata, unreviewed hooks and custom lookups remain unproved.
 No-page-id is only the observation of the original native lookup, not proof
 of current primary-database absence. All negative reasons remain unresolved;
 this is a prerequisite for qualification, not a grant of file authority.
+
+The negative diagnostics campaign (47165c85, 49097522473) passed 257
+native tests, one skipped, 698 assertions. The prior fixture's Go page
+was actually present; the correction checks an absent software key.
+
+Persisted localisation experiment: retain original JSON origin only for
+the native preload (frequently used interface messages). Store a versioned
+key-to-SHA256 map in the SAME native preload value as the source-prefixed
+texts; validate when that value supplies the actual process message, never
+against an independently loaded key or current software files. Native
+individual strings and source language syntax are unchanged, no extra
+backend reads, no full message dictionary or duplicate message bodies.
+Old/no-hook-unproved and mismatched metadata remain unknown. The native
+bulk loader used by rebuildLocalisationCache is explicitly reviewed for
+this path (its overrides cache PHP file data and manage language eviction;
+JSON reading/selection remain in the parent). Other subclasses stay
+unknown. FR native and EN bulk real CDB round-trip tests cover preloaded
+and non-preloaded messages, same bytes after hook generation, old process
+values, legacy and mismatched bindings. No new replay authority, no change
+of production cache settings; non-preloaded persistent origins still
+unknown. A future benchmark must include preload bytes and cold reads.

@@ -1,6 +1,8 @@
 <?php
 
+use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Tests\Language\MockLocalisationCacheTrait;
+use Psr\Log\NullLogger;
 use MediaWiki\Tests\Unit\DummyServicesTrait;
 use Wikimedia\TestingAccessWrapper;
 
@@ -13,6 +15,89 @@ use Wikimedia\TestingAccessWrapper;
 class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 	use DummyServicesTrait;
 	use MockLocalisationCacheTrait;
+
+	/**
+	 * @dataProvider provideOriginalJsonPreloadProducers
+	 */
+	public function testOriginalJsonPreloadCdbRoundTrip( string $producerClass, string $code ): void {
+		$this->clearHook( 'LocalisationCacheRecacheFallback' );
+		$this->clearHook( 'LocalisationCacheRecache' );
+		$services = $this->getServiceContainer();
+		$directory = $this->getNewTempDirectory();
+		$make = static function ( string $class, LCStore $store ) use ( $services ): LocalisationCache {
+			return new $class(
+				new ServiceOptions( LocalisationCache::CONSTRUCTOR_OPTIONS, [
+					'forceRecache' => false, 'manualRecache' => true,
+				], $services->getMainConfig() ),
+				$store, new NullLogger(), [],
+				$services->getLanguageNameUtils(), $services->getHookContainer()
+			);
+		};
+		$newStore = static fn () => new LCStoreCDB( [ 'directory' => $directory ] );
+		$producer = $make( $producerClass, $newStore() );
+		$producer->recache( $code );
+		$raw = $producer->getSubitem( $code, 'messages', 'mainpage' );
+		$this->assertIsString( $raw );
+		$this->assertSame( 'localisation-json-current-generation',
+			$producer->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		$readerStore = $newStore();
+		$preload = $readerStore->get( $code, 'preload' );
+		$key = 'wd-json-origin-preload-v1';
+		$this->assertArrayHasKey( 'mainpage', $preload[$key] );
+		$this->assertSame( hash( 'sha256', $preload['messages']['mainpage'] ), $preload[$key]['mainpage'] );
+		$this->assertSame( $preload['messages']['mainpage'], $readerStore->get( $code, 'messages:mainpage' ) );
+		$reader = $make( LocalisationCache::class, $readerStore );
+		$this->assertSame( $raw, $reader->getSubitem( $code, 'messages', 'mainpage' ) );
+		$this->assertSame( 'localisation-json-persisted-preload',
+			$reader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		$this->assertNull( $reader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw . 'changed' ) );
+		$other = $reader->getSubitem( $code, 'messages', 'go' );
+		$this->assertIsString( $other );
+		$this->assertArrayNotHasKey( 'go', $preload['messages'] );
+		$this->assertNull( $reader->getObservedJsonMessageOrigin( $code, 'go', $other ) );
+
+		// A later recache involving a handler may produce exactly the same
+		// text. Its new preload must not inherit the original JSON marker.
+		$this->setTemporaryHook( 'LocalisationCacheRecache', static function () {
+		} );
+		$producer->recache( $code );
+		$this->clearHook( 'LocalisationCacheRecache' );
+		$this->assertSame( $raw, $producer->getSubitem( $code, 'messages', 'mainpage' ) );
+		$this->assertNull( $producer->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		$newReaderStore = $newStore();
+		$this->assertArrayNotHasKey( $key, $newReaderStore->get( $code, 'preload' ) );
+		$newReader = $make( LocalisationCache::class, $newReaderStore );
+		$this->assertSame( $raw, $newReader->getSubitem( $code, 'messages', 'mainpage' ) );
+		$this->assertNull( $newReader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		// The original reader still holds its own historical value.
+		$this->assertSame( 'localisation-json-persisted-preload',
+			$reader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+
+		// Exercise legacy and malformed bindings in a real CDB without
+		// introducing another lookup to manufacture provenance.
+		foreach ( [ null, [ 'mainpage' => str_repeat( '0', 64 ) ] ] as $binding ) {
+			$fixture = $preload;
+			if ( $binding === null ) {
+				unset( $fixture[$key] );
+			} else {
+				$fixture[$key] = $binding;
+			}
+			$store = $newStore();
+			$store->startWrite( $code );
+			$store->set( 'preload', $fixture );
+			$store->finishWrite();
+			$oldReader = $make( LocalisationCache::class, $newStore() );
+			$this->assertSame( $raw, $oldReader->getSubitem( $code, 'messages', 'mainpage' ) );
+			$this->assertNull( $oldReader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		}
+	}
+
+	public static function provideOriginalJsonPreloadProducers(): array {
+		return [
+			'native French' => [ LocalisationCache::class, 'fr' ],
+			'bulk English' => [ LocalisationCacheBulkLoad::class, 'en' ],
+		];
+	}
 
 	public function testPluralRulesFallback() {
 		$cache = $this->getMockLocalisationCache();
