@@ -1,0 +1,49 @@
+{
+	"name": "TEST ONLY - small message revision witness",
+	"on": {
+		"push": {
+			"branches": [
+				"test/message-cache-small-witness-398"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"witness": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 15,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, pdo_sqlite, sqlite3, curl",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Lint exact code and install locked dependencies",
+					"run": "set -euo pipefail\nphp -l includes/language/MessageCache.php\nphp -l tests/phpunit/includes/language/MessageCacheTest.php\ncomposer install --no-interaction --prefer-dist --no-progress"
+				},
+				{
+					"name": "Install disposable SQLite MediaWiki",
+					"run": "set -euo pipefail\ntest ! -e LocalSettings.php\nmkdir -p \"$RUNNER_TEMP/wd-message-db\"\nphp maintenance/run.php install --server=http://127.0.0.1:8080 --dbtype sqlite --dbpath=\"$RUNNER_TEMP/wd-message-db\" --scriptpath= --pass test-only-password 'Message witness lab' Admin"
+				},
+				{
+					"name": "Real MediaWiki database witness and message regressions",
+					"run": "set -euo pipefail\ncomposer phpunit -- tests/phpunit/includes/language/MessageCacheTest.php\nprintf '%s\\n' WD_SMALL_MESSAGE_WITNESS=PASS"
+				}
+			]
+		}
+	}
+}

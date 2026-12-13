@@ -268,6 +268,69 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 	}
 
 	/**
+	 * A stale small-message string retains its original revision identity.
+	 * An immediate text-only replacement cannot borrow that identity.
+	 */
+	public function testSmallMessageRevisionWitness() {
+		$original = $this->makePage( 'Log', 'de', 'Original witness text' );
+		$messageCache = $this->getServiceContainer()->getMessageCache();
+		$wrapped = TestingAccessWrapper::newFromObject( $messageCache );
+		$snapshot = $wrapped->loadFromDB( 'de' );
+		$expected = [
+			'pageid' => $original->getPageId(),
+			'revision' => $original->getId(),
+			'namespace' => NS_MEDIAWIKI,
+			'title' => 'Log',
+		];
+		$wrapped->cache->set( 'de', $snapshot );
+		$this->assertSame( [
+			'message' => 'Original witness text', 'source' => $expected,
+		], $messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+		$this->assertSame( 'Original witness text', $messageCache->getMsgFromNamespace( 'Log', 'de' ) );
+		$this->assertContains( 'log', $messageCache->getAllMessageKeys( 'de' ) );
+		$this->assertNotContains( "\0wd-message-revision-witness-v1", $messageCache->getAllMessageKeys( 'de' ) );
+
+		$new = $this->makePage( 'Log', 'de', 'Updated witness text' );
+		$expectedNew = $expected;
+		$expectedNew['revision'] = $new->getId();
+		$this->assertSame( [
+			'message' => 'Updated witness text', 'source' => $expectedNew,
+		], $messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+
+		$wrapped->cache->set( 'de', $snapshot );
+		$this->assertSame( [
+			'message' => 'Original witness text', 'source' => $expected,
+		], $messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+
+		$legacy = $snapshot;
+		unset( $legacy["\0wd-message-revision-witness-v1"] );
+		$legacy['VERSION'] = 2;
+		$wrapped->cache->set( 'de', $legacy );
+		$this->assertSame( [
+			'message' => 'Original witness text', 'source' => null,
+		], $messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+
+		$mismatch = $snapshot;
+		$mismatch['Log'] = ' Different cached bytes';
+		$wrapped->cache->set( 'de', $mismatch );
+		$this->assertSame( [
+			'message' => 'Different cached bytes', 'source' => null,
+		], $messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+
+		$wrapped->cache->set( 'de', $snapshot );
+		$dbw = $this->getDb();
+		$dbw->startAtomic( __METHOD__ );
+		try {
+			$messageCache->replace( 'Log', 'Original witness text' );
+			$this->assertSame( [
+				'message' => 'Original witness text', 'source' => null,
+			], $messageCache->getMsgFromNamespaceWithRevisionWitness( 'Log', 'de' ) );
+		} finally {
+			$dbw->endAtomic( __METHOD__ );
+		}
+	}
+
+	/**
 	 * @dataProvider provideIsMainCacheable
 	 * @param string|null $code The language code
 	 * @param string $message The message key

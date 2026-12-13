@@ -1,0 +1,27 @@
+# TEST ONLY — original small interface-message revision witnesses (#398)
+
+This disposable experiment implements the first producer-side increment. Do
+not merge or deploy this branch. Core #433 is independent and remains disabled
+until complete source review. No existing V3 pilot seal or file authority is
+changed.
+
+Small DB-backed messages obtain an identity from the same RevisionRecord
+that supplied the string during the batched load and deferred refresh. The
+identity and a string digest travel with the main cache payload. Experimental
+local/cluster/hash keys are isolated from the previous format; the existing
+invalidation check key and locks remain shared. The reserved metadata key
+cannot be a page title and is excluded from key enumeration/adaptive
+selection. Normal string lookup still returns the same type; the separate
+observation method returns a source or null (unknown). There is no DB lookup
+of page_latest during observation. The immediate text-only replace clears
+the witness even for equal strings. Old payloads and mismatched bytes are
+unknown, not positively classified.
+
+Limitations: this increment does not prove large messages, hook-defined
+values, fallback resolution as a whole, parser transformations, cached
+ParserOutput, sidebar or SiteNotice composites. It does not collect every
+source used by rendering, attest public visibility at replay, or authorize
+class publication. Measure blob growth and regeneration/rollback behavior
+before a release proposal. Later work must retain provenance through
+composite caches and use the existing batched FileTransclusionWitness
+security predicate. Do not treat unknown or absent observations as proof.
