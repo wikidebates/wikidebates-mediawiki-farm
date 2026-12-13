@@ -1,0 +1,80 @@
+{
+	"name": "TEST ONLY - native Vector SQL attribution and durable guard comparator FR EN",
+	"on": {
+		"push": {
+			"branches": [
+				"test/native-vector-sql-attribution-398"
+			],
+			"paths": [
+				".github/workflows/test-native-vector-attribution-398.yml"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"concurrency": {
+		"group": "${{ github.workflow }}-${{ github.ref }}",
+		"cancel-in-progress": true
+	},
+	"jobs": {
+		"http": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 20,
+			"strategy": {
+				"fail-fast": false,
+				"matrix": {
+					"language": [
+						"fr",
+						"en"
+					]
+				}
+			},
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false,
+						"ref": "7852c5730e975d61dbd3594389cdd607cdcbc6e5"
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, pdo_sqlite, sqlite3, mysqli, curl",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Verify disposable Farm and exact public dependency pins with candidate Core",
+					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\n# The private fork cannot be fetched by a public PR runner.\n# Exact private-fork HTTP validation runs separately inside its own repository.\ncheckout_exact skins/MinervaNeue https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git 3e1384140e74b1c17d1286dd0f021f25819bb057\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ntest \"$(git rev-parse HEAD)\" = \"7852c5730e975d61dbd3594389cdd607cdcbc6e5\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"2a5c617ac8296ddb6bef3bda295c25a76b4376f2\"\nprintf 'Farm: %s\\n' \"$(git rev-parse HEAD)\""
+				},
+				{
+					"name": "Install exact farm Composer dependencies",
+					"run": "composer install --no-interaction --prefer-dist --no-progress"
+				},
+				{
+					"name": "Attribute native and reviewed SQL, compare guarded durable V3",
+					"env": {
+						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
+					},
+					"run": "set -euo pipefail\nbash tests/ci/test-native-vector-attribution-398.sh\npython3 tests/ci/wd-native-vector-baseline/summarize-attribution.py \"$RUNNER_TEMP/native-vector-attribution-$WD_GRAPH_HTTP_LANGUAGE.log\" \"$WD_GRAPH_HTTP_LANGUAGE\"\n"
+				},
+				{
+					"name": "Retain HTTP measurements and diagnostics",
+					"if": "${{ always() }}",
+					"uses": "actions/upload-artifact@v7.0.2",
+					"with": {
+						"name": "native-vector-attribution-${{ matrix.language }}",
+						"path": "${{ runner.temp }}/native-vector-attribution-${{ matrix.language }}.log",
+						"if-no-files-found": "warn"
+					}
+				}
+			],
+			"name": "vector-attribution (${{ matrix.language }})"
+		}
+	}
+}
