@@ -44,10 +44,13 @@ export WD_TEST_STANDARD_MOBILE_PROFILE=1
 export WD_TEST_DURABLE_PUBLIC_SCOPE=1
 export WD_TEST_STANDARD_VECTOR_PROFILE=1
 export WD_TEST_STANDARD_PROFILE_TRANSITION=1
+export WD_TEST_INDEPENDENT_FILE_DEADLINE=1
 export WD_TEST_PARENT_FILE_RETENTION=1
 export WD_TEST_INDIRECT_FILE_RETENTION=1
 export MW_INSTALL_PATH="$PWD"
-for file in extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wikidebates/tests/argumentGraphHttpRouter.php extensions/Wikidebates/tests/argumentGraphRecentDebates.php; do
+for file in extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wikidebates/tests/argumentGraphHttpRouter.php extensions/MinervaFileCache/tests/unit.php
+php extensions/Wikidebates/tests/argumentGraphFragmentReplayCandidate.php
+php extensions/Wikidebates/tests/argumentGraphRecentDebates.php; do
 	php -l "$file"
 done
 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
