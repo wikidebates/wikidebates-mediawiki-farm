@@ -61,7 +61,7 @@ class Component:
 	slug: str
 	repo: str
 	pin: str
-	ruleset: int
+	ruleset: int | None
 	required: set
 	checks: dict
 
@@ -81,6 +81,12 @@ COMPONENTS = {
 		{"regression"}, {**PUBLIC_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml"}}),
 	"vector": Component("vector", "wikidebates/wikidebates-mediawiki-vector", "skins/Vector", 27866806,
 		{"component-baseline"}, {**PUBLIC_CHECKS, **REVIEWED_HTTP_CHECKS, **{"interlanguage": "interlanguage-php-checks.yml", "php": "pageforms-integration-checks.yml"}}),
+	# Resolve Minerva's new repository-owned protect-default ruleset at runtime.
+	# No guessed rule ID or automatic activation from a visibility change.
+	"minerva": Component("minerva", "wikidebates/MinervaNeue", "skins/MinervaNeue", None,
+		{"php-lint (8.4)", "php-lint (8.1)", "javascript-unit", "farm-integration", "minerva-search-http"},
+		{**PUBLIC_CHECKS, **REVIEWED_HTTP_CHECKS, "integrated": "farm-cross-extension-checks.yml",
+			"interlanguage": "interlanguage-php-checks.yml", "php": "pageforms-integration-checks.yml"}),
 	"replacetext": Component("replacetext", "wikidebates/wikidebates-replacetext-custom", "extensions/ReplaceText", 27866809,
 		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
 	"thanks": Component("thanks", "wikidebates/wikidebates-thanks", "extensions/Thanks", 27866808,
@@ -249,7 +255,7 @@ def valid_rules(ruleset, gate, app_id, original, core=False):
 	contexts = {check["context"]: check.get("integration_id") for check in checks.get("required_status_checks", [])}
 	return (
 		checks.get("strict_required_status_checks_policy") is True
-		and contexts.get(gate) == app_id
+		and (gate is None or contexts.get(gate) == app_id)
 		and all(contexts.get(name) == 15368 for name in original)
 		and {"pull_request", "deletion", "non_fast_forward"} <= set(rules)
 		and (not core or rules["pull_request"].get("allowed_merge_methods") == ["merge"])
@@ -586,10 +592,36 @@ class Coordinator:
 		except Blocked as error:
 			self.gate(FARM, pr, FARM_GATE, "pending", str(error))
 
-	def verify_rules(self):
-		rules = self.get(self.repo, "/rulesets/" + str(self.component.ruleset))
-		if not valid_rules(rules, CORE_GATE, self.app_id, self.component.required, True):
-			raise RuntimeError("Active mode requires strict, App-bound protections: " + self.repo)
+	def verify_rules(self, require_gate=True):
+		ruleset_id = self.component.ruleset
+		if ruleset_id is None:
+			# Only the fixed public Minerva repository may use dynamic discovery.
+			# Refuse inherited, ambiguous, inactive or truncated inventories.
+			if self.component.slug != "minerva" or self.repo != "wikidebates/MinervaNeue":
+				raise RuntimeError("Unknown dynamic protection target")
+			metadata = self.get(self.repo, "")
+			if (metadata.get("id") != 1320325664 or metadata.get("full_name") != self.repo
+					or metadata.get("private") is not False or metadata.get("default_branch") != "main"):
+				raise RuntimeError("Minerva public repository identity not verified")
+			inventory = self.get(self.repo, "/rulesets?includes_parents=false&per_page=100&page=1")
+			if not isinstance(inventory, list) or len(inventory) >= 100:
+				raise RuntimeError("Minerva ruleset inventory incomplete")
+			def owned(row):
+				return (isinstance(row, dict) and row.get("name") == "protect-default"
+					and row.get("target") == "branch" and row.get("source_type") == "Repository"
+					and row.get("source") == self.repo)
+			matches = [row for row in inventory if owned(row)]
+			if (len(matches) != 1 or matches[0].get("enforcement") != "active"
+					or type(matches[0].get("id")) is not int or matches[0]["id"] <= 0):
+				raise RuntimeError("Minerva active repository protection not verified")
+			ruleset_id = matches[0]["id"]
+			rules = self.get(self.repo, "/rulesets/" + str(ruleset_id))
+			if not owned(rules) or rules.get("id") != ruleset_id or rules.get("bypass_actors") != []:
+				raise RuntimeError("Minerva ruleset identity or bypass policy differs")
+		else:
+			rules = self.get(self.repo, "/rulesets/" + str(ruleset_id))
+		if not valid_rules(rules, CORE_GATE if require_gate else None, self.app_id, self.component.required, True):
+			raise RuntimeError("Strict component protections not verified: " + self.repo)
 
 	def reconcile_component(self, managed):
 		numbers = set(managed)
@@ -659,6 +691,9 @@ class Coordinator:
 			try:
 				if c is not self and c.mode == "active":
 					c.verify_rules()
+				elif c.component.slug == "minerva":
+					# Pilot verifies existing strict source CI, before requiring the App gate.
+					c.verify_rules(require_gate=False)
 				errors.extend(c.reconcile_component(managed[c.component.slug]))
 			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
 				errors.append(f"{c.repo}: {error}")
