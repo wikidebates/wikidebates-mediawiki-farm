@@ -61,7 +61,7 @@
 					"env": {
 						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
 					},
-					"run": "bash tests/ci/test-literal-file-class.sh\ngrep -Fxq 'WD_LITERAL_CLASS_HTTP=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\""
+					"run": "bash tests/ci/test-literal-file-class.sh\ngrep -Fxq 'WD_LITERAL_CLASS_HTTP=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\ngrep -Fxq 'WD_LITERAL_CLASS_INVENTORY=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\n"
 				},
 				{
 					"name": "Retain HTTP measurements and diagnostics",
