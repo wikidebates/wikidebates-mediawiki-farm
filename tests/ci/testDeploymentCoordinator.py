@@ -255,6 +255,11 @@ class PolicyTests(unittest.TestCase):
 			self.assertIn(f"checkout_exact skins/{skin} https://github.com/wikidebates/{repo}.git", checkout)
 			self.assertIn(f"git ls-tree HEAD skins/{skin}", checkout)
 		self.assertNotIn("wikimedia/mediawiki-skins-MinervaNeue", checkout)
+		# The physical-retirement rehearsal invokes the same exact-skin HTTP script.
+		retirement = json.loads((workflows / "smw-retirement-rehearsal.yml").read_text(encoding="utf-8"))
+		retirement_checkout = next(step["run"] for step in retirement["jobs"]["http"]["steps"]
+			if step.get("name") == "Check out exact tracked public dependencies and Core gitlink")
+		self.assertEqual(retirement_checkout, checkout)
 		smoke = json.loads((workflows / "public-component-smoke.yml").read_text(encoding="utf-8"))
 		for event in ("pull_request", "push"):
 			self.assertIn("skins/MinervaNeue", smoke["on"][event]["paths"])

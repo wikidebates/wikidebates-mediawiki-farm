@@ -68,7 +68,7 @@
 	branch = REL1_43
 [submodule "skins/MinervaNeue"]
 	path = skins/MinervaNeue
-	url = https://github.com/wikidebates/MinervaNeue.git
+	url = git@github.com:wikidebates/MinervaNeue.git
 	branch = main
 [submodule "skins/Vector"]
 	path = skins/Vector
