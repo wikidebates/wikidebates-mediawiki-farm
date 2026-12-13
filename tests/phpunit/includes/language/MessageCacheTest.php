@@ -425,18 +425,22 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 			'namespace' => NS_MEDIAWIKI,
 			'title' => 'Wd-witness-fallback',
 		];
+		$languages = $this->getServiceContainer()->getLanguageFactory();
+		$ab = $languages->getLanguage( 'ab' );
+		$deLang = $languages->getLanguage( 'de' );
+		$en = $languages->getLanguage( 'en' );
 		$used = '';
 		$this->assertSame( [ 'message' => 'Russian witness ', 'source' => $expectedRu ],
-			$cache->getWithRevisionWitness( 'wd-witness-fallback', true, 'ab', $used ) );
+			$cache->getWithRevisionWitness( 'wd-witness-fallback', true, $ab, $used ) );
 		$this->assertSame( 'wd-witness-fallback', $used );
-		$this->assertSame( 'Russian witness ', $cache->get( 'wd-witness-fallback', true, 'ab' ) );
+		$this->assertSame( 'Russian witness ', $cache->get( 'wd-witness-fallback', true, $ab ) );
 		$this->assertSame( [ 'message' => 'German witness', 'source' => $expectedDe ],
-			$cache->getWithRevisionWitness( 'wd-witness-fallback', true, 'de' ) );
+			$cache->getWithRevisionWitness( 'wd-witness-fallback', true, $deLang ) );
 
-		$missing = $cache->getWithRevisionWitness( 'wd-witness-not-existing', true, 'ab' );
+		$missing = $cache->getWithRevisionWitness( 'wd-witness-not-existing', true, $ab );
 		$this->assertSame( [ 'message' => false, 'source' => null ], $missing );
-		$software = $cache->getWithRevisionWitness( 'go', false, 'en' );
-		$this->assertSame( $cache->get( 'go', false, 'en' ), $software['message'] );
+		$software = $cache->getWithRevisionWitness( 'go', false, $en );
+		$this->assertSame( $cache->get( 'go', false, $en ), $software['message'] );
 		$this->assertIsString( $software['message'] );
 		$this->assertNull( $software['source'] );
 
@@ -447,10 +451,10 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 			'wd-witness-callable' => static fn () => 'wd-witness-fallback',
 		];
 		$this->assertSame( [ 'message' => 'Russian witness ', 'source' => $expectedRu ],
-			$cache->getWithRevisionWitness( 'wd-witness-alias', true, 'ab', $used ) );
+			$cache->getWithRevisionWitness( 'wd-witness-alias', true, $ab, $used ) );
 		$this->assertSame( 'wd-witness-fallback', $used );
 		$this->assertSame( [ 'message' => 'Russian witness ', 'source' => null ],
-			$cache->getWithRevisionWitness( 'wd-witness-callable', true, 'ab' ) );
+			$cache->getWithRevisionWitness( 'wd-witness-callable', true, $ab ) );
 	}
 
 	public function testMemoizedMessageRevisionWitness() {
