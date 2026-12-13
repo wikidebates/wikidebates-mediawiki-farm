@@ -158,6 +158,39 @@ class PolicyTests(unittest.TestCase):
 		rules["rules"][-1]["parameters"]["strict_required_status_checks_policy"] = False
 		self.assertFalse(dc.valid_rules(rules, dc.CORE_GATE, 42, {"javascript"}, True))
 
+	def test_minerva_ruleset_discovery_fails_closed(self):
+		component = dc.COMPONENTS["minerva"]
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42, component)
+		metadata = {"id": 1320325664, "full_name": component.repo, "private": False, "default_branch": "main"}
+		identity = {"id": 7, "name": "protect-default", "target": "branch", "source_type": "Repository",
+			"source": component.repo, "enforcement": "active"}
+		checks = [{"context": name, "integration_id": 15368} for name in sorted(component.required)]
+		rules = {**identity, "bypass_actors": [], "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+			"rules": [{"type": "pull_request", "parameters": {"allowed_merge_methods": ["merge"]}},
+				{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "required_status_checks",
+				"parameters": {"strict_required_status_checks_policy": True, "required_status_checks": checks}}]}
+		with patch.object(c, "get", side_effect=[metadata, [identity], rules]):
+			c.verify_rules(require_gate=False)
+		with patch.object(c, "get", side_effect=[metadata, [identity], rules]):
+			with self.assertRaises(RuntimeError):
+				c.verify_rules()
+		checks.append({"context": dc.CORE_GATE, "integration_id": 42})
+		with patch.object(c, "get", side_effect=[metadata, [identity], rules]):
+			c.verify_rules()
+		for inventory in ([], [identity, {**identity, "id": 8}], [{**identity, "source_type": "Organization"}],
+				[{**identity, "enforcement": "disabled"}], [identity] * 100):
+			with patch.object(c, "get", side_effect=[metadata, inventory]):
+				with self.assertRaises(RuntimeError):
+					c.verify_rules(require_gate=False)
+		for wrong in ({**rules, "bypass_actors": [{"actor_id": 1}]}, {**rules, "source": "other/repo"},
+				{**rules, "id": 8}):
+			with patch.object(c, "get", side_effect=[metadata, [identity], wrong]):
+				with self.assertRaises(RuntimeError):
+					c.verify_rules(require_gate=False)
+		with patch.object(c, "get", return_value={**metadata, "private": True}):
+			with self.assertRaises(RuntimeError):
+				c.verify_rules(require_gate=False)
+
 	def test_unchanged_own_status_does_not_consume_status_quota(self):
 		api = Mock()
 		api.pages.return_value = iter([
@@ -187,8 +220,10 @@ class PolicyTests(unittest.TestCase):
 				{"context": dc.CORE_GATE, "state": "success", "description": "verified"})
 
 	def test_component_registry_and_modes_are_allowlisted(self):
-		self.assertEqual(len(dc.COMPONENTS), 8)
+		self.assertEqual(len(dc.COMPONENTS), 9)
 		self.assertEqual(dc.component_modes(""), {})
+		self.assertEqual(dc.additional_repositories('{"minerva":"pilot"}'), "MinervaNeue")
+		self.assertEqual(dc.COMPONENTS["minerva"].pin, "skins/MinervaNeue")
 		self.assertEqual(dc.additional_repositories('{"wikiseo":"pilot","vector":"active"}'),
 			"wikidebates-mediawiki-vector,WikiSEO")
 		for raw in ('[]', '{"core":"pilot"}', '{"MinervaNeue":"pilot"}', '{"vector":"disabled"}'):
@@ -243,7 +278,7 @@ class PolicyTests(unittest.TestCase):
 		})
 		self.assertEqual(dc.REVIEWED_HTTP_CHECKS, names)
 		self.assertEqual(len(dc.CHECKS), 7)
-		for slug in ("core", "vector"):
+		for slug in ("core", "vector", "minerva"):
 			component = dc.COMPONENTS[slug]
 			self.assertIn(component.pin, workflow["on"]["pull_request"]["paths"])
 			self.assertEqual({name: component.checks[name] for name in names}, names)
@@ -267,7 +302,7 @@ class PolicyTests(unittest.TestCase):
 		self.assertFalse((root / "tests" / "ci" / "reviewed-graph-html-core.txt").exists())
 
 	def test_reviewed_http_missing_or_failed_language_blocks_core_and_vector(self):
-		for slug in ("core", "vector"):
+		for slug in ("core", "vector", "minerva"):
 			component = dc.COMPONENTS[slug]
 			c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42, component)
 			farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A, slug))
