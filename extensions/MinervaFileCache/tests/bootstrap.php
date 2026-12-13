@@ -23,6 +23,7 @@ function minervaExtensionTestSettings($settings): void {
 			false : $root . '/state/mobile-cache',
 		'MinervaFileCacheEpoch' => is_file($root . '/state/epoch-changed') ? '2' : '1',
 		'MinervaFileCacheTTL' => is_file($root . '/state/short-ttl') ? 1 : 300,
+		'MinervaFileCacheSharedMobileProfile' => is_file($root . '/state/shared-mobile-profile'),
 		'MinervaFileCacheDebugHeaders' => !is_file($root . '/state/debug-off'),
 		'Hooks' => [
 			'HTMLFileCache::useFileCache' => [static function ($context) {

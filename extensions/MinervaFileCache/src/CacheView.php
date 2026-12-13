@@ -73,6 +73,15 @@ trait CacheView {
 		}
 	}
 
+	private static function exactMobileVariant($context): string {
+		$request = $context->getRequest();
+		$config = $context->getConfig();
+		return json_encode([$request->getRequestURL(), $request->getProtocol(),
+			$config->get('Server'), $config->get('LanguageCode'),
+			$request->getHeader('Host'), $request->getHeader('User-Agent'),
+			$request->getHeader('Accept-Language'), $request->getHeader('X-Subdomain')], JSON_THROW_ON_ERROR);
+	}
+
 	private function tryMobileFileCache(): bool {
 		$context = $this->getContext();
 		$config = $context->getConfig();
@@ -109,10 +118,10 @@ trait CacheView {
 			$identity['revision'], (string)$identity['touched'])) {
 			return $this->bypass('not-public');
 		}
-		$variant = json_encode([$request->getRequestURL(), $request->getProtocol(),
-			$config->get('Server'), $config->get('LanguageCode'),
-			$request->getHeader('Host'), $request->getHeader('User-Agent'),
-			$request->getHeader('Accept-Language'), $request->getHeader('X-Subdomain')]);
+		$exact = self::exactMobileVariant($context);
+		$shared = MobileProfile::enabled($config);
+		$variant = $shared ? MobileProfile::forRequest($context, $exact) : $exact;
+		if ($variant === null) { return $this->bypass('mobile-profile'); }
 		$store = Hooks::store();
 		$page = $this->getTitle()->getPrefixedDBkey();
 		$snapshot = $store->readIfPresent($page, $variant, $identity);
@@ -156,7 +165,7 @@ trait CacheView {
 					$expires = (int)wfTimestamp(TS_UNIX, $output->getCacheTime()) + $output->getCacheExpiry();
 				}
 			});
-		ob_start(function ($html, $phase) use ($store, $page, $variant, $identity, $snapshot, $fill, $context, &$expires, $expiryScope) {
+		ob_start(function ($html, $phase) use ($store, $page, $variant, $identity, $snapshot, $fill, $context, $exact, $shared, &$expires, $expiryScope) {
 			try {
 				if (!($phase & PHP_OUTPUT_HANDLER_FINAL) || ($phase & PHP_OUTPUT_HANDLER_CLEAN)) {
 					return $html;
@@ -177,6 +186,12 @@ trait CacheView {
 				}
 				if ($reason !== null) {
 					$this->diagnostic('BYPASS', $reason);
+					return $html;
+				}
+				if ($shared !== MobileProfile::enabled($context->getConfig()) ||
+					($shared && (self::exactMobileVariant($context) !== $exact ||
+						MobileProfile::forRequest($context, $exact) !== $variant))) {
+					$this->diagnostic('BYPASS', 'mobile-profile');
 					return $html;
 				}
 				$headers = ResponsePolicy::headersForStorage($html, headers_list(), $reason);

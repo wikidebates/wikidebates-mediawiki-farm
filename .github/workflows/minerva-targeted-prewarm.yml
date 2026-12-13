@@ -14,6 +14,7 @@ on:
       - 'extensions/MinervaFileCache/src/Cached*.php'
       - 'extensions/MinervaFileCache/src/Hooks.php'
       - 'extensions/MinervaFileCache/src/Prewarm.php'
+      - 'extensions/MinervaFileCache/src/MobileProfile.php'
       - 'extensions/MinervaFileCache/src/TargetedHttpPacing.php'
       - 'extensions/MinervaFileCache/src/PublicPageGuard.php'
       - 'extensions/MinervaFileCache/src/ResponsePolicy.php'
@@ -44,6 +45,7 @@ jobs:
           coverage: none
       - name: Syntax check and isolated page-id prewarm regressions
         run: |
+          php -l extensions/MinervaFileCache/src/MobileProfile.php
           php -l extensions/MinervaFileCache/maintenance/prewarm.php
           php -l extensions/MinervaFileCache/tests/prewarm-command-unit.php
           php extensions/MinervaFileCache/tests/prewarm-unit.php
@@ -74,3 +76,11 @@ jobs:
         run: |
           php -l extensions/MinervaFileCache/tests/prewarm-targeted-http.php
           php extensions/MinervaFileCache/tests/prewarm-targeted-http.php
+
+      - name: Verify the shared profile in a separate disposable laboratory
+        run: |
+          LAB="$RUNNER_TEMP/minerva-shared-$GITHUB_RUN_ID"
+          python3 extensions/MinervaFileCache/tests/prepare.py "$LAB"
+          export MINERVA_TEST_ROOT="$LAB"
+          php extensions/MinervaFileCache/tests/manage.php initialize
+          php extensions/MinervaFileCache/tests/prewarm-targeted-http.php --shared

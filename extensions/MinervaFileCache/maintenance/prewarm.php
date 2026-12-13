@@ -258,7 +258,10 @@ class PrewarmMinervaFileCache extends Maintenance {
 								$variant = Prewarm::targetVariant(
 									$url, $server, (string)$config->get('LanguageCode'), $userAgent
 								);
-								$localHit = \MediaWiki\Extension\MinervaFileCache\PublicPageGuard::matches(
+								if (\MediaWiki\Extension\MinervaFileCache\MobileProfile::enabled($config)) {
+									$variant = \MediaWiki\Extension\MinervaFileCache\MobileProfile::forPrewarm($config, $variant);
+								}
+								$localHit = $variant !== null && \MediaWiki\Extension\MinervaFileCache\PublicPageGuard::matches(
 									$title, $identity['revision'], $identity['touched']
 								) && Hooks::store()->readIfPresent(
 									$title->getPrefixedDBkey(), $variant, $identity

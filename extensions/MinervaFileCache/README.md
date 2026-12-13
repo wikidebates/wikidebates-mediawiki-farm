@@ -100,9 +100,14 @@ mettant `$wgMinervaFileCacheDebugHeaders = false` si souhaité.
   de fichiers. Les classes natives `CategoryPage` et `ImagePage` sont conservées.
 - Sessions connectées, cookies, notifications personnelles, redirections,
   anciennes révisions, formulaires, actions API et pages spéciales exclus.
-- Un fichier distinct par URL, User-Agent complet, langue acceptée et variante
-  de sous-domaine. Cela conserve les différences entre navigateurs ; un nouveau
-  navigateur ou une nouvelle version commence avec un `MISS`.
+- Par défaut, un fichier distinct par URL, User-Agent complet, langue acceptée et variante
+  de sous-domaine. Avec `$wgMinervaFileCacheSharedMobileProfile = true`, le contexte
+  mobile standard anonyme utilise une clé commune aux navigateurs de téléphone,
+  sans distinction Android/iPhone. La langue effective doit être celle du wiki ;
+  tablettes, vues non mobiles, AMC/bêta et contextes non compatibles restent hors
+  de ce profil. Les anciennes clés ne sont pas migrées. Ce mode est explicite :
+  vérifier les extensions et personnalisations susceptibles de varier le rendu
+  selon le navigateur avant activation. La politique de sécurité reste inchangée.
 - Le HTML et les en-têtes de sécurité compatibles sont restitués ensemble.
   Aucune politique CSP n'est affaiblie : les réponses à nonce sont exclues.
   Les réponses qui posent un cookie ou déclarent un `Vary` inconnu sont exclues.
