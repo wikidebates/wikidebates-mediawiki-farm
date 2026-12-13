@@ -64,8 +64,12 @@ class Hooks {
 		$indirect = false;
 		try {
 			$policy = \MediaWiki\Extension\Wikidebates\Reading\FileReplayPolicy::class;
-			$indirect = $title->canExist() &&
-				is_callable([$policy, 'indirectEnabled']) && $policy::indirectEnabled();
+			// An older Core companion still hard-invalidates only main-space
+			// direct edits. Keep its original scope during a rolling update.
+			$indirect = is_callable([$policy, 'indirectForTitle'])
+				? $policy::indirectForTitle($title)
+				: ($title->getNamespace() === NS_MAIN &&
+					is_callable([$policy, 'indirectEnabled']) && $policy::indirectEnabled());
 		} catch (\Throwable $e) {
 			self::logFailure('indirect-policy', $e);
 		}
