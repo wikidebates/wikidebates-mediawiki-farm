@@ -661,14 +661,24 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 	}
 
 	public function testLocalisationOriginObservedAtGeneration() {
+		// Use the exact native producer, not a bulk-loader or a test
+		// subclass inherited from the PHPUnit environment.
+		$this->overrideConfigValue( MainConfigNames::LocalisationCacheConf, array_replace(
+			$this->getConfVar( MainConfigNames::LocalisationCacheConf ),
+			[ 'class' => LocalisationCache::class ]
+		) );
+		$this->clearHook( 'LocalisationCacheRecacheFallback' );
+		$this->clearHook( 'LocalisationCacheRecache' );
 		$services = $this->getServiceContainer();
 		$lc = $services->getLocalisationCache();
 		$cache = $services->getMessageCache();
 		$lang = $services->getLanguageFactory()->getLanguage( 'en' );
-
-		$this->clearHook( 'LocalisationCacheRecacheFallback' );
-		$this->clearHook( 'LocalisationCacheRecache' );
+		$this->assertSame( LocalisationCache::class, get_class( $lc ) );
+		$wrapped = TestingAccessWrapper::newFromObject( $lc );
+		$this->assertFalse( $wrapped->observationHookContainer->isRegistered( 'LocalisationCacheRecacheFallback' ) );
+		$this->assertFalse( $wrapped->observationHookContainer->isRegistered( 'LocalisationCacheRecache' ) );
 		$lc->recache( 'en' );
+		$this->assertArrayHasKey( 'go', $wrapped->observedJsonMessageKeys['en'] ?? [] );
 		$raw = $lc->getSubitem( 'en', 'messages', 'go' );
 		$this->assertIsString( $raw );
 		$this->assertTrue( $lc->isObservedJsonMessage( 'en', 'go', $raw ) );
