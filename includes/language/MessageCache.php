@@ -1588,6 +1588,11 @@ class MessageCache implements LoggerAwareInterface {
 	public function getMsgFromNamespaceWithRevisionWitness( $title, $code ): array {
 		$source = null;
 		$message = $this->getMsgFromNamespaceInternal( $title, $code, $source, true );
+		// Direct namespace queries are not the reviewed fallback chain.
+		// A false result can control arbitrary external rendering logic.
+		if ( $message === false ) {
+			self::recordRevisionObservation( null );
+		}
 		return [ 'message' => $message, 'source' => $source ];
 	}
 

@@ -1015,6 +1015,16 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 			'reasons' => [ 'localisation-json-current-generation', 'message-main-map-no-page-observed' ],
 		], $cold['observations'] );
 		$this->assertSame( $cold, $read(), 'original negative process hit' );
+		$direct = MessageCache::captureRevisionObservations(
+			static fn () => $cache->getMsgFromNamespace( 'Allpages', 'de' )
+		);
+		$this->assertFalse( $direct['value'] );
+		$this->assertTrue( $direct['observations']['unresolved'] );
+		$directWitness = MessageCache::captureRevisionObservations(
+			static fn () => $cache->getMsgFromNamespaceWithRevisionWitness( 'Allpages', 'de' )
+		);
+		$this->assertSame( [ 'message' => false, 'source' => null ], $directWitness['value'] );
+		$this->assertTrue( $directWitness['observations']['unresolved'] );
 		$this->assertFalse( $wrapped->observedMainMapAbsence( 'de', 'Recentchanges' ) );
 		$this->assertFalse( $wrapped->observedMainMapAbsence( 'de', 'Wd-map-inventory-custom' ) );
 		$this->assertFalse( $wrapped->observedMainMapAbsence( 'de', 'Allpages/en' ) );
