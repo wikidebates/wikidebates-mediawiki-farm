@@ -36,7 +36,7 @@
 					"with": {
 						"persist-credentials": false,
 						"submodules": false,
-						"ref": "6b678441526635a87ac3b4dcc172f392e1bba2cf"
+						"ref": "7b810f8e55e715e2307c90a2689883865212e843"
 					}
 				},
 				{
@@ -50,7 +50,7 @@
 				},
 				{
 					"name": "Verify disposable Farm and exact public dependency pins with candidate Core",
-					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\n# The private fork cannot be fetched by a public PR runner.\n# Exact private-fork HTTP validation runs separately inside its own repository.\ncheckout_exact skins/MinervaNeue https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git 3e1384140e74b1c17d1286dd0f021f25819bb057\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ntest \"$(git rev-parse HEAD)\" = \"6b678441526635a87ac3b4dcc172f392e1bba2cf\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"59e1d02151c171470e4c78f7ff80232f8eff6853\"\nprintf 'Farm: %s\\n' \"$(git rev-parse HEAD)\""
+					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\n# The private fork cannot be fetched by a public PR runner.\n# Exact private-fork HTTP validation runs separately inside its own repository.\ncheckout_exact skins/MinervaNeue https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git 3e1384140e74b1c17d1286dd0f021f25819bb057\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ntest \"$(git rev-parse HEAD)\" = \"7b810f8e55e715e2307c90a2689883865212e843\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"548377006fc6c8a11c478551441de1975791f4e8\"\nprintf 'Farm: %s\\n' \"$(git rev-parse HEAD)\""
 				},
 				{
 					"name": "Install exact farm Composer dependencies",
@@ -61,7 +61,7 @@
 					"env": {
 						"WD_GRAPH_HTTP_LANGUAGE": "${{ matrix.language }}"
 					},
-					"run": "bash tests/ci/test-shared-reading-file-first-398.sh\ngrep -Fxq 'WD_REGISTERED_READING_REPLAY=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\ngrep -Fxq 'WD_READING_FILE_FIRST=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\n"
+					"run": "bash tests/ci/test-shared-reading-file-first-398.sh\ngrep -Fxq 'WD_REGISTERED_READING_REPLAY=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\ngrep -Fxq 'WD_READING_FILE_FIRST=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\ngrep -Fxq 'WD_READING_NATIVE_PARSER_CACHE=PASS' \"$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log\"\n"
 				},
 				{
 					"name": "Retain HTTP measurements and diagnostics",
