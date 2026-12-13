@@ -56,6 +56,18 @@ final class MobileProfile {
 				$request->getMethod() !== 'GET' || $request->getHeader('X-Subdomain')) {
 				return null;
 			}
+			// Client hints are normal on Chrome. Explicit proxy/device overrides
+			// are not part of this standard phone profile.
+			foreach (['X-Device', 'X-Device-Type', 'X-WAP-Profile', 'Profile'] as $header) {
+				if ($request->getHeader($header) !== false) { return null; }
+			}
+			$custom = $config->get('MFMobileHeader');
+			if ($custom && (!is_string($custom) || $request->getHeader($custom) !== false)) {
+				return null;
+			}
+			foreach ($_SERVER as $name => $unused) {
+				if (str_starts_with($name, 'AMF_DEVICE_')) { return null; }
+			}
 			$pageLanguage = $context->getTitle()->getPageLanguage();
 			$services = MediaWikiServices::getInstance();
 			if ($pageLanguage->getCode() !== $language ||

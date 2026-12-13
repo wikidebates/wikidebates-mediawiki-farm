@@ -26,6 +26,7 @@ on:
       - 'extensions/MinervaFileCache/tests/prewarm-command-unit.php'
       - 'extensions/MinervaFileCache/tests/prewarm-targeted-http.php'
       - 'extensions/MinervaFileCache/tests/prewarm-unit.php'
+      - 'extensions/MinervaFileCache/tests/mobile-profile-unit.php'
       - '.github/workflows/minerva-targeted-prewarm.yml'
 
 permissions:
@@ -49,6 +50,7 @@ jobs:
           php -l extensions/MinervaFileCache/maintenance/prewarm.php
           php -l extensions/MinervaFileCache/tests/prewarm-command-unit.php
           php extensions/MinervaFileCache/tests/prewarm-unit.php
+          php extensions/MinervaFileCache/tests/mobile-profile-unit.php
           php extensions/MinervaFileCache/tests/prewarm-category-unit.php
           php extensions/MinervaFileCache/tests/prewarm-command-unit.php
 
