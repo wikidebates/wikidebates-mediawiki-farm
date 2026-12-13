@@ -346,8 +346,8 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$wrapped->srvCache = new HashBagOStuff();
 		$wrapped->wanCache = new WANObjectCache( [ 'cache' => new HashBagOStuff() ] );
 
-		$oldText = str_repeat( 'Old large message. ', 12 );
-		$newText = str_repeat( 'New large message. ', 12 );
+		$oldText = rtrim( str_repeat( 'Old large message. ', 12 ) );
+		$newText = rtrim( str_repeat( 'New large message. ', 12 ) );
 		$original = $this->makePage( 'Log', 'de', $oldText );
 		$old = $wrapped->loadFromDB( 'de' );
 		$this->assertSame( '!TOO BIG', $old['Log'] );
