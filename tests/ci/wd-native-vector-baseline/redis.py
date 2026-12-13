@@ -44,7 +44,7 @@ replace(tests + "argumentGraphHttpSettings.php",
 replace(tests + "argumentGraphHttpSettings.php",
 	"'MainCacheType' => CACHE_DB,",
 	"""'MainCacheType' => 'wd-disposable-redis',
-		'ObjectCaches' => [
+		'ObjectCaches' => \\MediaWiki\\MainConfigSchema::ObjectCaches['default'] + [
 			'wd-disposable-redis' => [
 				'class' => \\Wikimedia\\ObjectCache\\RedisBagOStuff::class,
 				'servers' => [$redisSocket], 'automaticFailover' => false,
