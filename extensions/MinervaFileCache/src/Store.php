@@ -8,6 +8,7 @@ class Store {
 	public const RETENTION_SEAL_VERSION = 1;
 	public const REPLAY_SEAL_VERSION = 2;
 	public const SOURCE_SEAL_VERSION = 3;
+	public const INDEPENDENT_DEADLINE_VERSION = 1;
 	public const INDIRECT_GENERATION_VERSION = 1;
 	private string $root;
 	private int $ttl;
@@ -65,6 +66,16 @@ class Store {
 			self::supportedSeal($seal) && in_array($seal['version'], [self::REPLAY_SEAL_VERSION, self::SOURCE_SEAL_VERSION], true);
 	}
 
+	/** A separate publication deadline requires a complete original V3 seal. */
+	private static function validSourceDeadline(array $entry): bool {
+		if (!array_key_exists('publication_source_expires', $entry)) { return true; }
+		$source = $entry['publication_source_expires'];
+		return self::hasPublicationDeadline($entry) &&
+			($entry['retention']['version'] ?? null) === self::SOURCE_SEAL_VERSION &&
+			is_int($source) && is_int($entry['created'] ?? null) && is_int($entry['expires'] ?? null) &&
+			$entry['created'] < $source && $source < $entry['expires'];
+	}
+
 	/** Validate entries consistently for ordinary reads and fragment fallback. */
 	private static function proofMatches(?array $proof, mixed $body): bool {
 		return is_string($body) && is_array($proof) && count($proof) === 2 &&
@@ -82,7 +93,7 @@ class Store {
 		} elseif (array_key_exists('reviewed_proof', $entry ?? [])) {
 			return false;
 		}
-		return $entry !== null &&
+		return $entry !== null && self::validSourceDeadline($entry) &&
 			($entry['generation'] ?? null) === $generation &&
 			($entry['identity'] ?? null) === $identity &&
 			is_int($entry['expires'] ?? null) &&
@@ -257,19 +268,22 @@ class Store {
 
 	public function publish(string $page, string $variant, array $identity, string $generation,
 		string $body, array $headers, int $expires = PHP_INT_MAX, bool $initialize = false,
-		?array $reviewedProof = null, ?callable $sealRetention = null): bool {
+		?array $reviewedProof = null, ?callable $sealRetention = null, bool $independentDeadline = false): bool {
 		$reviewed = ($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1';
 		if ($reviewed !== ($reviewedProof !== null) || ($reviewed && !self::proofMatches($reviewedProof, $body))) { return false; }
 		if (strlen($body) > $this->maxBytes) { return false; }
 		$dir = $this->pageDirectory($page);
 		$created = time();
-		// Parser expiry is only an eligibility check, never a maximum file age.
-		if ($expires <= $created) { return false; }
-		// Reviewed HTML has a real parser/proof deadline; preserve the
-		// historical configured-lifetime behavior for every legacy file.
-		$expires = $reviewed ? min($expires, $this->expiresAt($created)) : $this->expiresAt($created);
+		// Freshness is mandatory at publication, even for independently
+		// revocable files whose lifetime is set by the configured file TTL.
+		$sourceExpires = $expires;
+		if ($sourceExpires <= $created) { return false; }
+		$fileExpires = $this->expiresAt($created);
+		$strictExpires = $reviewed ? min($sourceExpires, $fileExpires) : $fileExpires;
+		$separate = $reviewed && $independentDeadline && $sealRetention !== null && $fileExpires > $sourceExpires;
 		$entry = ['generation' => $generation, 'identity' => $identity, 'created' => $created,
-			'expires' => $expires, 'variant' => $variant, 'body' => $body, 'headers' => $headers];
+			'expires' => $separate ? $fileExpires : $strictExpires, 'variant' => $variant, 'body' => $body, 'headers' => $headers];
+		if ($separate) { $entry['publication_source_expires'] = $sourceExpires; }
 		$retainedGeneration = $this->retainedGeneration($dir, $generation);
 		if ($reviewed) { $entry['reviewed_proof'] = $reviewedProof; }
 		if ($reviewed && $sealRetention !== null && $retainedGeneration !== $generation) {
@@ -278,14 +292,20 @@ class Store {
 		}
 		if ($sealRetention !== null) {
 			if (!$reviewed) { return false; }
-			// The strict publisher may bind the final, clamped immutable
-			// snapshot. Old callers and legacy files are unchanged.
+			// Sign the actual original deadline and original source expiry.
+			// If V3 publication is refused, retain only the strict lifetime.
+			// Never sign a second envelope or extend an unsealed entry.
 			$seal = $sealRetention($entry);
 			if ($seal !== null) {
 				if (!self::supportedSeal($seal)) { return false; }
 				$entry['retention'] = $seal;
+			} elseif ($separate) {
+				unset($entry['publication_source_expires']);
+				$entry['expires'] = $strictExpires;
 			}
 		}
+		if (!self::validSourceDeadline($entry)) { return false; }
+		$expires = $entry['expires'];
 		$json = json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 		if ($json === false || strlen($json) > $this->maxBytes * 2) { return false; }
 		// Prepare and compress outside the exclusive page lock.
@@ -324,7 +344,8 @@ class Store {
 				}
 				// A concurrent purge must prevent an older rendering from being published.
 				if (@file_get_contents($generationPath) !== $generation ||
-					$this->retainedGeneration($dir, $generation) !== $retainedGeneration || $expires <= time()) {
+					$this->retainedGeneration($dir, $generation) !== $retainedGeneration || $expires <= time() ||
+					($reviewed && $sourceExpires <= time())) {
 					return false;
 				}
 				return @rename($temp, self::variantPath($dir, $variant, $identity));
@@ -441,7 +462,7 @@ class Store {
 						$expires = is_int($entry['expires'] ?? null) &&
 							($entry['identity']['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' &&
 							is_array($entry['reviewed_proof'] ?? null) &&
-							self::proofMatches($entry['reviewed_proof'], $entry['body'] ?? null)
+							self::proofMatches($entry['reviewed_proof'], $entry['body'] ?? null) && self::validSourceDeadline($entry)
 							? min($expires, $entry['expires']) : 0;
 					} elseif (is_array($entry['reviewed_proof'] ?? null)) {
 						// An earlier draft used the legacy filename for reviewed payloads.
