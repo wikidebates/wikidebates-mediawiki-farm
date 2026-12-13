@@ -28,7 +28,7 @@
 				"Public component pinned smoke checks",
 				"PageForms editing integration",
 				"Interlanguage PHP checks",
-				"Reviewed graph HTML HTTP (FR EN / Vector / upstream Minerva / MariaDB)",
+				"Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)",
 				"Composer lockfile security audit",
 				"Exact Farm ResourceLoader HTTP bundle validation",
 				"SMW and Maps physical removal (locked Composer transition / FR EN native SQL HTTP)"

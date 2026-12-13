@@ -24,8 +24,8 @@ CORE_GATE = "farm-preflight"
 FARM_GATE = "deployment-ready"
 SHA = r"[0-9a-f]{40}"
 RESERVED_PREFIX = "deploy-coordinated/"
-# Both language jobs must pass on the exact candidate; the public Minerva
-# substitute never certifies the separate private fork.
+# Both language jobs must pass on the exact candidate, including the
+# exact public Minerva and Vector gitlinks (no upstream skin substitute).
 REVIEWED_HTTP_CHECKS = {
 	"reviewed-graph-html-http (fr)": "reviewed-graph-html-http.yml",
 	"reviewed-graph-html-http (en)": "reviewed-graph-html-http.yml",
