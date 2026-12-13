@@ -466,9 +466,18 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 
 		// A cache miss for a known software key is not a native
 		// individual page lookup and must remain unproved.
+		// Earlier native tests create an actual MediaWiki:Go override.
+		// Use a known software key with no local override in this fixture.
+		$softwareKey = 'Allpages';
+		$this->assertTrue( $wrapped->isMainCacheable( $softwareKey, 'de' ) );
+		$this->assertArrayNotHasKey( $softwareKey, $snapshot );
+		$this->assertSame(
+			[ 'revision' => false, 'status' => 'no-page-id' ],
+			$lookup->getKnownCurrentRevisionWithLookupStatus( Title::makeTitle( NS_MEDIAWIKI, $softwareKey ) )
+		);
 		$wrapped->cache->set( 'de', $snapshot );
 		$software = MessageCache::captureRevisionObservations(
-			static fn () => $cache->getMsgFromNamespace( 'Go', 'de' )
+			static fn () => $cache->getMsgFromNamespace( $softwareKey, 'de' )
 		);
 		$this->assertFalse( $software['value'] );
 		$this->assertContains( 'message-main-map-miss-unproved', $software['observations']['reasons'] );
