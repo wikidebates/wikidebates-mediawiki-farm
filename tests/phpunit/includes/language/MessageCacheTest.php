@@ -1171,6 +1171,28 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$this->assertSame( $local['value'], $stale['value'] );
 		$this->assertTrue( $stale['observations']['unresolved'] );
 		$this->assertArrayNotHasKey( $ik, $w->cache->get( 'de' )[$wk] );
+
+		// Native expired-map fallback when regeneration is unavailable.
+		// Keep the served bytes but never qualify a new historical miss.
+		$expired = array_replace( $map, [ 'EXPIRY' => '20000101000000' ] );
+		$w->saveToCaches( $expired, 'all', 'de' );
+		$w->clusterCache->set( $w->clusterCache->makeKey( 'messages', 'de', 'status' ), 'error' );
+		$w->cache = new MapCacheLRU( MessageCache::MAX_REQUEST_LANGUAGES );
+		$fallback = $read();
+		$this->assertSame( $local['value'], $fallback['value'] );
+		$this->assertTrue( $fallback['observations']['unresolved'] );
+		$this->assertArrayNotHasKey( $ik, $w->cache->get( 'de' )[$wk] );
+
+		// A malformed old witness map must not break native text loading.
+		$bad = $map;
+		$bad[$wk] = 'invalid metadata';
+		$w->saveToCaches( $bad, 'all', 'de' );
+		$w->setValidationHash( 'de', $differentHash );
+		$w->srvCache->clear();
+		$w->cache = new MapCacheLRU( MessageCache::MAX_REQUEST_LANGUAGES );
+		$unknown = $read();
+		$this->assertSame( $local['value'], $unknown['value'] );
+		$this->assertTrue( $unknown['observations']['unresolved'] );
 	}
 
 	public function testMainMapInventoryBoundIsSticky(): void {

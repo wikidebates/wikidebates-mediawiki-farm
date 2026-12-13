@@ -490,7 +490,8 @@ class MessageCache implements LoggerAwareInterface {
 						$where[] = 'got from global cache';
 						// The native text path permits a global hash mismatch.
 						// Do not use that mismatch to classify a new absence.
-						if ( ( $cache['HASH'] ?? null ) !== $hash ) {
+						if ( ( $cache['HASH'] ?? null ) !== $hash &&
+							is_array( $cache[self::REVISION_WITNESSES] ?? null ) ) {
 							unset( $cache[self::REVISION_WITNESSES][self::MAIN_MAP_INVENTORY] );
 						}
 						$this->cache->set( $code, $cache );
@@ -512,7 +513,9 @@ class MessageCache implements LoggerAwareInterface {
 					$where[] = 'using stale cache';
 					// Retain the native stale text and positive revision
 					// witnesses, not a basis for a newly qualified miss.
-					unset( $staleCache[self::REVISION_WITNESSES][self::MAIN_MAP_INVENTORY] );
+					if ( is_array( $staleCache[self::REVISION_WITNESSES] ?? null ) ) {
+						unset( $staleCache[self::REVISION_WITNESSES][self::MAIN_MAP_INVENTORY] );
+					}
 					$this->cache->set( $code, $staleCache );
 					$success = true;
 					break;
