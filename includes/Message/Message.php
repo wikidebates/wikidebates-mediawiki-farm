@@ -1041,6 +1041,9 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 	 */
 	private function format( string $format ): string {
 		$string = $this->fetchMessage();
+		if ( \MessageCache::revisionObservationActive() && get_class( $this ) !== self::class ) {
+			\MessageCache::recordRevisionObservation( null );
+		}
 
 		if ( $string === false ) {
 			// Err on the side of safety, ensure that the output
@@ -1587,6 +1590,9 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			// @phan-suppress-next-line PhanPossiblyUndeclaredVariable False positive
 			$this->message = $message;
 		}
+		if ( \MessageCache::revisionObservationActive() ) {
+			\MessageCache::recordRevisionObservation( $this->rawWitnessForText( $this->message ) );
+		}
 		return $this->message;
 	}
 
@@ -1601,7 +1607,13 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 		if ( get_class( $this ) !== self::class ) {
 			return null;
 		}
-		$message = $this->fetchMessage();
+		return $this->rawWitnessForText( $this->fetchMessage() );
+	}
+
+	private function rawWitnessForText( $message ): ?array {
+		if ( get_class( $this ) !== self::class ) {
+			return null;
+		}
 		$observation = $this->rawRevisionObservation;
 		return $observation !== null && is_string( $message ) &&
 			hash_equals( $observation['digest'], hash( 'sha256', $message ) )

@@ -496,6 +496,81 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$this->assertSame( $fresh->getRawRevisionWitness(), $restored->getRawRevisionWitness() );
 	}
 
+	public function testScopedMessageAndParserRevisionObservations() {
+		$old = $this->makePage( 'Wd-scope-message', 'de', 'Old scope text' );
+		$template = $this->makePage( 'Wd-scope-transclusion', 'de', 'Original transclusion' );
+		$message = ( new \MediaWiki\Message\Message( 'wd-scope-message' ) )->inLanguage( 'de' );
+		$this->assertSame( 'Old scope text', $message->plain() );
+		$new = $this->makePage( 'Wd-scope-message', 'de', 'New scope text' );
+		$cache = $this->getServiceContainer()->getMessageCache();
+		$lang = $this->getServiceContainer()->getContentLanguage();
+		$title = Title::makeTitle( NS_MAIN, 'Scope-test' );
+
+		$this->assertFalse( MessageCache::revisionObservationActive() );
+		$result = MessageCache::captureRevisionObservations( function () use (
+			$message, $cache, $lang, $title, $old, $template, $new
+		) {
+			$this->assertSame( 'Old scope text', $message->plain() );
+			$this->assertSame( 'New scope text', $cache->get( 'wd-scope-message', true, $lang ) );
+			$nested = MessageCache::captureRevisionObservations( function () use ( $cache, $lang, $title ) {
+				$expanded = $cache->transform( '{{MediaWiki:Wd-scope-transclusion}}', false, $lang, $title );
+				$this->assertStringContainsString( 'Original transclusion', $expanded );
+				return $cache->parse( '{{MediaWiki:Wd-scope-transclusion}}', $title, true, false, $lang );
+			} );
+			$this->assertInstanceOf( \MediaWiki\Parser\ParserOutput::class, $nested['value'] );
+			$this->assertContains( $template->getId(),
+				array_column( $nested['observations']['sources'], 'revision' ) );
+			return 'unchanged result';
+		} );
+		$this->assertSame( 'unchanged result', $result['value'] );
+		$ids = array_column( $result['observations']['sources'], 'revision' );
+		foreach ( [ $old, $new, $template ] as $revision ) {
+			$this->assertContains( $revision->getId(), $ids );
+		}
+		$this->assertSame( array_values( array_unique( $ids ) ), $ids );
+		$this->assertFalse( $result['observations']['overflow'] );
+		$this->assertFalse( MessageCache::revisionObservationActive() );
+
+		// No previous operation's witnesses can leak into the next scope.
+		$empty = MessageCache::captureRevisionObservations( static fn () => 5 );
+		$this->assertSame( [ 'sources' => [], 'unresolved' => false, 'overflow' => false ], $empty['observations'] );
+	}
+
+	public function testRevisionObservationBoundsAndExceptions() {
+		$observed = MessageCache::captureRevisionObservations( function () {
+			for ( $i = 1; $i <= 2001; $i++ ) {
+				MessageCache::recordRevisionObservation( [
+					'pageid' => $i, 'revision' => $i, 'namespace' => NS_MEDIAWIKI, 'title' => "Source-$i",
+				] );
+			}
+			try {
+				MessageCache::captureRevisionObservations( static function () {
+					throw new RuntimeException( 'nested exception' );
+				} );
+			} catch ( RuntimeException $error ) {
+				$this->assertSame( 'nested exception', $error->getMessage() );
+			}
+			return true;
+		} );
+		$this->assertTrue( $observed['value'] );
+		$this->assertCount( 2000, $observed['observations']['sources'] );
+		$this->assertTrue( $observed['observations']['overflow'] );
+		$this->assertTrue( $observed['observations']['unresolved'] );
+		$this->assertFalse( MessageCache::revisionObservationActive() );
+
+		$conflict = MessageCache::captureRevisionObservations( static function () {
+			MessageCache::recordRevisionObservation( [
+				'pageid' => 1, 'revision' => 1, 'namespace' => NS_MEDIAWIKI, 'title' => 'A',
+			] );
+			MessageCache::recordRevisionObservation( [
+				'pageid' => 1, 'revision' => 1, 'namespace' => NS_MEDIAWIKI, 'title' => 'B',
+			] );
+		} );
+		$this->assertTrue( $conflict['observations']['unresolved'] );
+		$this->assertFalse( $conflict['observations']['overflow'] );
+		$this->assertCount( 1, $conflict['observations']['sources'] );
+	}
+
 	/**
 	 * @dataProvider provideIsMainCacheable
 	 * @param string|null $code The language code

@@ -752,6 +752,9 @@ class Parser {
 		$this->mInputSize = false;
 		$this->currentRevisionCache = null;
 
+		if ( \MessageCache::revisionObservationActive() ) {
+			\MessageCache::recordParserOutputRevisionObservations( $this->mOutput );
+		}
 		return $this->mOutput;
 	}
 
@@ -4965,6 +4968,11 @@ class Parser {
 
 		$text = $this->preprocess( $text, $page ?? $this->mTitle, $options );
 
+		// The recursion guard above may return without a real preprocess.
+		// Observe only here, when this output actually supplied the result.
+		if ( \MessageCache::revisionObservationActive() ) {
+			\MessageCache::recordParserOutputRevisionObservations( $this->mOutput );
+		}
 		$executing = false;
 		return $text;
 	}

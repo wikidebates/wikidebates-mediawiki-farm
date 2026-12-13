@@ -34,6 +34,16 @@ Custom Message/MessageCache classes keep their ordinary text API.
 This observation describes the selected raw string only, not all control
 decisions, transformations or formatted parameter values.
 
+A bounded, nested request-local diagnostic scope now collects original
+message identities (including previously memoized Message instances) and
+native transclusions from the actual Parser::parse and transformMsg
+outputs. It deduplicates by revision, retains unknown/conflict/overflow
+flags, and propagates child observations even if a nested operation
+throws. No collector reads SQL or changes cache state. The scope does not
+run a render twice. It is not a completeness or replay assertion; no
+persistent ParserOutput or composite envelope is introduced yet.
+The tests use real saved interface pages and native transforms/parsing.
+
 Limitations: this increment does not prove hook-defined
 values, complete fallback/control-flow dependencies, parser transformations, cached
 ParserOutput, sidebar or SiteNotice composites. It does not collect every

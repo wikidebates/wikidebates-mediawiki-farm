@@ -41,6 +41,7 @@ use MediaWiki\Parser\Parser;
 use MediaWiki\Parser\ParserFactory;
 use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\ParserOutput;
+use MediaWiki\Parser\ParserOutputLinkTypes;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\StubObject\StubObject;
@@ -96,6 +97,12 @@ class MessageCache implements LoggerAwareInterface {
 	private const WITNESS_CACHE_KEY = 'wd-message-witness-v1';
 	// NUL cannot occur in a valid MediaWiki page title.
 	private const REVISION_WITNESSES = "\0wd-message-revision-witness-v1";
+
+	// Experimental, request-local observation only. Never an authorization
+	// to publish or replay any cached file.
+	private const MAX_OBSERVED_REVISIONS = 2000;
+	private const MAX_OBSERVATION_DEPTH = 8;
+	private static array $revisionObservationScopes = [];
 
 	/** How long to wait for memcached locks */
 	private const WAIT_SEC = 15;
@@ -1092,8 +1099,15 @@ class MessageCache implements LoggerAwareInterface {
 	 *   message (which can be empty)
 	 */
 	public function get( $key, $useDB = true, $language = null, &$usedKey = '' ) {
-		$unused = null;
-		return $this->getInternal( $key, $useDB, $language, $usedKey, $unused, false );
+		$source = null;
+		$active = self::revisionObservationActive();
+		$message = $this->getInternal(
+			$key, $useDB, $language, $usedKey, $source, $active && get_class( $this ) === self::class
+		);
+		if ( $active ) {
+			self::recordRevisionObservation( $source );
+		}
+		return $message;
 	}
 
 	/**
@@ -1112,6 +1126,9 @@ class MessageCache implements LoggerAwareInterface {
 		$message = get_class( $this ) === self::class
 			? $this->getInternal( $key, $useDB, $language, $usedKey, $source, true )
 			: $this->get( $key, $useDB, $language, $usedKey );
+		if ( self::revisionObservationActive() ) {
+			self::recordRevisionObservation( $source );
+		}
 		return [ 'message' => $message, 'source' => $source ];
 	}
 
@@ -1402,8 +1419,13 @@ class MessageCache implements LoggerAwareInterface {
 	 * @return string|false The message, or false if it does not exist or on error
 	 */
 	public function getMsgFromNamespace( $title, $code ) {
-		$unused = null;
-		return $this->getMsgFromNamespaceInternal( $title, $code, $unused, false );
+		$source = null;
+		$active = self::revisionObservationActive();
+		$message = $this->getMsgFromNamespaceInternal( $title, $code, $source, $active );
+		if ( $active ) {
+			self::recordRevisionObservation( $source );
+		}
+		return $message;
 	}
 
 	/**
@@ -1508,6 +1530,124 @@ class MessageCache implements LoggerAwareInterface {
 		$this->cache->setField( $code, $title, '!NONEXISTENT' );
 
 		return false;
+	}
+
+	/**
+	 * Collect a bounded, deduplicated diagnostic list while the supplied
+	 * operation actually runs. Nested operations propagate their findings
+	 * to the parent. The flags describe observed gaps, NOT source completeness.
+	 * No database reads or cache writes are performed by the collector.
+	 *
+	 * @internal
+	 * @return array{value:mixed,observations:array}
+	 */
+	public static function captureRevisionObservations( callable $operation ): array {
+		if ( count( self::$revisionObservationScopes ) >= self::MAX_OBSERVATION_DEPTH ) {
+			$index = count( self::$revisionObservationScopes ) - 1;
+			self::$revisionObservationScopes[$index]['overflow'] = true;
+			self::$revisionObservationScopes[$index]['unresolved'] = true;
+			return [
+				'value' => $operation(),
+				'observations' => [ 'sources' => [], 'unresolved' => true, 'overflow' => true ],
+			];
+		}
+		self::$revisionObservationScopes[] = [ 'sources' => [], 'unresolved' => false, 'overflow' => false ];
+		$finished = false;
+		try {
+			$value = $operation();
+			$finished = true;
+		} finally {
+			$scope = array_pop( self::$revisionObservationScopes );
+			if ( self::revisionObservationActive() ) {
+				foreach ( $scope['sources'] as $source ) {
+					self::recordRevisionObservation( $source );
+				}
+				$index = count( self::$revisionObservationScopes ) - 1;
+				self::$revisionObservationScopes[$index]['unresolved'] =
+					self::$revisionObservationScopes[$index]['unresolved'] || $scope['unresolved'] || !$finished;
+				self::$revisionObservationScopes[$index]['overflow'] =
+					self::$revisionObservationScopes[$index]['overflow'] || $scope['overflow'];
+			}
+		}
+		ksort( $scope['sources'], SORT_NUMERIC );
+		$scope['sources'] = array_values( $scope['sources'] );
+		return [ 'value' => $value, 'observations' => $scope ];
+	}
+
+	/** @internal */
+	public static function revisionObservationActive(): bool {
+		return self::$revisionObservationScopes !== [];
+	}
+
+	/** @internal Record the actual source, or null when unproved. */
+	public static function recordRevisionObservation( ?array $source ): void {
+		if ( !self::revisionObservationActive() ) {
+			return;
+		}
+		$index = count( self::$revisionObservationScopes ) - 1;
+		$scope = &self::$revisionObservationScopes[$index];
+		if ( $source === null || count( $source ) !== 4 ||
+			!is_int( $source['pageid'] ?? null ) || $source['pageid'] < 1 ||
+			!is_int( $source['revision'] ?? null ) || $source['revision'] < 1 ||
+			!is_int( $source['namespace'] ?? null ) || $source['namespace'] < 0 ||
+			!is_string( $source['title'] ?? null ) || $source['title'] === '' ||
+			strlen( $source['title'] ) > 255 ) {
+			$scope['unresolved'] = true;
+			return;
+		}
+		$source = [
+			'pageid' => $source['pageid'], 'revision' => $source['revision'],
+			'namespace' => $source['namespace'], 'title' => $source['title'],
+		];
+		$id = $source['revision'];
+		if ( isset( $scope['sources'][$id] ) ) {
+			if ( $scope['sources'][$id] !== $source ) {
+				$scope['unresolved'] = true;
+			}
+			return;
+		}
+		if ( count( $scope['sources'] ) >= self::MAX_OBSERVED_REVISIONS ) {
+			$scope['overflow'] = true;
+			$scope['unresolved'] = true;
+			return;
+		}
+		$scope['sources'][$id] = $source;
+	}
+
+	/**
+	 * Observe native transclusions from the actual output of an executed
+	 * parse/preprocess operation, never from a fresh replacement parse.
+	 * Dynamic extensions and media are not attested by this method.
+	 *
+	 * @internal
+	 */
+	public static function recordParserOutputRevisionObservations( ParserOutput $output ): void {
+		if ( !self::revisionObservationActive() ) {
+			return;
+		}
+		try {
+			if ( $output->getLinkList( ParserOutputLinkTypes::MEDIA ) !== [] ) {
+				self::recordRevisionObservation( null );
+			}
+			foreach ( $output->getLinkList( ParserOutputLinkTypes::TEMPLATE ) as $item ) {
+				$link = $item['link'];
+				$page = $item['pageid'] ?? null;
+				$revision = $item['revid'] ?? null;
+				if ( $link->isExternal() || !is_int( $page ) || !is_int( $revision ) ) {
+					self::recordRevisionObservation( null );
+					continue;
+				}
+				if ( $page === 0 && $revision === 0 ) {
+					continue;
+				}
+				self::recordRevisionObservation( [
+					'pageid' => $page, 'revision' => $revision,
+					'namespace' => $link->getNamespace(), 'title' => $link->getDBkey(),
+				] );
+			}
+		} catch ( Throwable $error ) {
+			self::recordRevisionObservation( null );
+		}
 	}
 
 	/**
