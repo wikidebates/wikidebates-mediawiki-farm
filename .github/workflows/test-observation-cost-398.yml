@@ -1,5 +1,5 @@
 {
-	"name": "TEST ONLY - paired revision observation cost 398",
+	"name": "TEST ONLY - three-way revision observation cost 398",
 	"on": {
 		"push": {
 			"branches": [
@@ -46,6 +46,15 @@
 					}
 				},
 				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"ref": "${{ github.sha }}",
+						"path": "optimized",
+						"persist-credentials": false,
+						"submodules": false
+					}
+				},
+				{
 					"uses": "shivammathur/setup-php@v2",
 					"with": {
 						"php-version": "8.4",
@@ -56,11 +65,11 @@
 				},
 				{
 					"name": "Install matched disposable wikis and identical benchmark counters",
-					"run": "set -euo pipefail\ntest \"$(git -C baseline rev-parse HEAD)\" = fcb3bc127e2d4f326ddd4ff36881f399ff2231a7\ntest \"$(git -C experiment rev-parse HEAD)\" = dfc50727a0beb1436fb86d037ae132059880913b\ncmp baseline/composer.lock experiment/composer.lock\nharness=\"$PWD/harness/tests/ci/wd-observation-benchmark\"\nmkdir -p \"$RUNNER_TEMP/wd-bench-results\"\nfor side in baseline experiment; do\n\tpython3 \"$harness/compare.py\" instrument \"$side\"\n\tcp \"$harness/WdRevisionObservationBenchmarkTest.php\" \"$side/tests/phpunit/includes/language/\"\n\t(\n\t\tcd \"$side\"\n\t\tphp -l includes/libs/rdbms/database/Database.php\n\t\tphp -l tests/phpunit/includes/language/WdRevisionObservationBenchmarkTest.php\n\t\tcomposer install --no-interaction --prefer-dist --no-progress\n\t\ttest ! -e LocalSettings.php\n\t\tmkdir -p \"$RUNNER_TEMP/wd-bench-$side\"\n\t\tphp maintenance/run.php install --server=http://127.0.0.1:8080 --dbtype sqlite --dbpath=\"$RUNNER_TEMP/wd-bench-$side\" --scriptpath= --pass test-only-password 'Observation cost lab' Admin\n\t)\ndone"
+					"run": "set -euo pipefail\ntest \"$(git -C baseline rev-parse HEAD)\" = fcb3bc127e2d4f326ddd4ff36881f399ff2231a7\ntest \"$(git -C experiment rev-parse HEAD)\" = dfc50727a0beb1436fb86d037ae132059880913b\ntest \"$(git -C optimized rev-parse HEAD)\" = \"$GITHUB_SHA\"\ncmp baseline/composer.lock experiment/composer.lock\ncmp baseline/composer.lock optimized/composer.lock\nprintf 'WD_OPTIMIZED_HEAD=%s\\n' \"$GITHUB_SHA\"\nharness=\"$PWD/harness/tests/ci/wd-observation-benchmark\"\nmkdir -p \"$RUNNER_TEMP/wd-bench-results\"\nfor side in baseline experiment optimized; do\n\tpython3 \"$harness/compare.py\" instrument \"$side\"\n\tcp \"$harness/WdRevisionObservationBenchmarkTest.php\" \"$side/tests/phpunit/includes/language/\"\n\t(\n\t\tcd \"$side\"\n\t\tphp -l includes/libs/rdbms/database/Database.php\n\t\tphp -l tests/phpunit/includes/language/WdRevisionObservationBenchmarkTest.php\n\t\tcomposer install --no-interaction --prefer-dist --no-progress\n\t\ttest ! -e LocalSettings.php\n\t\tmkdir -p \"$RUNNER_TEMP/wd-bench-$side\"\n\t\tphp maintenance/run.php install --server=http://127.0.0.1:8080 --dbtype sqlite --dbpath=\"$RUNNER_TEMP/wd-bench-$side\" --scriptpath= --pass test-only-password 'Observation cost lab' Admin\n\t)\ndone"
 				},
 				{
-					"name": "Paired measurements AB then BA, same runner",
-					"run": "set -euo pipefail\nrun_pair() {\n\tlocal pair=\"$1\"\n\tshift\n\tfor side in \"$@\"; do\n\t\t(\n\t\t\tcd \"$side\"\n\t\t\texport WD_BENCH_OUTPUT=\"$RUNNER_TEMP/wd-bench-results/$side-$pair.jsonl\"\n\t\t\ttest ! -e \"$WD_BENCH_OUTPUT\"\n\t\t\tcomposer phpunit -- tests/phpunit/includes/language/WdRevisionObservationBenchmarkTest.php\n\t\t)\n\tdone\n}\nrun_pair 1 baseline experiment\nrun_pair 2 experiment baseline\npython3 harness/tests/ci/wd-observation-benchmark/compare.py compare \"$RUNNER_TEMP/wd-bench-results\""
+					"name": "Three-way measurements ABC then CBA, same runner",
+					"run": "set -euo pipefail\nrun_pair() {\n\tlocal pair=\"$1\"\n\tshift\n\tfor side in \"$@\"; do\n\t\t(\n\t\t\tcd \"$side\"\n\t\t\texport WD_BENCH_OUTPUT=\"$RUNNER_TEMP/wd-bench-results/$side-$pair.jsonl\"\n\t\t\ttest ! -e \"$WD_BENCH_OUTPUT\"\n\t\t\tcomposer phpunit -- tests/phpunit/includes/language/WdRevisionObservationBenchmarkTest.php\n\t\t)\n\tdone\n}\nrun_pair 1 baseline experiment optimized\nrun_pair 2 optimized experiment baseline\npython3 harness/tests/ci/wd-observation-benchmark/compare.py compare \"$RUNNER_TEMP/wd-bench-results\""
 				},
 				{
 					"uses": "actions/upload-artifact@v4",

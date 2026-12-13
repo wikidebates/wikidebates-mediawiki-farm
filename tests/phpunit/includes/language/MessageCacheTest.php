@@ -536,6 +536,52 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$this->assertSame( [ 'sources' => [], 'unresolved' => false, 'overflow' => false ], $empty['observations'] );
 	}
 
+	public function testColdAndWarmMessageObservationEquivalence() {
+		$source = $this->makePage( 'Wd-cost-source', 'de', 'Witnessed text' );
+		$message = ( new \MediaWiki\Message\Message( [
+			'wd-cost-missing', 'wd-cost-source',
+		] ) )->inLanguage( 'de' );
+		$cold = MessageCache::captureRevisionObservations( static fn () => $message->plain() );
+		$warm = MessageCache::captureRevisionObservations( static fn () => $message->plain() );
+		$this->assertSame( 'Witnessed text', $cold['value'] );
+		$this->assertSame( $cold, $warm );
+		$this->assertContains( $source->getId(), array_column( $cold['observations']['sources'], 'revision' ) );
+		$this->assertTrue( $cold['observations']['unresolved'] );
+		$this->assertContains( 'message-not-found', $cold['observations']['reasons'] );
+
+		// The depth limit cannot turn a memoized value into a complete
+		// observation merely because it is read again in a fresh scope.
+		$overflowMessage = ( new \MediaWiki\Message\Message( 'wd-cost-source' ) )->inLanguage( 'de' );
+		$nested = static function ( int $depth ) use ( &$nested, $overflowMessage ): array {
+			return MessageCache::captureRevisionObservations( static fn () =>
+				$depth > 1 ? $nested( $depth - 1 ) : $overflowMessage->plain()
+			);
+		};
+		$deep = $nested( 8 );
+		$this->assertTrue( $deep['observations']['overflow'] );
+		$this->assertTrue( $deep['observations']['unresolved'] );
+		$after = MessageCache::captureRevisionObservations( static fn () => $overflowMessage->plain() );
+		$this->assertSame( 'Witnessed text', $after['value'] );
+		$this->assertTrue( $after['observations']['overflow'] );
+		$this->assertTrue( $after['observations']['unresolved'] );
+		$this->assertContains( $source->getId(), array_column( $after['observations']['sources'], 'revision' ) );
+	}
+
+	public function testCanonicalRestorePreservesConflictsAndBounds() {
+		$one = [ 'pageid' => 1, 'revision' => 1, 'namespace' => NS_MEDIAWIKI, 'title' => 'Original' ];
+		$two = [ 'pageid' => 2, 'revision' => 2, 'namespace' => NS_MEDIAWIKI, 'title' => 'Second' ];
+		$set = [ 'sources' => [ $two, array_replace( $one, [ 'title' => 'Conflict' ] ), 'invalid' ],
+			'unresolved' => false, 'overflow' => false, 'reasons' => [ 'invalid-reason' ] ];
+		$observed = MessageCache::captureRevisionObservations( static function () use ( $one, $set ) {
+			MessageCache::recordRevisionObservation( $one );
+			MessageCache::restoreRevisionObservationSet( $set );
+		} )['observations'];
+		$this->assertSame( [ $one, $two ], $observed['sources'] );
+		$this->assertTrue( $observed['unresolved'] );
+		$this->assertFalse( $observed['overflow'] );
+		$this->assertSame( [ 'observation-format-unproved' ], $observed['reasons'] );
+	}
+
 	public function testRevisionObservationBoundsAndExceptions() {
 		$observed = MessageCache::captureRevisionObservations( function () {
 			for ( $i = 1; $i <= 2001; $i++ ) {

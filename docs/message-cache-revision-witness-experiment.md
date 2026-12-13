@@ -89,3 +89,13 @@ source used by rendering, attest public visibility at replay, or authorize
 class publication. Measure blob growth and regeneration/rollback behavior
 before a release proposal. Later work must qualify composite provenance and use the existing batched FileTransclusionWitness
 security predicate. Do not treat unknown or absent observations as proof.
+
+The first paired cost campaign (49095686799) passed all returned-content
+checks, with no additional SQL attempts. It showed substantial relative
+costs on new Message objects and warm notices/sidebars. This optimization
+keeps the original bounded observation contract: avoid restoring a just-
+captured child scope a second time on cold Message acquisition, explicitly
+mark custom cache lookups unknown, and use private canonical insertion for
+already validated child or restored entries. Persisted inputs still pass
+full validation, conflicts and overflow remain fail-closed. Compare all
+three variants on one runner before choosing the optimized implementation.

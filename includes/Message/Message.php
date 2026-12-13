@@ -1566,6 +1566,10 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			if ( get_class( $this ) === self::class ) {
 				$result = \MessageCache::captureRevisionObservations( fn () => $this->fetchMessageFromCache() );
 				$this->rawLookupObservations = $result['observations'];
+				// The child scope has already propagated its original
+				// observations to any active parent, including overflow.
+				// Restore only when actually reusing this memoized object.
+				return $this->message;
 			} else {
 				$this->fetchMessageFromCache();
 			}
@@ -1591,6 +1595,8 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 				$source = $result['source'];
 			} else {
 				// Preserve custom Message/MessageCache subclass behavior.
+				// The custom API need not participate in observation.
+				\MessageCache::recordRevisionObservation( null );
 				$message = $cache->get( $key, $this->useDatabase, $this->getLanguage(), $usedKey );
 			}
 			$this->rawRevisionObservation = $source !== null && is_string( $message )

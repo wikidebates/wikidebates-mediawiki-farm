@@ -1,13 +1,14 @@
 # Paired original-revision observation cost experiment (#398)
 
 TEST ONLY. The comparison pins the installed Farm fcb3bc12 and the validated
-experimental Farm dfc50727. It uses two disposable SQLite installations on
+experimental Farm dfc50727 and the exact optimized workflow commit. It uses
+three disposable SQLite installations on
 one runner, identical composer locks and PHP, same synthetic French/English
 fixtures and identical query-attempt counters in the local test checkouts.
-Two paired runs, AB then BA, five warm samples per phase. Report wall time,
+Two paired runs, ABC then CBA, five warm samples per phase. Report wall time,
 process CPU, SQL driver-call attempts through Database::attemptQuery, peak
 PHP allocation delta, original ParserOutput JSON size and unreviewed reasons.
-Require byte-identical tested returned content across both variants. No
+Require byte-identical tested returned content across all three variants. No
 production requests, file-cache publications, graph certification or purge.
 
 The timed paths do not introduce a new outer observation scope for the

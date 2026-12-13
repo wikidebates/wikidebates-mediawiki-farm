@@ -108,22 +108,22 @@ class MessageCache implements LoggerAwareInterface {
 	// Fixed vocabulary only: never retain arbitrary message text, keys,
 	// titles or hook-supplied diagnostic strings in this dimension.
 	private const OBSERVATION_REASONS = [
-		'localisation-json-current-generation',
-		'localisation-origin-unproved',
-		'message-candidate-absence-unproved',
-		'message-revision-unproved',
-		'message-not-found',
-		'message-cache-disabled',
-		'message-override-hook',
-		'message-get-hook',
-		'message-preload-hook',
-		'message-callable-override',
-		'message-generated',
-		'skin-hook',
-		'notice-config',
-		'parser-media',
-		'parser-source-unproved',
-		'observation-format-unproved',
+		'localisation-json-current-generation' => true,
+		'localisation-origin-unproved' => true,
+		'message-candidate-absence-unproved' => true,
+		'message-revision-unproved' => true,
+		'message-not-found' => true,
+		'message-cache-disabled' => true,
+		'message-override-hook' => true,
+		'message-get-hook' => true,
+		'message-preload-hook' => true,
+		'message-callable-override' => true,
+		'message-generated' => true,
+		'skin-hook' => true,
+		'notice-config' => true,
+		'parser-media' => true,
+		'parser-source-unproved' => true,
+		'observation-format-unproved' => true,
 	];
 
 	/** How long to wait for memcached locks */
@@ -1625,16 +1625,15 @@ class MessageCache implements LoggerAwareInterface {
 		} finally {
 			$scope = array_pop( self::$revisionObservationScopes );
 			if ( self::revisionObservationActive() ) {
-				foreach ( $scope['sources'] as $source ) {
-					self::recordRevisionObservation( $source );
-				}
 				$index = count( self::$revisionObservationScopes ) - 1;
-				self::$revisionObservationScopes[$index]['reasons'] =
-					( self::$revisionObservationScopes[$index]['reasons'] ?? [] ) + ( $scope['reasons'] ?? [] );
-				self::$revisionObservationScopes[$index]['unresolved'] =
-					self::$revisionObservationScopes[$index]['unresolved'] || $scope['unresolved'] || !$finished;
-				self::$revisionObservationScopes[$index]['overflow'] =
-					self::$revisionObservationScopes[$index]['overflow'] || $scope['overflow'];
+				$parent = &self::$revisionObservationScopes[$index];
+				// Child entries have already passed canonical validation.
+				foreach ( $scope['sources'] as $source ) {
+					self::insertCanonicalRevisionObservation( $parent, $source );
+				}
+				$parent['reasons'] = ( $parent['reasons'] ?? [] ) + ( $scope['reasons'] ?? [] );
+				$parent['unresolved'] = $parent['unresolved'] || $scope['unresolved'] || !$finished;
+				$parent['overflow'] = $parent['overflow'] || $scope['overflow'];
 			}
 		}
 		return [ 'value' => $value, 'observations' => self::finalizeRevisionObservationSet( $scope ) ];
@@ -1660,7 +1659,7 @@ class MessageCache implements LoggerAwareInterface {
 	}
 
 	private static function addObservationReason( array &$scope, string $reason ): void {
-		if ( !in_array( $reason, self::OBSERVATION_REASONS, true ) ) {
+		if ( !isset( self::OBSERVATION_REASONS[$reason] ) ) {
 			$reason = 'observation-format-unproved';
 		}
 		$scope['reasons'][$reason] = true;
@@ -1706,6 +1705,15 @@ class MessageCache implements LoggerAwareInterface {
 			'pageid' => $source['pageid'], 'revision' => $source['revision'],
 			'namespace' => $source['namespace'], 'title' => $source['title'],
 		];
+		self::insertCanonicalRevisionObservation( $scope, $source );
+	}
+
+	/**
+	 * Private fast path for entries already validated and normalized by
+	 * accumulateRevisionObservation or mergeRevisionObservationSets.
+	 * Never call with a raw persisted value or arbitrary external input.
+	 */
+	private static function insertCanonicalRevisionObservation( array &$scope, array $source ): void {
 		$id = $source['revision'];
 		if ( isset( $scope['sources'][$id] ) ) {
 			if ( $scope['sources'][$id] !== $source ) {
@@ -1781,18 +1789,18 @@ class MessageCache implements LoggerAwareInterface {
 		if ( !self::revisionObservationActive() ) {
 			return;
 		}
+		// Retain the full validation of persisted/legacy input once.
 		$set = self::mergeRevisionObservationSets( $observations );
-		foreach ( $set['sources'] as $source ) {
-			self::recordRevisionObservation( $source );
-		}
-		foreach ( $set['reasons'] ?? [] as $reason ) {
-			self::recordObservationReason( $reason );
-		}
 		$index = count( self::$revisionObservationScopes ) - 1;
-		self::$revisionObservationScopes[$index]['unresolved'] =
-			self::$revisionObservationScopes[$index]['unresolved'] || $set['unresolved'];
-		self::$revisionObservationScopes[$index]['overflow'] =
-			self::$revisionObservationScopes[$index]['overflow'] || $set['overflow'];
+		$scope = &self::$revisionObservationScopes[$index];
+		foreach ( $set['sources'] as $source ) {
+			self::insertCanonicalRevisionObservation( $scope, $source );
+		}
+		if ( !empty( $set['reasons'] ) ) {
+			$scope['reasons'] = ( $scope['reasons'] ?? [] ) + array_fill_keys( $set['reasons'], true );
+		}
+		$scope['unresolved'] = $scope['unresolved'] || $set['unresolved'];
+		$scope['overflow'] = $scope['overflow'] || $set['overflow'];
 	}
 
 	/**
