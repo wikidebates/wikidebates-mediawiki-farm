@@ -100,6 +100,8 @@ class MessageCache implements LoggerAwareInterface {
 
 	// Experimental, request-local observation only. Never an authorization
 	// to publish or replay any cached file.
+	/** @internal Diagnostic data only, not a file authorization. */
+	public const PARSER_OBSERVATION_DATA = 'wd-original-parser-revision-observations-v1';
 	private const MAX_OBSERVED_REVISIONS = 2000;
 	private const MAX_OBSERVATION_DEPTH = 8;
 	private static array $revisionObservationScopes = [];
@@ -1585,7 +1587,10 @@ class MessageCache implements LoggerAwareInterface {
 			return;
 		}
 		$index = count( self::$revisionObservationScopes ) - 1;
-		$scope = &self::$revisionObservationScopes[$index];
+		self::accumulateRevisionObservation( self::$revisionObservationScopes[$index], $source );
+	}
+
+	private static function accumulateRevisionObservation( array &$scope, ?array $source ): void {
 		if ( $source === null || count( $source ) !== 4 ||
 			!is_int( $source['pageid'] ?? null ) || $source['pageid'] < 1 ||
 			!is_int( $source['revision'] ?? null ) || $source['revision'] < 1 ||
@@ -1612,6 +1617,55 @@ class MessageCache implements LoggerAwareInterface {
 			return;
 		}
 		$scope['sources'][$id] = $source;
+	}
+
+	/**
+	 * Merge persisted diagnostic sets without querying revisions or touching
+	 * active observation scopes. Missing and malformed values are unknown.
+	 * Never interpret the flags as an exhaustive source proof.
+	 *
+	 * @internal
+	 */
+	public static function mergeRevisionObservationSets( mixed ...$sets ): array {
+		$scope = [ 'sources' => [], 'unresolved' => false, 'overflow' => false ];
+		foreach ( $sets as $set ) {
+			if ( !is_array( $set ) || count( $set ) !== 3 ||
+				!is_array( $set['sources'] ?? null ) || !array_is_list( $set['sources'] ) ||
+				!is_bool( $set['unresolved'] ?? null ) || !is_bool( $set['overflow'] ?? null ) ) {
+				$scope['unresolved'] = true;
+				continue;
+			}
+			$scope['overflow'] = $scope['overflow'] || $set['overflow'] ||
+				count( $set['sources'] ) > self::MAX_OBSERVED_REVISIONS;
+			$scope['unresolved'] = $scope['unresolved'] || $set['unresolved'] || $scope['overflow'];
+			foreach ( array_slice( $set['sources'], 0, self::MAX_OBSERVED_REVISIONS ) as $source ) {
+				self::accumulateRevisionObservation( $scope, is_array( $source ) ? $source : null );
+			}
+		}
+		ksort( $scope['sources'], SORT_NUMERIC );
+		$scope['sources'] = array_values( $scope['sources'] );
+		return $scope;
+	}
+
+	/**
+	 * Restore the original persisted diagnostic set, not a newly inferred
+	 * set from the current template map. Old outputs remain unresolved.
+	 *
+	 * @internal
+	 */
+	public static function restoreParserOutputRevisionObservations( ParserOutput $output ): void {
+		if ( !self::revisionObservationActive() ) {
+			return;
+		}
+		$set = self::mergeRevisionObservationSets( $output->getExtensionData( self::PARSER_OBSERVATION_DATA ) );
+		foreach ( $set['sources'] as $source ) {
+			self::recordRevisionObservation( $source );
+		}
+		$index = count( self::$revisionObservationScopes ) - 1;
+		self::$revisionObservationScopes[$index]['unresolved'] =
+			self::$revisionObservationScopes[$index]['unresolved'] || $set['unresolved'];
+		self::$revisionObservationScopes[$index]['overflow'] =
+			self::$revisionObservationScopes[$index]['overflow'] || $set['overflow'];
 	}
 
 	/**

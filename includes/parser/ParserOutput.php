@@ -2662,10 +2662,7 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 		// NOTE: include extension data in "tracking meta data" as well as "html meta data"!
 		// TODO: add a $mergeStrategy parameter to setExtensionData to allow different
 		// kinds of extension data to be merged in different ways.
-		$this->mExtensionData = self::mergeMapStrategy(
-			$this->mExtensionData,
-			$source->mExtensionData
-		);
+		$this->mergeExtensionDataWithRevisionObservations( $source );
 	}
 
 	/**
@@ -2700,10 +2697,24 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 		$this->mProperties = self::mergeMap( $this->mProperties, $source->getPageProperties() );
 
 		// NOTE: include extension data in "tracking meta data" as well as "html meta data"!
-		$this->mExtensionData = self::mergeMapStrategy(
-			$this->mExtensionData,
-			$source->mExtensionData
-		);
+		$this->mergeExtensionDataWithRevisionObservations( $source );
+	}
+
+	/**
+	 * The native generic extension-data merge can replace a previous
+	 * value. Historical revision observations require bounded union and
+	 * monotonic unknown flags, including when a component predates them.
+	 */
+	private function mergeExtensionDataWithRevisionObservations( ParserOutput $source ): void {
+		$key = \MessageCache::PARSER_OBSERVATION_DATA;
+		$left = $this->mExtensionData[$key] ?? null;
+		$right = $source->mExtensionData[$key] ?? null;
+		$data = $source->mExtensionData;
+		unset( $data[$key] );
+		$this->mExtensionData = self::mergeMapStrategy( $this->mExtensionData, $data );
+		if ( $left !== null || $right !== null ) {
+			$this->mExtensionData[$key] = \MessageCache::mergeRevisionObservationSets( $left, $right );
+		}
 	}
 
 	/**
@@ -2803,7 +2814,22 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 				$metadata->setJsConfigVar( $key, $value );
 			}
 		}
+		$observationKey = \MessageCache::PARSER_OBSERVATION_DATA;
+		if ( $metadata instanceof ParserOutput && (
+			array_key_exists( $observationKey, $this->mExtensionData ) ||
+			array_key_exists( $observationKey, $metadata->mExtensionData )
+		) ) {
+			$metadata->mExtensionData[$observationKey] = \MessageCache::mergeRevisionObservationSets(
+				$metadata->mExtensionData[$observationKey] ?? null,
+				$this->mExtensionData[$observationKey] ?? null
+			);
+		}
 		foreach ( $this->mExtensionData as $key => $value ) {
+			if ( $key === $observationKey ) {
+				// Arbitrary metadata collectors do not attest historical
+				// provenance. Do not copy this as generic last-writer data.
+				continue;
+			}
 			if ( is_array( $value ) && isset( $value[self::MW_MERGE_STRATEGY_KEY] ) ) {
 				$strategy = $value[self::MW_MERGE_STRATEGY_KEY];
 				foreach ( $value as $item => $ignore ) {

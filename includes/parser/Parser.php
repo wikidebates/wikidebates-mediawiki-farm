@@ -663,6 +663,30 @@ class Parser {
 		$text, PageReference $page, ParserOptions $options,
 		$linestart = true, $clearState = true, $revid = null
 	) {
+		// TEST ONLY: collect at the original generation, even when no
+		// enclosing renderer is currently observing the source.
+		$result = \MessageCache::captureRevisionObservations( function () use (
+			$text, $page, $options, $linestart, $clearState, $revid
+		) {
+			return $this->parseWithRevisionObservation( $text, $page, $options, $linestart, $clearState, $revid );
+		} );
+		$output = $result['value'];
+		$observations = $result['observations'];
+		if ( !$clearState ) {
+			// A partial parse can incorporate previous state; keep all old
+			// observations, and never upgrade an unwitnessed earlier state.
+			$observations = \MessageCache::mergeRevisionObservationSets(
+				$output->getExtensionData( \MessageCache::PARSER_OBSERVATION_DATA ), $observations
+			);
+		}
+		$output->setExtensionData( \MessageCache::PARSER_OBSERVATION_DATA, $observations );
+		return $output;
+	}
+
+	private function parseWithRevisionObservation(
+		$text, PageReference $page, ParserOptions $options,
+		$linestart, $clearState, $revid
+	) {
 		if ( $clearState ) {
 			// We use U+007F DELETE to construct strip markers, so we have to make
 			// sure that this character does not occur in the input text.

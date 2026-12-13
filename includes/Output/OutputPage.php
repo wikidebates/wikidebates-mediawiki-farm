@@ -2380,6 +2380,7 @@ class OutputPage extends ContextSource {
 	 * @param ParserOutput $parserOutput
 	 */
 	public function addParserOutputMetadata( ParserOutput $parserOutput ) {
+		\MessageCache::restoreParserOutputRevisionObservations( $parserOutput );
 		// T301020 This should eventually use the standard "merge ParserOutput"
 		// function between $parserOutput and $this->metadata.
 		$this->addLanguageLinks( $parserOutput->getLanguageLinks() );
@@ -2518,6 +2519,7 @@ class OutputPage extends ContextSource {
 	}
 
 	private function getParserOutputText( ParserOutput $parserOutput, array $poOptions = [] ): string {
+		\MessageCache::restoreParserOutputRevisionObservations( $parserOutput );
 		// Add default options from the skin
 		$skin = $this->getSkin();
 		$skinOptions = $skin->getOptions();

@@ -571,6 +571,95 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$this->assertCount( 1, $conflict['observations']['sources'] );
 	}
 
+	public function testOriginalParserOutputObservationPersistence() {
+		$old = $this->makePage( 'Wd-persisted-source', 'de', 'Original persisted source' );
+		$cache = $this->getServiceContainer()->getMessageCache();
+		$lang = $this->getServiceContainer()->getContentLanguage();
+		$title = Title::makeTitle( NS_MAIN, 'Scope-test' );
+		$text = '{{MediaWiki:Wd-persisted-source}}';
+
+		// Prove the transform path independently from a later full parse.
+		$expanded = MessageCache::captureRevisionObservations(
+			static fn () => $cache->transform( $text, false, $lang, $title )
+		);
+		$this->assertStringContainsString( 'Original persisted source', $expanded['value'] );
+		$this->assertContains( $old->getId(), array_column( $expanded['observations']['sources'], 'revision' ) );
+
+		// No explicit capture at generation time: the parser itself records
+		// the original output. Serialize through MediaWiki's own JSON codec.
+		$output = $cache->parse( $text, $title, true, false, $lang );
+		$key = MessageCache::PARSER_OBSERVATION_DATA;
+		$original = $output->getExtensionData( $key );
+		$this->assertIsArray( $original );
+		$this->assertContains( $old->getId(), array_column( $original['sources'], 'revision' ) );
+		$codec = $this->getServiceContainer()->getJsonCodec();
+		$serialized = $codec->serialize( $output );
+		$new = $this->makePage( 'Wd-persisted-source', 'de', 'Updated persisted source' );
+		$restored = $codec->deserialize( $serialized );
+		$this->assertSame( $original, $restored->getExtensionData( $key ) );
+		$warm = MessageCache::captureRevisionObservations( static function () use ( $restored ) {
+			MessageCache::restoreParserOutputRevisionObservations( $restored );
+			return $restored->getRawText();
+		} );
+		$this->assertStringContainsString( 'Original persisted source', $warm['value'] );
+		$this->assertContains( $old->getId(), array_column( $warm['observations']['sources'], 'revision' ) );
+		$this->assertNotContains( $new->getId(), array_column( $warm['observations']['sources'], 'revision' ) );
+
+		// An old output still has a native transclusion map, but no original
+		// message observation data. Never reconstruct that data from the map.
+		$legacy = clone $restored;
+		$legacy->setExtensionData( $key, null );
+		$missing = MessageCache::captureRevisionObservations( static function () use ( $legacy ) {
+			MessageCache::restoreParserOutputRevisionObservations( $legacy );
+		} );
+		$this->assertSame( [], $missing['observations']['sources'] );
+		$this->assertTrue( $missing['observations']['unresolved'] );
+	}
+
+	public function testParserOutputObservationMerge() {
+		$key = MessageCache::PARSER_OBSERVATION_DATA;
+		$make = static function ( int $id ): \MediaWiki\Parser\ParserOutput {
+			$output = new \MediaWiki\Parser\ParserOutput( 'Example' );
+			$output->setExtensionData( MessageCache::PARSER_OBSERVATION_DATA, [
+				'sources' => [ [
+					'pageid' => $id, 'revision' => $id, 'namespace' => NS_MEDIAWIKI, 'title' => "Source-$id",
+				] ], 'unresolved' => false, 'overflow' => false,
+			] );
+			return $output;
+		};
+		foreach ( [ 'mergeHtmlMetaDataFrom', 'mergeTrackingMetaDataFrom' ] as $merge ) {
+			$left = $make( 1 );
+			$right = $make( 2 );
+			$left->$merge( $right );
+			$left->$merge( $right );
+			$this->assertSame( [ 1, 2 ], array_column( $left->getExtensionData( $key )['sources'], 'revision' ) );
+			$this->assertFalse( $left->getExtensionData( $key )['unresolved'] );
+			$left->$merge( new \MediaWiki\Parser\ParserOutput( 'Legacy' ) );
+			$this->assertTrue( $left->getExtensionData( $key )['unresolved'] );
+			$this->assertSame( [ 1, 2 ], array_column( $left->getExtensionData( $key )['sources'], 'revision' ) );
+		}
+		$left = $make( 1 );
+		$make( 2 )->collectMetadata( $left );
+		$this->assertSame( [ 1, 2 ], array_column( $left->getExtensionData( $key )['sources'], 'revision' ) );
+		( new \MediaWiki\Parser\ParserOutput( 'Legacy' ) )->collectMetadata( $left );
+		$this->assertTrue( $left->getExtensionData( $key )['unresolved'] );
+		$malformed = MessageCache::mergeRevisionObservationSets( [ 'sources' => [ 'invalid' ], 'unresolved' => false, 'overflow' => false ] );
+		$this->assertTrue( $malformed['unresolved'] );
+		$this->assertSame( [], $malformed['sources'] );
+	}
+
+	public function testRevisionObservationDepthLimit() {
+		$operation = static function ( int $depth ) use ( &$operation ): array {
+			return MessageCache::captureRevisionObservations( static function () use ( $depth, &$operation ) {
+				return $depth > 0 ? $operation( $depth - 1 ) : 'original value';
+			} );
+		};
+		$result = $operation( 8 );
+		$this->assertTrue( $result['observations']['unresolved'] );
+		$this->assertTrue( $result['observations']['overflow'] );
+		$this->assertFalse( MessageCache::revisionObservationActive() );
+	}
+
 	/**
 	 * @dataProvider provideIsMainCacheable
 	 * @param string|null $code The language code

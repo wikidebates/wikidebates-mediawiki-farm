@@ -247,6 +247,28 @@ class ParserCacheTest extends MediaWikiIntegrationTestCase {
 	}
 
 	/**
+	 * @covers \MediaWiki\Parser\ParserCache::get
+	 * @covers \MediaWiki\Parser\ParserCache::save
+	 */
+	public function testOriginalRevisionObservationsCacheRoundTrip() {
+		$cache = $this->createParserCache();
+		$output = new ParserOutput( 'Original bytes' );
+		$key = \MessageCache::PARSER_OBSERVATION_DATA;
+		$observation = [
+			'sources' => [ [
+				'pageid' => 12, 'revision' => 34, 'namespace' => NS_MEDIAWIKI, 'title' => 'Sidebar',
+			] ], 'unresolved' => true, 'overflow' => false,
+		];
+		$output->setExtensionData( $key, $observation );
+		$options = ParserOptions::newFromAnon();
+		$cache->save( $output, $this->page, $options, $this->cacheTime );
+		$saved = $cache->get( $this->page, $options );
+		$this->assertInstanceOf( ParserOutput::class, $saved );
+		$this->assertSame( $observation, $saved->getExtensionData( $key ) );
+		$this->assertStringStartsWith( 'Original bytes', $saved->getRawText() );
+	}
+
+	/**
 	 * Test that fetching with different unused option returns a value.
 	 * @covers \MediaWiki\Parser\ParserCache::get
 	 * @covers \MediaWiki\Parser\ParserCache::save

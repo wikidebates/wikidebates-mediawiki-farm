@@ -41,12 +41,23 @@ outputs. It deduplicates by revision, retains unknown/conflict/overflow
 flags, and propagates child observations even if a nested operation
 throws. No collector reads SQL or changes cache state. The scope does not
 run a render twice. It is not a completeness or replay assertion; no
-persistent ParserOutput or composite envelope is introduced yet.
+completeness or replay assertion is introduced at this stage.
 The tests use real saved interface pages and native transforms/parsing.
+
+Original HTML parse observations are now stored under a versioned
+ParserOutput extension-data key (no new native serialization format).
+Partial parses and metadata merges combine bounded sets and propagate
+unknown components. OutputPage restores the stored observations when it
+uses a ParserOutput's text or metadata; absent/legacy values remain
+unknown even when a template map is present. No reparse on restore.
+Tests cover the independent transform path, JSON serialization after an
+actual parse, a subsequent edit, native ParserCache save/get, merge and
+collectMetadata, and depth limit. These remain diagnostics only.
+Always-on capture in this experiment has not been performance-qualified.
 
 Limitations: this increment does not prove hook-defined
 values, complete fallback/control-flow dependencies, parser transformations, cached
-ParserOutput, sidebar or SiteNotice composites. It does not collect every
+ParserOutput provenance completeness, sidebar or SiteNotice composites. It does not collect every
 source used by rendering, attest public visibility at replay, or authorize
 class publication. Measure blob growth and regeneration/rollback behavior
 before a release proposal. Later work must retain provenance through
