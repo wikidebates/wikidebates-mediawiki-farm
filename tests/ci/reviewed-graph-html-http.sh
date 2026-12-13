@@ -14,6 +14,12 @@ test -f extensions/MinervaFileCache/extension.json
 expected_core="$(git ls-tree HEAD extensions/Wikidebates | awk '{print $3}')"
 [[ "$expected_core" =~ ^[0-9a-f]{40}$ ]]
 test "$(git -C extensions/Wikidebates rev-parse HEAD)" = "$expected_core"
+# Both skins must be the exact gitlinks of this Farm tree, never substitutes.
+for skin in skins/Vector skins/MinervaNeue; do
+	expected_skin="$(git ls-tree HEAD "$skin" | awk '$1 == "160000" {print $3}')"
+	[[ "$expected_skin" =~ ^[0-9a-f]{40}$ ]]
+	test "$(git -C "$skin" rev-parse HEAD)" = "$expected_skin"
+done
 lab="$(mktemp -d /tmp/wikidebates-lab-XXXXXXXX)"
 chmod 777 "$lab"
 container=''
