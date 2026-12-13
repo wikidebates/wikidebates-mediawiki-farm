@@ -488,6 +488,11 @@ class MessageCache implements LoggerAwareInterface {
 						$staleCache = $cache;
 					} else {
 						$where[] = 'got from global cache';
+						// The native text path permits a global hash mismatch.
+						// Do not use that mismatch to classify a new absence.
+						if ( ( $cache['HASH'] ?? null ) !== $hash ) {
+							unset( $cache[self::REVISION_WITNESSES][self::MAIN_MAP_INVENTORY] );
+						}
 						$this->cache->set( $code, $cache );
 						$this->saveToCaches( $cache, 'local-only', $code );
 						$success = true;
@@ -505,6 +510,9 @@ class MessageCache implements LoggerAwareInterface {
 				} elseif ( $staleCache ) {
 					// Use the stale cache while some other thread constructs the new one
 					$where[] = 'using stale cache';
+					// Retain the native stale text and positive revision
+					// witnesses, not a basis for a newly qualified miss.
+					unset( $staleCache[self::REVISION_WITNESSES][self::MAIN_MAP_INVENTORY] );
 					$this->cache->set( $code, $staleCache );
 					$success = true;
 					break;
@@ -711,13 +719,7 @@ class MessageCache implements LoggerAwareInterface {
 		$res = $bigQuery->caller( __METHOD__ . "($code)-big" )->fetchResultSet();
 		foreach ( $res as $row ) {
 			if ( $collectInventory ) {
-				if ( $inventoryTitles !== null ) {
-					$inventoryTitles[$row->page_title] = true;
-					if ( count( $inventoryTitles ) > self::MAX_MAIN_MAP_INVENTORY ) {
-						// Never persist a truncated set as evidence of absence.
-						$inventoryTitles = null;
-					}
-				}
+				self::includeInventoryTitle( $inventoryTitles, $row->page_title );
 				if ( (int)$row->page_is_redirect !== 0 ||
 					(int)$row->page_len <= intval( $this->maxEntrySize ) ) {
 					continue;
@@ -771,6 +773,7 @@ class MessageCache implements LoggerAwareInterface {
 		$revisions = $result->isOK() ? $result->getValue() : [];
 
 		foreach ( $cacheableRows as $row ) {
+			self::includeInventoryTitle( $inventoryTitles, $row->page_title );
 			try {
 				$rev = $revisions[$row->rev_id] ?? null;
 				$content = $rev ? $rev->getContent( SlotRecord::MAIN ) : null;
@@ -798,18 +801,14 @@ class MessageCache implements LoggerAwareInterface {
 		}
 
 		foreach ( $uncacheableRows as $row ) {
+			self::includeInventoryTitle( $inventoryTitles, $row->page_title );
 			// T193271: The cache object gets too big and slow to generate.
 			// At least include revision ID, so that page changes are reflected in the hash.
 			$cache['EXCESSIVE'][$row->page_title] = $row->page_latest;
 		}
 
 		if ( $inventoryTitles !== null ) {
-			ksort( $inventoryTitles, SORT_STRING );
-			$witnesses[self::MAIN_MAP_INVENTORY] = [
-				'code' => $code,
-				'titles' => $inventoryTitles,
-				'digest' => hash( 'sha256', serialize( [ $code, $inventoryTitles ] ) ),
-			];
+			$witnesses[self::MAIN_MAP_INVENTORY] = self::makeMainMapInventory( $code, $inventoryTitles );
 		}
 		$cache[self::REVISION_WITNESSES] = $witnesses;
 		$cache['VERSION'] = MSG_CACHE_VERSION;
@@ -823,6 +822,47 @@ class MessageCache implements LoggerAwareInterface {
 		unset( $cache['EXCESSIVE'] ); // only needed for hash
 
 		return $cache;
+	}
+
+	private static function includeInventoryTitle( ?array &$titles, string $title ): void {
+		if ( $titles !== null ) {
+			$titles[$title] = true;
+			if ( count( $titles ) > self::MAX_MAIN_MAP_INVENTORY ) {
+				// Overflow is sticky; never persist a truncated inventory.
+				$titles = null;
+			}
+		}
+	}
+
+	private static function makeMainMapInventory( string $code, array $titles ): array {
+		ksort( $titles, SORT_STRING );
+		return [
+			'code' => $code,
+			'titles' => $titles,
+			'digest' => hash( 'sha256', serialize( [ $code, $titles ] ) ),
+		];
+	}
+
+	/**
+	 * Refresh may patch an older blob rather than perform a full scan.
+	 * Never remove an observed title or infer a new absence from it.
+	 * Add touched titles as conservative exclusions, even on deletion.
+	 */
+	private function excludeRefreshedTitles( string $code, array &$witnesses, array $replacements ): void {
+		$inventory = $witnesses[self::MAIN_MAP_INVENTORY] ?? null;
+		if ( !$this->validMainMapInventory( $code, $inventory ) ) {
+			unset( $witnesses[self::MAIN_MAP_INVENTORY] );
+			return;
+		}
+		$titles = $inventory['titles'];
+		foreach ( $replacements as [ $title ] ) {
+			self::includeInventoryTitle( $titles, $title );
+		}
+		if ( $titles === null ) {
+			unset( $witnesses[self::MAIN_MAP_INVENTORY] );
+		} elseif ( $titles !== $inventory['titles'] ) {
+			$witnesses[self::MAIN_MAP_INVENTORY] = self::makeMainMapInventory( $code, $titles );
+		}
 	}
 
 	/**
@@ -995,6 +1035,7 @@ class MessageCache implements LoggerAwareInterface {
 				}
 			}
 		}
+		$this->excludeRefreshedTitles( $code, $witnesses, $replacements );
 		$cache[self::REVISION_WITNESSES] = $witnesses;
 		// Update HASH for the new key. Incorporates various administrative keys,
 		// including the old HASH (and thereby the EXCESSIVE value from loadFromDB()
@@ -1713,7 +1754,12 @@ class MessageCache implements LoggerAwareInterface {
 	 */
 	private function rememberNegativeMessage( string $code, string $title, ?string $reason, bool $hook ): void {
 		if ( $reason !== null || $hook ) {
-			$this->rememberMessageWitness( $code, $title, [ 'negative' => $reason, 'hook' => $hook ] );
+			$metadata = [ 'negative' => $reason, 'hook' => $hook ];
+			if ( $reason === 'message-main-map-no-page-observed' ) {
+				$map = $this->cache->getField( $code, self::REVISION_WITNESSES );
+				$metadata['inventory_digest'] = $map[self::MAIN_MAP_INVENTORY]['digest'] ?? null;
+			}
+			$this->rememberMessageWitness( $code, $title, $metadata );
 		}
 	}
 
@@ -1742,6 +1788,11 @@ class MessageCache implements LoggerAwareInterface {
 		}
 		$map = $this->cache->getField( $code, self::REVISION_WITNESSES );
 		$inventory = is_array( $map ) ? ( $map[self::MAIN_MAP_INVENTORY] ?? null ) : null;
+		return $this->validMainMapInventory( $code, $inventory ) &&
+			!array_key_exists( $title, $inventory['titles'] );
+	}
+
+	private function validMainMapInventory( string $code, mixed $inventory ): bool {
 		if ( !is_array( $inventory ) || count( $inventory ) !== 3 ||
 			( $inventory['code'] ?? null ) !== $code ||
 			!is_array( $inventory['titles'] ?? null ) ||
@@ -1762,7 +1813,7 @@ class MessageCache implements LoggerAwareInterface {
 				}
 			}
 		}
-		return $this->checkedMainMapInventoryValid && !array_key_exists( $title, $inventory['titles'] );
+		return $this->checkedMainMapInventoryValid;
 	}
 
 	private function observeCachedNegativeMessage( string $code, string $title ): bool {
@@ -1771,15 +1822,22 @@ class MessageCache implements LoggerAwareInterface {
 		}
 		$map = $this->cache->getField( $code, self::REVISION_WITNESSES );
 		$metadata = is_array( $map ) ? ( $map[$title] ?? null ) : null;
-		if ( is_array( $metadata ) && count( $metadata ) === 2 &&
+		if ( is_array( $metadata ) && in_array( count( $metadata ), [ 2, 3 ], true ) &&
 			array_key_exists( 'negative', $metadata ) &&
 			( $metadata['negative'] === null ||
 				( is_string( $metadata['negative'] ) && isset( self::NEGATIVE_MESSAGE_REASONS[$metadata['negative']] ) ) ) &&
 			is_bool( $metadata['hook'] ?? null ) ) {
 			$reason = $metadata['negative'];
-			if ( $reason === 'message-main-map-no-page-observed' &&
-				!$this->observedMainMapAbsence( $code, $title ) ) {
-				$reason = 'message-main-map-miss-unproved';
+			if ( $reason === 'message-main-map-no-page-observed' ) {
+				// Never use a newer inventory to upgrade an old negative.
+				$digest = $map[self::MAIN_MAP_INVENTORY]['digest'] ?? null;
+				if ( count( $metadata ) !== 3 || !is_string( $digest ) ||
+					( $metadata['inventory_digest'] ?? null ) !== $digest ||
+					!$this->observedMainMapAbsence( $code, $title ) ) {
+					$reason = 'message-main-map-miss-unproved';
+				}
+			} elseif ( count( $metadata ) !== 2 ) {
+				return false;
 			}
 			return self::observeNegativeMessageReason( $reason, $metadata['hook'] );
 		}

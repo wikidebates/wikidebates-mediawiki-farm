@@ -203,3 +203,22 @@ points in time; never use this to authorize file replay. The broadened
 scan adds rows but no new query; measure real generation time and blob
 size before considering it for deployment. No file publication consumes
 these diagnostics. No production changes.
+
+The inventory study 49099663448 passed all FR/EN 32/128-page cases:
+40/48 raw lookups without an observed gap vs 16/48, identical text,
+source identities and SQL attempts. Redirects still unresolved. Native
+map generation +2–24% depending on pair, warm absence ~+1.3 us per
+lookup, ~500 extra gzip bytes at 128 titles. Retain the experimental
+inventory provisionally, not a production decision.
+
+Lifecycle hardening: add titles observed by either native page query;
+refresh excludes all touched titles (including deletion) rather than
+manufacture a new absence, retaining the original set plus conservative
+exclusions. The producer cap is shared by scans and refresh, overflow
+sticky. Bind a memoized negative to its exact historical inventory digest;
+legacy or mixed negative cannot borrow a new inventory. Native stale
+fallback and mismatched cluster hash paths keep their original text,
+but drop inventory evidence in the loaded copy. Neither text invalidation
+nor new SQL/cache reads. New tests exercise native local/cluster reloads,
+real refresh/replacement, mixed digest, missing digest and mismatched
+cluster hash, plus accumulator boundary. No render authority.

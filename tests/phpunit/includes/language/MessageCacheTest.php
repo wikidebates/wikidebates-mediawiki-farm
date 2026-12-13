@@ -1082,6 +1082,114 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$this->assertSame( $cold, $read() );
 	}
 
+	public function testMainMapInventoryStorageAndRefresh(): void {
+		$this->overrideConfigValues( [
+			MainConfigNames::AdaptiveMessageCache => false,
+			MainConfigNames::LocalisationCacheConf => array_replace(
+				$this->getConfVar( MainConfigNames::LocalisationCacheConf ),
+				[ 'class' => LocalisationCache::class ]
+			),
+		] );
+		foreach ( [ 'LocalisationCacheRecacheFallback', 'LocalisationCacheRecache',
+			'MessageCacheFetchOverrides', 'MessageCache__get', 'MessagesPreLoad' ] as $hook ) {
+			$this->clearHook( $hook );
+		}
+		$s = $this->getServiceContainer();
+		$cache = $s->getMessageCache();
+		$cache->enable();
+		$w = TestingAccessWrapper::newFromObject( $cache );
+		$w->srvCache = new HashBagOStuff();
+		$w->clusterCache = new HashBagOStuff();
+		$w->wanCache = new WANObjectCache( [ 'cache' => new HashBagOStuff() ] );
+		$clock = microtime( true ) + 10;
+		$w->wanCache->setMockTime( $clock );
+		$s->getLocalisationCache()->recache( 'de' );
+		$lang = $s->getContentLanguage();
+		$wk = "\0wd-message-revision-witness-v1";
+		$ik = "\0wd-main-map-inventory-v1";
+		$map = $w->loadFromDB( 'de' );
+		$this->assertArrayNotHasKey( 'Randompage', $map[$wk][$ik]['titles'] );
+		$this->assertArrayNotHasKey( 'Randompage', $map );
+		$map['LATEST'] = time();
+		$this->assertTrue( $w->saveToCaches( $map, 'all', 'de' ) );
+		$read = static fn () => MessageCache::captureRevisionObservations(
+			static fn () => $cache->get( 'randompage', true, $lang )
+		);
+		$w->cache = new MapCacheLRU( MessageCache::MAX_REQUEST_LANGUAGES );
+		$local = $read();
+		$this->assertFalse( $local['observations']['unresolved'] );
+		$this->assertContains( 'message-main-map-no-page-observed', $local['observations']['reasons'] );
+		$w->srvCache->clear();
+		$w->cache = new MapCacheLRU( MessageCache::MAX_REQUEST_LANGUAGES );
+		$this->assertSame( $local, $read(), 'Original cluster blob is read through the native loader' );
+		$this->assertSame( $map, $w->getLocalCache( 'de' ) );
+		$originalNegative = $w->cache->get( 'de' );
+		$this->assertSame( $map[$wk][$ik]['digest'], $originalNegative[$wk]['Randompage']['inventory_digest'] );
+
+		// A different valid inventory must not be used to requalify a
+		// previously memoized negative. No revision or text is changed.
+		$titles = $map[$wk][$ik]['titles'] + [ 'Wd-unrelated-exclusion' => true ];
+		$otherInventory = $w->makeMainMapInventory( 'de', $titles );
+		$mixed = $originalNegative;
+		$mixed[$wk][$ik] = $otherInventory;
+		$w->cache->set( 'de', $mixed );
+		$this->assertTrue( $read()['observations']['unresolved'] );
+		$legacyNegative = $originalNegative;
+		unset( $legacyNegative[$wk]['Randompage']['inventory_digest'] );
+		$w->cache->set( 'de', $legacyNegative );
+		$this->assertTrue( $read()['observations']['unresolved'] );
+
+		// Refresh the actual shared map using native primary page lookup.
+		// Include touched titles even for a deleted/missing page; never
+		// manufacture a fresh proof of absence from a point lookup.
+		$w->cache = new MapCacheLRU( MessageCache::MAX_REQUEST_LANGUAGES );
+		$cache->refreshAndReplaceInternal( 'de', [ [ 'Wd-never-in-map', 'wd-never-in-map' ] ] );
+		$refreshed = $w->getLocalCache( 'de' );
+		$this->assertArrayHasKey( 'Wd-never-in-map', $refreshed[$wk][$ik]['titles'] );
+		$this->assertSame( '!NONEXISTENT', $refreshed['Wd-never-in-map'] );
+		foreach ( $map[$wk][$ik]['titles'] as $name => $present ) {
+			$this->assertArrayHasKey( $name, $refreshed[$wk][$ik]['titles'] );
+		}
+		$beforeEdit = $w->cache->get( 'de' );
+		$w->cacheVolatile = [ 'de' => false ];
+		$this->assertSame( $local, $read() );
+		$this->makePage( 'Randompage', 'de', 'New actual override' );
+		$this->assertSame( 'New actual override', $cache->get( 'randompage', true, $lang ) );
+		$w->cache->set( 'de', $beforeEdit );
+		$w->cacheVolatile = [ 'de' => false ];
+		$this->assertSame( $local, $read(), 'Old process blob still has original evidence' );
+
+		// A mismatched cluster blob can still serve the original native
+		// text, but cannot supply evidence of a newly qualified absence.
+		$w->srvCache->clear();
+		$w->cache = new MapCacheLRU( MessageCache::MAX_REQUEST_LANGUAGES );
+		$w->saveToCaches( $map, 'all', 'de' );
+		$differentHash = array_replace( $map, [ 'HASH' => md5( 'different generation' ) ] );
+		$w->setValidationHash( 'de', $differentHash );
+		$w->srvCache->clear();
+		$stale = $read();
+		$this->assertSame( $local['value'], $stale['value'] );
+		$this->assertTrue( $stale['observations']['unresolved'] );
+		$this->assertArrayNotHasKey( $ik, $w->cache->get( 'de' )[$wk] );
+	}
+
+	public function testMainMapInventoryBoundIsSticky(): void {
+		$include = new ReflectionMethod( MessageCache::class, 'includeInventoryTitle' );
+		// Exercise the exact bounded accumulator used by both DB scans
+		// and refresh, without inserting thousands of unnecessary pages.
+		$titles = [];
+		for ( $i = 0; $i < 4096; $i++ ) {
+			$include->invokeArgs( null, [ &$titles, "Wd-title-$i" ] );
+		}
+		$this->assertCount( 4096, $titles );
+		$include->invokeArgs( null, [ &$titles, 'Wd-title-0' ] );
+		$this->assertCount( 4096, $titles );
+		$include->invokeArgs( null, [ &$titles, 'Wd-overflow' ] );
+		$this->assertNull( $titles );
+		$include->invokeArgs( null, [ &$titles, 'Wd-after-overflow' ] );
+		$this->assertNull( $titles );
+	}
+
 	public function testObservationReasonsSurviveMergeAndRestore() {
 		$set = MessageCache::captureRevisionObservations( static function () {
 			MessageCache::recordObservationReason( 'localisation-json-current-generation' );
