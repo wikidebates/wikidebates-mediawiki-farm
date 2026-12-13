@@ -163,3 +163,21 @@ only the verification result, and on every use compare current raw
 bytes and source prefix to the original. Legacy/malformed/hook values
 still unknown. Recheck actual selected origins and compare cold text
 loading AND a cold multi-message selection before choosing this version.
+
+The lazy preload verification (8b612545) passed 259 native tests,
+760 assertions and the CDB comparison 49098562785. Cold preload fell
+from ~71 to ~39 us; selecting/checking ten messages from ~78 to ~50 us.
+Identical content, diagnostic identities, origin map and CDB reads.
+
+A native raw software selection now accounts for the exact returned
+string in the collector, including an explicit unknown reason when its
+origin is not proved. The public wiki-revision witness remains null for
+software. Avoid adding a redundant generic unknown just because this
+field is null, only on that actual accounted-for selection path. No
+existing unresolved flag is cleared. Exact native cache classes only;
+opaque hooks, missing keys, generated values, unknown software, failed
+DB candidates and custom implementations remain unresolved. Test an
+explicit no-DB lookup with an observed JSON origin, prior unresolved
+parent, runtime hook, historical memoized value and DB fallback still
+unproved. This is a raw-message result, not a render-completeness or
+file-replay authorization; no publication code consumes it.

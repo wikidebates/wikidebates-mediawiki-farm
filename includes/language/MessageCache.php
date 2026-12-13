@@ -1145,11 +1145,10 @@ class MessageCache implements LoggerAwareInterface {
 	public function get( $key, $useDB = true, $language = null, &$usedKey = '' ) {
 		$source = null;
 		$active = self::revisionObservationActive();
-		$message = $this->getInternal(
-			$key, $useDB, $language, $usedKey, $source, $active && get_class( $this ) === self::class
-		);
-		if ( $active ) {
-			self::recordRevisionObservation( $source );
+		$observe = $active && get_class( $this ) === self::class;
+		$message = $this->getInternal( $key, $useDB, $language, $usedKey, $source, $observe );
+		if ( $active && !$observe ) {
+			self::recordRevisionObservation( null );
 		}
 		return $message;
 	}
@@ -1167,11 +1166,11 @@ class MessageCache implements LoggerAwareInterface {
 	public function getWithRevisionWitness( $key, $useDB = true, $language = null, &$usedKey = '' ): array {
 		$source = null;
 		// Do not bypass an extension's overridden text API.
-		$message = get_class( $this ) === self::class
-			? $this->getInternal( $key, $useDB, $language, $usedKey, $source, true )
-			: $this->get( $key, $useDB, $language, $usedKey );
-		if ( self::revisionObservationActive() ) {
-			self::recordRevisionObservation( $source );
+		if ( get_class( $this ) === self::class ) {
+			$message = $this->getInternal( $key, $useDB, $language, $usedKey, $source, true );
+		} else {
+			$message = $this->get( $key, $useDB, $language, $usedKey );
+			self::recordRevisionObservation( null );
 		}
 		return [ 'message' => $message, 'source' => $source ];
 	}
@@ -1179,6 +1178,7 @@ class MessageCache implements LoggerAwareInterface {
 	private function getInternal( $key, $useDB, $language, &$usedKey, ?array &$source, bool $observe ) {
 		$source = null;
 		$unknownOverride = false;
+		$softwareAccountedFor = false;
 		if ( is_int( $key ) ) {
 			// Fix numerical strings that somehow become ints on their way here
 			$key = (string)$key;
@@ -1186,6 +1186,7 @@ class MessageCache implements LoggerAwareInterface {
 			throw new TypeError( 'Message key must be a string' );
 		} elseif ( $key === '' ) {
 			// Shortcut: the empty key is always missing
+			self::recordRevisionObservation( null );
 			return false;
 		}
 
@@ -1238,7 +1239,8 @@ class MessageCache implements LoggerAwareInterface {
 			$lckey,
 			!$this->disable && $useDB,
 			$source,
-			$observe
+			$observe,
+			$softwareAccountedFor
 		);
 
 		// If we still have no message, maybe the key was in fact a full key so try that
@@ -1249,7 +1251,7 @@ class MessageCache implements LoggerAwareInterface {
 			// They usually have more than one slash.
 			if ( count( $parts ) === 2 && $parts[1] !== '' ) {
 				$message = $this->localisationCache->getSubitem( $parts[1], 'messages', $parts[0] ) ?? false;
-				$this->observeLocalisationChoice( $parts[1], $parts[0], $message );
+				$softwareAccountedFor = $observe && $this->observeLocalisationChoice( $parts[1], $parts[0], $message );
 			}
 		}
 
@@ -1282,6 +1284,15 @@ class MessageCache implements LoggerAwareInterface {
 			$source = null;
 		}
 
+		// A native selected software string has already been accounted
+		// for at the actual selection point (including an unknown origin).
+		// Null still means no observed wiki revision in the public API.
+		// Do not add a second, generic unknown solely for that null.
+		// Earlier failed DB candidates and opaque hooks remain unresolved.
+		if ( $observe && ( $source !== null || !$softwareAccountedFor ||
+			$unknownOverride || $message === false ) ) {
+			self::recordRevisionObservation( $source );
+		}
 		return $message;
 	}
 
@@ -1345,17 +1356,17 @@ class MessageCache implements LoggerAwareInterface {
 	 * @param bool $useDB Whether to include messages from the wiki database
 	 * @return string|false The message, or false if not found
 	 */
-	private function getMessageFromFallbackChain( $lang, $lckey, $useDB, ?array &$source, bool $observe ) {
+	private function getMessageFromFallbackChain( $lang, $lckey, $useDB, ?array &$source, bool $observe, bool &$softwareAccountedFor ) {
 		$alreadyTried = [];
 
 		// First try the requested language.
-		$message = $this->getMessageForLang( $lang, $lckey, $useDB, $alreadyTried, $source, $observe );
+		$message = $this->getMessageForLang( $lang, $lckey, $useDB, $alreadyTried, $source, $observe, $softwareAccountedFor );
 		if ( $message !== false ) {
 			return $message;
 		}
 
 		// Now try checking the site language.
-		$message = $this->getMessageForLang( $this->contLang, $lckey, $useDB, $alreadyTried, $source, $observe );
+		$message = $this->getMessageForLang( $this->contLang, $lckey, $useDB, $alreadyTried, $source, $observe, $softwareAccountedFor );
 		return $message;
 	}
 
@@ -1369,8 +1380,9 @@ class MessageCache implements LoggerAwareInterface {
 	 * @param bool[] &$alreadyTried Contains true for each language that has been tried already
 	 * @return string|false The message, or false if not found
 	 */
-	private function getMessageForLang( $lang, $lckey, $useDB, &$alreadyTried, ?array &$source, bool $observe ) {
+	private function getMessageForLang( $lang, $lckey, $useDB, &$alreadyTried, ?array &$source, bool $observe, bool &$softwareAccountedFor ) {
 		$source = null;
+		$softwareAccountedFor = false;
 		$langcode = $lang->getCode();
 
 		// Try checking the database for the requested language
@@ -1411,7 +1423,7 @@ class MessageCache implements LoggerAwareInterface {
 		[ $defaultMessage, $messageSource ] =
 			$this->localisationCache->getSubitemWithSource( $langcode, 'messages', $lckey );
 		if ( $messageSource === $langcode ) {
-			$this->observeLocalisationChoice( $langcode, $lckey, $defaultMessage );
+			$softwareAccountedFor = $observe && $this->observeLocalisationChoice( $langcode, $lckey, $defaultMessage );
 			return $defaultMessage;
 		}
 
@@ -1436,24 +1448,34 @@ class MessageCache implements LoggerAwareInterface {
 				// Reached the source language of the default message. Don't look for DB overrides
 				// further back in the fallback chain. (T229992)
 				if ( $code === $messageSource ) {
-					$this->observeLocalisationChoice( $langcode, $lckey, $defaultMessage );
+					$softwareAccountedFor = $observe && $this->observeLocalisationChoice( $langcode, $lckey, $defaultMessage );
 					return $defaultMessage;
 				}
 			}
 		}
 
-		$this->observeLocalisationChoice( $langcode, $lckey, $defaultMessage );
+		$softwareAccountedFor = $observe && $this->observeLocalisationChoice( $langcode, $lckey, $defaultMessage );
 		return $defaultMessage ?? false;
 	}
 
-	private function observeLocalisationChoice( string $code, string $key, $message ): void {
+	/**
+	 * Account for the exact selected raw software string. True means
+	 * a diagnostic was recorded, not necessarily a positive origin.
+	 */
+	private function observeLocalisationChoice( string $code, string $key, $message ): bool {
 		if ( !self::revisionObservationActive() || !is_string( $message ) ) {
-			return;
+			return false;
+		}
+		if ( !in_array( get_class( $this->localisationCache ),
+			[ LocalisationCache::class, LocalisationCacheBulkLoad::class ], true ) ) {
+			self::recordObservationReason( 'localisation-origin-unproved' );
+			return true;
 		}
 		self::recordObservationReason(
 			$this->localisationCache->getObservedJsonMessageOrigin( $code, $key, $message )
 				?? 'localisation-origin-unproved'
 		);
+		return true;
 	}
 
 	private function getMessageCandidate( $title, $code, ?array &$source, bool $observe ) {

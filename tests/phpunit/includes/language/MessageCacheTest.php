@@ -840,6 +840,8 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		) );
 		$this->clearHook( 'LocalisationCacheRecacheFallback' );
 		$this->clearHook( 'LocalisationCacheRecache' );
+		$this->clearHook( 'MessageCacheFetchOverrides' );
+		$this->clearHook( 'MessageCache__get' );
 		$services = $this->getServiceContainer();
 		$lc = $services->getLocalisationCache();
 		$cache = $services->getMessageCache();
@@ -861,8 +863,39 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		);
 		$this->assertSame( $raw, $result['value'] );
 		$this->assertContains( 'localisation-json-current-generation', $result['observations']['reasons'] );
-		// Classification of raw JSON is not complete render authority.
-		$this->assertTrue( $result['observations']['unresolved'] );
+		// This raw lookup explicitly disabled DB overrides; all of its
+		// observed raw input is the identified software string. This is
+		// still not a completeness assertion about an entire render.
+		$this->assertSame( [
+			'sources' => [], 'unresolved' => false, 'overflow' => false,
+			'reasons' => [ 'localisation-json-current-generation' ],
+		], $result['observations'] );
+		$witnessed = MessageCache::captureRevisionObservations(
+			static fn () => $cache->getWithRevisionWitness( 'go', false, $lang )
+		);
+		$this->assertSame( [ 'message' => $raw, 'source' => null ], $witnessed['value'] );
+		$this->assertSame( $result['observations'], $witnessed['observations'] );
+		$this->assertSame( $result, MessageCache::captureRevisionObservations(
+			static fn () => $original->plain()
+		) );
+		// A previously unresolved observation in the parent scope must
+		// not be cleared by a later positively observed software choice.
+		$prior = MessageCache::captureRevisionObservations( static function () use ( $cache, $lang ) {
+			MessageCache::recordRevisionObservation( null );
+			return $cache->get( 'go', false, $lang );
+		} );
+		$this->assertTrue( $prior['observations']['unresolved'] );
+		$this->assertSame( $result['observations']['reasons'], $prior['observations']['reasons'] );
+		// Unreviewed runtime hook, even when it leaves the key alone.
+		$this->setTemporaryHook( 'MessageCache__get', static function () {
+		} );
+		$hooked = MessageCache::captureRevisionObservations(
+			static fn () => $cache->get( 'go', false, $lang )
+		);
+		$this->assertSame( $raw, $hooked['value'] );
+		$this->assertTrue( $hooked['observations']['unresolved'] );
+		$this->assertContains( 'message-get-hook', $hooked['observations']['reasons'] );
+		$this->clearHook( 'MessageCache__get' );
 
 		// Even a no-op handler makes a new generation unreviewed.
 		$this->setTemporaryHook( 'LocalisationCacheRecache', static function () {
@@ -876,7 +909,9 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 			static fn () => $cache->get( 'go', false, $lang )
 		);
 		$this->assertContains( 'localisation-origin-unproved', $result['observations']['reasons'] );
+		$this->assertTrue( $result['observations']['unresolved'] );
 		$warm = MessageCache::captureRevisionObservations( static fn () => $original->plain() );
+		$this->assertFalse( $warm['observations']['unresolved'] );
 		$this->assertContains( 'localisation-json-current-generation', $warm['observations']['reasons'] );
 		$this->assertNotContains( 'localisation-origin-unproved', $warm['observations']['reasons'] );
 
@@ -884,6 +919,45 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		// generation never borrows the previous process marker.
 		$lc->unload( 'en' );
 		$this->assertFalse( $lc->isObservedJsonMessage( 'en', 'go', $raw ) );
+	}
+
+	public function testSoftwareSelectionDoesNotQualifyDatabaseMiss() {
+		$this->overrideConfigValue( MainConfigNames::LocalisationCacheConf, array_replace(
+			$this->getConfVar( MainConfigNames::LocalisationCacheConf ),
+			[ 'class' => LocalisationCache::class ]
+		) );
+		foreach ( [ 'LocalisationCacheRecacheFallback', 'LocalisationCacheRecache',
+			'MessageCacheFetchOverrides', 'MessageCache__get', 'MessagesPreLoad' ] as $hook ) {
+			$this->clearHook( $hook );
+		}
+		$s = $this->getServiceContainer();
+		$lc = $s->getLocalisationCache();
+		$lc->recache( 'de' );
+		$cache = $s->getMessageCache();
+		$wrapped = TestingAccessWrapper::newFromObject( $cache );
+		$cache->enable();
+		$lang = $s->getLanguageFactory()->getLanguage( 'de' );
+		$key = 'allpages';
+		$this->assertArrayNotHasKey( 'Allpages', $wrapped->loadFromDB( 'de' ) );
+		$raw = $lc->getSubitem( 'de', 'messages', $key );
+		$this->assertIsString( $raw );
+		$lookup = static fn () => MessageCache::captureRevisionObservations(
+			static fn () => $cache->get( $key, true, $lang )
+		);
+		$cold = $lookup();
+		$this->assertSame( $raw, $cold['value'] );
+		$this->assertSame( [], $cold['observations']['sources'] );
+		$this->assertTrue( $cold['observations']['unresolved'] );
+		$this->assertContains( 'localisation-json-current-generation', $cold['observations']['reasons'] );
+		$this->assertContains( 'message-candidate-absence-unproved', $cold['observations']['reasons'] );
+		$this->assertContains( 'message-main-map-miss-unproved', $cold['observations']['reasons'] );
+		$this->assertSame( $cold, $lookup() );
+		$missing = MessageCache::captureRevisionObservations(
+			static fn () => $cache->get( 'wd-no-such-software-message', false, $lang )
+		);
+		$this->assertFalse( $missing['value'] );
+		$this->assertTrue( $missing['observations']['unresolved'] );
+		$this->assertContains( 'message-not-found', $missing['observations']['reasons'] );
 	}
 
 	public function testObservationReasonsSurviveMergeAndRestore() {
