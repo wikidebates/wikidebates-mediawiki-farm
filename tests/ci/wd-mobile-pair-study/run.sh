@@ -50,4 +50,4 @@ for file in extensions/MinervaFileCache/src/TargetedHttpPacing.php extensions/Mi
 	php -l "$file"
 done
 WD_TEST_MOBILE_PAIR=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/wd-mobile-pair-study-$WD_GRAPH_HTTP_LANGUAGE.log"
-grep -Fxq WD_MOBILE_PAIR_BOUNDARIES=PASS "$RUNNER_TEMP/wd-mobile-pair-study-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -Fxq WD_MOBILE_PAIR_PROFILE_STUDY=PASS "$RUNNER_TEMP/wd-mobile-pair-study-$WD_GRAPH_HTTP_LANGUAGE.log"
