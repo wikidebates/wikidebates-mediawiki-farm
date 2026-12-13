@@ -18,8 +18,13 @@ lab="$(mktemp -d /tmp/wikidebates-lab-XXXXXXXX)"
 chmod 777 "$lab"
 container=''
 redis_container=''
+redis_lab=''
 cleanup() {
 	if [ -n "$redis_container" ]; then docker rm -f "$redis_container" >/dev/null || true; fi
+	if [[ "$redis_lab" == /tmp/wikidebates-lab-* ]]; then
+		rm -f -- "$redis_lab/redis.sock"
+		rmdir -- "$redis_lab"
+	fi
 	if [ -n "$container" ]; then docker rm -f "$container" >/dev/null || true; fi
 	# MariaDB's image may chown its socket mount. The marked CI-only
 	# mktemp directory is the sole cleanup target; never remove a wiki path.
@@ -39,17 +44,20 @@ for i in $(seq 1 120); do
 done
 if [ "$ready" -ne 1 ]; then docker logs "$container"; exit 1; fi
 # Real Redis over a private disposable Unix socket; no network or data persistence.
-redis_container="$(docker run -d --rm --name "wd-source-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${WD_GRAPH_HTTP_LANGUAGE}" --network none --user "$(id -u):$(id -g)" -v "$lab:/run/wd" redis:7.4-alpine redis-server --port 0 --unixsocket /run/wd/redis.sock --unixsocketperm 777 --save "" --appendonly no)"
+# Separate mount: MariaDB may change ownership of its own socket directory.
+redis_lab="$(mktemp -d /tmp/wikidebates-lab-XXXXXXXX)"
+chmod 700 "$redis_lab"
+redis_container="$(docker run -d --rm --name "wd-source-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${WD_GRAPH_HTTP_LANGUAGE}" --network none --user "$(id -u):$(id -g)" -v "$redis_lab:/run/wd" redis:7.4-alpine redis-server --port 0 --unixsocket /run/wd/redis.sock --unixsocketperm 600 --save "" --appendonly no)"
 redis_ready=0
 for i in $(seq 1 30); do
-	if [ -S "$lab/redis.sock" ] && php -r '$r = new Redis(); exit($r->connect($argv[1]) && $r->ping() ? 0 : 1);' "$lab/redis.sock"; then
+	if [ -S "$redis_lab/redis.sock" ] && php -r '$r = new Redis(); exit($r->connect($argv[1]) && $r->ping() ? 0 : 1);' "$redis_lab/redis.sock"; then
 		redis_ready=1
 		break
 	fi
 	sleep 1
 done
 if [ "$redis_ready" -ne 1 ]; then docker logs "$redis_container"; exit 1; fi
-export WD_TEST_NATIVE_SOURCE_REDIS="$lab/redis.sock"
+export WD_TEST_NATIVE_SOURCE_REDIS="$redis_lab/redis.sock"
 export WD_TEST_MARIADB_SOCKET="$lab/mariadb.sock"
 export WD_TEST_DISPOSABLE_MARIADB=1
 export WD_TEST_GRAPH_CACHE_REUSE=1
