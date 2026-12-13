@@ -577,6 +577,39 @@ try {
 		'Longer TTL cannot extend expired publication, even with misleading mtime');
 	echo "HTML_IMMUTABLE_DEADLINE=PASS\n";
 
+	// Structural tests only; the Core HTTP lab verifies the real MAC.
+	$separateStore = new Store($dir, 'independent-deadline-wiki', 0, 16384);
+	$sourceDeadline = time() + 120;
+	$shot = $separateStore->readIfPresent('Separate', 'vector', $replayNew);
+	check($separateStore->publish('Separate', 'vector', $replayNew, $shot['generation'],
+		$replayBody, [], $sourceDeadline, true, $replayProof, $replayV3, true), 'Independent V3 file publication');
+	$separateEntry = $separateStore->readSealedCandidate('Separate', 'vector');
+	check($separateEntry['expires'] === PHP_INT_MAX &&
+		$separateEntry['publication_source_expires'] === $sourceDeadline, 'Unlimited file keeps original finite source expiry');
+	$g = $separateStore->read('Separate', 'strict', $replayNew)['generation'];
+	check($separateStore->publish('Separate', 'strict', $replayNew, $g, $replayBody, [],
+		$sourceDeadline, false, $replayProof, $replayV3), 'Opt-out V3 keeps strict lifetime');
+	$strict = $separateStore->readSealedCandidate('Separate', 'strict');
+	check($strict['expires'] === $sourceDeadline && !isset($strict['publication_source_expires']), 'Original policy unchanged');
+	check($separateStore->publish('Separate', 'unsealed', $replayNew, $g, $replayBody, [],
+		$sourceDeadline, false, $replayProof, static fn(array $entry) => null, true), 'Refused seal falls back to strict publication');
+	$unsealed = $separateStore->read('Separate', 'unsealed', $replayNew)['entry'];
+	check($unsealed['expires'] === $sourceDeadline && !isset($unsealed['publication_source_expires']) &&
+		!isset($unsealed['retention']), 'Unsealed file cannot inherit independent deadline');
+	check(!$separateStore->publish('Separate', 'v2', $replayNew, $g, $replayBody, [],
+		$sourceDeadline, false, $replayProof, $replayV2, true), 'V2 cannot acquire independent deadline');
+	check(!$separateStore->publish('Separate', 'expired', $replayNew, $g, $replayBody, [],
+		time() - 1, false, $replayProof, $replayV3, true), 'Expired source cannot publish');
+	$finite = new Store($dir, 'finite-independent-deadline-wiki', 600, 16384);
+	$shot = $finite->readIfPresent('Separate', 'vector', $replayNew);
+	check($finite->publish('Separate', 'vector', $replayNew, $shot['generation'],
+		$replayBody, [], $sourceDeadline, true, $replayProof, $replayV3, true), 'Finite independent TTL publication');
+	$finiteEntry = $finite->readSealedCandidate('Separate', 'vector');
+	check($finiteEntry['expires'] === $finiteEntry['created'] + 600 &&
+		$finiteEntry['publication_source_expires'] === $sourceDeadline, 'File TTL controls new V3 deadline');
+	check($separateStore->prune(true) === 0, 'Independent and strict live files survive cleanup');
+	echo "HTML_INDEPENDENT_DEADLINE=PASS\n";
+
 	// Keep the physical file generation independent of the write fence.
 	$sourceOriginal = $replay->readSealedCandidate('Replay', 'vector');
 	$sourceFacts = $replayFacts($replayPath);

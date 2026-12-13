@@ -19,6 +19,7 @@
 	},
 	"config": {
 		"MinervaFileCacheEnabled": {"value": true},
+		"MinervaFileCacheSharedMobileProfile": {"value": false},
 		"MinervaFileCacheDirectory": {"value": false},
 		"MinervaFileCacheTTL": {"value": 0},
 		"MinervaFileCacheEpoch": {"value": "1"},

@@ -52,6 +52,7 @@ namespace {
 	define('SMW_NS_CONCEPT', 108);
 	define('CONTENT_MODEL_FLOW_BOARD', 'flow-board');
 	require dirname(__DIR__) . '/src/Prewarm.php';
+	require dirname(__DIR__) . '/src/MobileProfile.php';
 	require dirname(__DIR__) . '/src/TargetedHttpPacing.php';
 	use MediaWiki\Extension\MinervaFileCache\Prewarm;
 
@@ -79,6 +80,7 @@ namespace {
 			return [
 				'Server' => 'https://fr.example.test', 'LanguageCode' => 'fr',
 				'MinervaFileCacheEnabled' => true, 'UseFileCache' => true,
+				'MinervaFileCacheSharedMobileProfile' => false,
 				'MinervaFileCacheDebugHeaders' => true, 'MinervaFileCacheDirectory' => $this->directory,
 				'WikidebatesNativeGraphReadReview' => ['fixture' => true],
 				'WikidebatesNativeGraphHtmlCacheReuse' => true,

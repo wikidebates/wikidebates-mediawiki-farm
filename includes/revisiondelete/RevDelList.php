@@ -232,6 +232,21 @@ abstract class RevDelList extends RevisionListBase {
 				continue;
 			}
 
+			// Wiki farm: withdraw any global durable-file approval before
+			// reducing visibility of a source without historical provenance.
+			// An ordinary edit or restoration does not invoke this guard.
+			$namespace = $this->page->getNamespace();
+			if ( ( $newBits & ~$oldBits ) !== 0 &&
+				in_array( $namespace, [ NS_MEDIAWIKI, NS_FILE ], true ) &&
+				!\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
+					'WikidebatesBeforeSourceVisibilityReduction', [ $namespace ]
+				)
+			) {
+				$itemStatus->error( 'wikidebates-file-security-fence-unavailable' );
+				$status->failCount++;
+				continue;
+			}
+
 			// Update the revision
 			$ok = $item->setBits( $newBits );
 
