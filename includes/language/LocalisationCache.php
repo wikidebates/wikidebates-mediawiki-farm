@@ -94,6 +94,14 @@ class LocalisationCache {
 	// only when the corresponding message is actually selected.
 	private array $persistedJsonPreloads = [];
 	private const JSON_ORIGIN_PRELOAD = 'wd-json-origin-preload-v1';
+	// TEST ONLY: compact provenance of the complete reviewed CDB
+	// generation. Never apply this marker across independent readers.
+	private const JSON_ORIGIN_CDB = 'wd-json-origin-cdb-v1';
+	private const MAX_CDB_ORIGIN_EXCLUSIONS = 1024;
+	private const MAX_CDB_ORIGIN_SUBITEMS = 1024;
+	private array $cdbPreloadGenerations = [];
+	private array $persistedJsonCdb = [];
+	private array $persistedJsonSubitems = [];
 	/** @var callable[] See comment for parameter in constructor */
 	private $clearStoreCallbacks;
 	/** @var LanguageNameUtils */
@@ -442,8 +450,9 @@ class LocalisationCache {
 	/**
 	 * Classify only the exact raw value already selected by the caller,
 	 * from an observed, hook-free JSON generation, or an exact binding
-	 * within the original native preload. No file, database or
-	 * localisation-store read is performed here.
+	 * within the original native preload, or an actually consumed
+	 * subitem of the same reviewed CDB generation. No file, database
+	 * or localisation-store read is performed here.
 	 *
 	 * @internal This is not a completeness or replay assertion.
 	 */
@@ -468,6 +477,12 @@ class LocalisationCache {
 		}
 		if ( isset( $this->observedJsonMessageKeys[$code][$key] ) ) {
 			return 'localisation-json-current-generation';
+		}
+		if ( isset( $this->persistedJsonSubitems[$code][$key] ) ) {
+			return $this->persistedJsonSubitems[$code][$key] ===
+				( $this->sourceLanguage[$code]['messages'][$key] ?? $code ) .
+				self::SOURCEPREFIX_SEPARATOR . $raw
+				? 'localisation-json-persisted-cdb' : null;
 		}
 		if ( !isset( $this->persistedJsonPreloads[$code]['bindings'][$key] ) ) {
 			return null;
@@ -561,6 +576,12 @@ class LocalisationCache {
 			}
 		} else {
 			$this->data[$code][$key] = $this->store->get( $code, $key );
+			if ( $key === 'preload' && get_class( $this->store ) === LCStoreCDB::class &&
+				$this->hasReviewedJsonProducer() && is_array( $this->data[$code][$key] ) ) {
+				// Record the token at the actual read, never by reopening the
+				// current filename when a later origin request is made.
+				$this->cdbPreloadGenerations[$code] = $this->store->getReadGeneration( $code );
+			}
 		}
 
 		$this->loadedItems[$code][$key] = true;
@@ -603,6 +624,17 @@ class LocalisationCache {
 				$this->sourceLanguage[$code][$key][$subkey],
 				$this->data[$code][$key][$subkey]
 			] = explode( self::SOURCEPREFIX_SEPARATOR, $value, 2 );
+			if ( $key === 'messages' && isset( $this->persistedJsonCdb[$code] ) ) {
+				$origin = $this->persistedJsonCdb[$code];
+				if ( get_class( $this->store ) === LCStoreCDB::class &&
+					$this->store->getReadGeneration( $code ) === $origin['generation'] &&
+					!isset( $origin['excluded'][$subkey] ) && is_string( $value ) &&
+					count( $this->persistedJsonSubitems[$code] ?? [] ) < self::MAX_CDB_ORIGIN_SUBITEMS ) {
+					// Keep the bytes from THIS actual native subitem read.
+					// No extra CDB lookup and no full dictionary in memory.
+					$this->persistedJsonSubitems[$code][$subkey] = $value;
+				}
+			}
 		} else {
 			$this->data[$code][$key][$subkey] = $value;
 		}
@@ -704,7 +736,18 @@ class LocalisationCache {
 		// consistency of separate backend reads. Keep it out of native
 		// localisation data and never attach it to an existing message.
 		$origin = $preload[self::JSON_ORIGIN_PRELOAD] ?? null;
-		unset( $preload[self::JSON_ORIGIN_PRELOAD] );
+		$cdbOrigin = $preload[self::JSON_ORIGIN_CDB] ?? null;
+		unset( $preload[self::JSON_ORIGIN_PRELOAD], $preload[self::JSON_ORIGIN_CDB] );
+		$generation = $this->cdbPreloadGenerations[$code] ?? null;
+		unset( $this->cdbPreloadGenerations[$code] );
+		if ( $generation !== null && get_class( $this->store ) === LCStoreCDB::class &&
+			$this->store->getReadGeneration( $code ) === $generation &&
+			$this->validCdbJsonOrigin( $code, $cdbOrigin ) ) {
+			$this->persistedJsonCdb[$code] = [
+				'generation' => $generation,
+				'excluded' => $cdbOrigin['excluded'],
+			];
+		}
 		if ( $this->hasReviewedJsonProducer() && is_array( $origin ) &&
 			is_array( $preload['messages'] ?? null ) ) {
 			// Do not attribute a historical binding to a message already
@@ -1151,7 +1194,9 @@ class LocalisationCache {
 			throw new InvalidArgumentException( "Invalid language code requested" );
 		}
 		$this->recachedLangs[ $code ] = true;
-		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonPreloads[$code] );
+		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonPreloads[$code],
+			$this->cdbPreloadGenerations[$code], $this->persistedJsonCdb[$code],
+			$this->persistedJsonSubitems[$code] );
 
 		# Initial values
 		$initialData = array_fill_keys( self::ALL_KEYS, null );
@@ -1390,6 +1435,13 @@ class LocalisationCache {
 		if ( $origin !== [] ) {
 			$allData['preload'][self::JSON_ORIGIN_PRELOAD] = $origin;
 		}
+		if ( get_class( $this->store ) === LCStoreCDB::class &&
+			isset( $this->observedJsonMessageKeys[$code] ) ) {
+			$cdbOrigin = $this->makeCdbJsonOrigin( $code, $allData['messages'] );
+			if ( $cdbOrigin !== null ) {
+				$allData['preload'][self::JSON_ORIGIN_CDB] = $cdbOrigin;
+			}
+		}
 
 		# Save to the persistent cache
 		$this->store->startWrite( $code );
@@ -1412,6 +1464,54 @@ class LocalisationCache {
 				$callback();
 			}
 		}
+	}
+
+	/**
+	 * A complete native producer writes all message subitems and this
+	 * marker to one immutable CDB generation. Most keys are JSON;
+	 * record the exact complement, not thousands of positive keys.
+	 * The digest checks the metadata, not arbitrary file tampering.
+	 * This is a diagnostic origin, not an authenticated publication.
+	 */
+	private function makeCdbJsonOrigin( string $code, array $messages ): ?array {
+		$total = count( $messages );
+		if ( $total < 1 || $total > 100000 ) {
+			return null;
+		}
+		$excluded = [];
+		foreach ( $messages as $key => $value ) {
+			if ( !isset( $this->observedJsonMessageKeys[$code][$key] ) || !is_string( $value ) ) {
+				$excluded[$key] = true;
+				if ( count( $excluded ) > self::MAX_CDB_ORIGIN_EXCLUSIONS ) {
+					return null;
+				}
+			}
+		}
+		ksort( $excluded, SORT_STRING );
+		$metadata = [
+			'code' => $code, 'total' => $total, 'excluded' => $excluded,
+			'digest' => hash( 'sha256', serialize( [ $code, $total, $excluded ] ) ),
+		];
+		return $this->validCdbJsonOrigin( $code, $metadata ) ? $metadata : null;
+	}
+
+	private function validCdbJsonOrigin( string $code, mixed $metadata ): bool {
+		if ( !is_array( $metadata ) || count( $metadata ) !== 4 ||
+			( $metadata['code'] ?? null ) !== $code ||
+			!is_int( $metadata['total'] ?? null ) || $metadata['total'] < 1 ||
+			$metadata['total'] > 100000 || !is_array( $metadata['excluded'] ?? null ) ||
+			count( $metadata['excluded'] ) > self::MAX_CDB_ORIGIN_EXCLUSIONS ||
+			count( $metadata['excluded'] ) > $metadata['total'] ||
+			!is_string( $metadata['digest'] ?? null ) || strlen( $metadata['digest'] ) !== 64 ) {
+			return false;
+		}
+		foreach ( $metadata['excluded'] as $name => $present ) {
+			if ( (string)$name === '' || strlen( (string)$name ) > 255 || $present !== true ) {
+				return false;
+			}
+		}
+		return hash_equals( $metadata['digest'], hash( 'sha256',
+			serialize( [ $code, $metadata['total'], $metadata['excluded'] ] ) ) );
 	}
 
 	/**
@@ -1451,7 +1551,9 @@ class LocalisationCache {
 		unset( $this->initialisedLangs[$code] );
 		unset( $this->shallowFallbacks[$code] );
 		unset( $this->sourceLanguage[$code] );
-		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonPreloads[$code] );
+		unset( $this->observedJsonMessageKeys[$code], $this->persistedJsonPreloads[$code],
+			$this->cdbPreloadGenerations[$code], $this->persistedJsonCdb[$code],
+			$this->persistedJsonSubitems[$code] );
 		unset( $this->coreDataLoaded[$code] );
 
 		foreach ( $this->shallowFallbacks as $shallowCode => $fbCode ) {

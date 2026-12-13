@@ -1,6 +1,7 @@
 <?php
 
 use MediaWiki\Config\ServiceOptions;
+use MediaWiki\MainConfigNames;
 use MediaWiki\Tests\Language\MockLocalisationCacheTrait;
 use Psr\Log\NullLogger;
 use MediaWiki\Tests\Unit\DummyServicesTrait;
@@ -28,6 +29,10 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 			return new $class(
 				new ServiceOptions( LocalisationCache::CONSTRUCTOR_OPTIONS, [
 					'forceRecache' => false, 'manualRecache' => true,
+					MainConfigNames::ExtensionMessagesFiles =>
+						$services->getMainConfig()->get( MainConfigNames::ExtensionMessagesFiles ) + [
+							'wd-php-origin-fixture' => dirname( __DIR__, 2 ) . '/data/localisationcache/WdNonJsonOrigin.php',
+						],
 				], $services->getMainConfig() ),
 				$store, new NullLogger(), [],
 				$services->getLanguageNameUtils(), $services->getHookContainer()
@@ -43,6 +48,13 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 		$readerStore = $newStore();
 		$preload = $readerStore->get( $code, 'preload' );
 		$key = 'wd-json-origin-preload-v1';
+		$cdbKey = 'wd-json-origin-cdb-v1';
+		$this->assertArrayHasKey( $cdbKey, $preload );
+		$this->assertArrayHasKey( 'wd-php-origin-fixture', $preload[$cdbKey]['excluded'] );
+		$this->assertArrayNotHasKey( 'go', $preload[$cdbKey]['excluded'] );
+		$this->assertGreaterThan( 1000, $preload[$cdbKey]['total'] );
+		$generation = $readerStore->getReadGeneration( $code );
+		$this->assertNotNull( $generation );
 		$this->assertArrayHasKey( 'mainpage', $preload[$key] );
 		$this->assertSame( hash( 'sha256', $preload['messages']['mainpage'] ), $preload[$key]['mainpage'] );
 		$this->assertSame( $preload['messages']['mainpage'], $readerStore->get( $code, 'messages:mainpage' ) );
@@ -80,10 +92,26 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 		$existingWrapped->data = [ $code => [ 'messages' => [ 'mainpage' => $raw ] ] ];
 		$this->assertSame( $raw, $existing->getSubitem( $code, 'messages', 'mainpage' ) );
 		$this->assertNull( $existing->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		$this->assertSame( [], $wrapped->persistedJsonSubitems );
 		$other = $reader->getSubitem( $code, 'messages', 'go' );
 		$this->assertIsString( $other );
 		$this->assertArrayNotHasKey( 'go', $preload['messages'] );
+		$this->assertSame( 'localisation-json-persisted-cdb',
+			$reader->getObservedJsonMessageOrigin( $code, 'go', $other ) );
+		$this->assertSame( $readerStore->get( $code, 'messages:go' ), $wrapped->persistedJsonSubitems[$code]['go'] );
+		$this->assertSame( [ 'go' ], array_keys( $wrapped->persistedJsonSubitems[$code] ) );
+		$phpMessage = $reader->getSubitem( $code, 'messages', 'wd-php-origin-fixture' );
+		$this->assertSame( 'PHP origin fixture', $phpMessage );
+		$this->assertNull( $reader->getObservedJsonMessageOrigin( $code, 'wd-php-origin-fixture', $phpMessage ) );
+		$this->assertArrayNotHasKey( 'wd-php-origin-fixture', $wrapped->persistedJsonSubitems[$code] );
+		$this->assertNull( $reader->getObservedJsonMessageOrigin( $code, 'go', $other . 'changed' ) );
+		$source = $wrapped->sourceLanguage;
+		$changedSource = $source;
+		$changedSource[$code]['messages']['go'] = 'wd-other-source';
+		$wrapped->sourceLanguage = $changedSource;
 		$this->assertNull( $reader->getObservedJsonMessageOrigin( $code, 'go', $other ) );
+		$wrapped->sourceLanguage = $source;
+		$goPrefixed = $readerStore->get( $code, 'messages:go' );
 
 		// A later recache involving a handler may produce exactly the same
 		// text. Its new preload must not inherit the original JSON marker.
@@ -94,10 +122,38 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( $raw, $producer->getSubitem( $code, 'messages', 'mainpage' ) );
 		$this->assertNull( $producer->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
 		$newReaderStore = $newStore();
-		$this->assertArrayNotHasKey( $key, $newReaderStore->get( $code, 'preload' ) );
+		$hookPreload = $newReaderStore->get( $code, 'preload' );
+		$this->assertArrayNotHasKey( $key, $hookPreload );
+		$this->assertArrayNotHasKey( $cdbKey, $hookPreload );
 		$newReader = $make( LocalisationCache::class, $newReaderStore );
 		$this->assertSame( $raw, $newReader->getSubitem( $code, 'messages', 'mainpage' ) );
 		$this->assertNull( $newReader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+		$this->assertSame( $other, $newReader->getSubitem( $code, 'messages', 'go' ) );
+		$this->assertNull( $newReader->getObservedJsonMessageOrigin( $code, 'go', $other ) );
+		// A separate writer replaced the path by rename, not the file
+		// opened by the original reader. Read a previously unloaded key.
+		$oldAllpages = $reader->getSubitem( $code, 'messages', 'allpages' );
+		$this->assertIsString( $oldAllpages );
+		$this->assertSame( $generation, $readerStore->getReadGeneration( $code ) );
+		$this->assertSame( 'localisation-json-persisted-cdb',
+			$reader->getObservedJsonMessageOrigin( $code, 'allpages', $oldAllpages ) );
+
+		// In contrast, rewriting through the SAME store closes its
+		// original handle. The old preload must not qualify a newly
+		// read subitem, even when its bytes are identical.
+		$watchlist = $newReaderStore->get( $code, 'messages:watchlist' );
+		$this->assertIsString( $watchlist );
+		$readerStore->startWrite( $code );
+		$this->assertNull( $readerStore->getReadGeneration( $code ) );
+		$readerStore->set( 'preload', $hookPreload );
+		$readerStore->set( 'messages:watchlist', $watchlist );
+		$readerStore->finishWrite();
+		$watchRaw = $reader->getSubitem( $code, 'messages', 'watchlist' );
+		$this->assertIsString( $watchRaw );
+		$this->assertNotSame( $generation, $readerStore->getReadGeneration( $code ) );
+		$this->assertNull( $reader->getObservedJsonMessageOrigin( $code, 'watchlist', $watchRaw ) );
+		$this->assertSame( 'localisation-json-persisted-cdb',
+			$reader->getObservedJsonMessageOrigin( $code, 'go', $other ) );
 		// The original reader still holds its own historical value.
 		$this->assertSame( 'localisation-json-persisted-preload',
 			$reader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
@@ -106,6 +162,7 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 		// introducing another lookup to manufacture provenance.
 		foreach ( [ null, [ 'mainpage' => str_repeat( '0', 64 ) ] ] as $binding ) {
 			$fixture = $preload;
+			unset( $fixture[$cdbKey] );
 			if ( $binding === null ) {
 				unset( $fixture[$key] );
 			} else {
@@ -114,10 +171,13 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 			$store = $newStore();
 			$store->startWrite( $code );
 			$store->set( 'preload', $fixture );
+			$store->set( 'messages:go', $goPrefixed );
 			$store->finishWrite();
 			$oldReader = $make( LocalisationCache::class, $newStore() );
 			$this->assertSame( $raw, $oldReader->getSubitem( $code, 'messages', 'mainpage' ) );
 			$this->assertNull( $oldReader->getObservedJsonMessageOrigin( $code, 'mainpage', $raw ) );
+			$this->assertSame( $other, $oldReader->getSubitem( $code, 'messages', 'go' ) );
+			$this->assertNull( $oldReader->getObservedJsonMessageOrigin( $code, 'go', $other ) );
 			if ( $binding !== null ) {
 				$oldWrapped = TestingAccessWrapper::newFromObject( $oldReader );
 				$this->assertSame( [ 'mainpage' => false ], $oldWrapped->persistedJsonPreloads[$code]['checked'] );
@@ -125,6 +185,36 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 			}
 
 		}
+		// Malformed metadata does not change ordinary text or allow
+		// non-preloaded keys to acquire a positive origin.
+		foreach ( [
+			array_replace( $preload[$cdbKey], [ 'digest' => str_repeat( '0', 64 ) ] ),
+			array_replace( $preload[$cdbKey], [ 'code' => 'wd-other' ] ),
+			array_replace( $preload[$cdbKey], [ 'excluded' => [] ] ),
+		] as $bad ) {
+			$fixture = $preload;
+			$fixture[$cdbKey] = $bad;
+			$store = $newStore();
+			$store->startWrite( $code );
+			$store->set( 'preload', $fixture );
+			$store->set( 'messages:go', $goPrefixed );
+			$store->finishWrite();
+			$badReader = $make( LocalisationCache::class, $newStore() );
+			$this->assertSame( $other, $badReader->getSubitem( $code, 'messages', 'go' ) );
+			$this->assertNull( $badReader->getObservedJsonMessageOrigin( $code, 'go', $other ) );
+		}
+
+		// Even a valid CDB marker copied to another backend cannot
+		// supply evidence of an immutable CDB reader generation.
+		$arrayStore = new LCStoreStaticArray( [ 'directory' => $directory ] );
+		$arrayStore->startWrite( $code );
+		$arrayStore->set( 'preload', $preload );
+		$arrayStore->set( 'messages:go', $goPrefixed );
+		$arrayStore->finishWrite();
+		$arrayReader = $make( LocalisationCache::class,
+			new LCStoreStaticArray( [ 'directory' => $directory ] ) );
+		$this->assertSame( $other, $arrayReader->getSubitem( $code, 'messages', 'go' ) );
+		$this->assertNull( $arrayReader->getObservedJsonMessageOrigin( $code, 'go', $other ) );
 	}
 
 	public static function provideOriginalJsonPreloadProducers(): array {

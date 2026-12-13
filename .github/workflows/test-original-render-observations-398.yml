@@ -7,7 +7,10 @@
 			],
 			"paths": [
 				".github/workflows/test-original-render-observations-398.yml",
-				"tests/ci/wd-original-render-study/**"
+				"tests/ci/wd-original-render-study/**",
+				"includes/language/LCStoreCDB.php",
+				"includes/language/LocalisationCache.php",
+				"includes/language/MessageCache.php"
 			]
 		}
 	},

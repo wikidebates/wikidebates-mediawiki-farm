@@ -38,6 +38,9 @@ class LCStoreCDB implements LCStore {
 	/** @var Reader[]|false[] */
 	private $readers;
 
+	// TEST ONLY: opaque process identity for each pinned CDB reader.
+	private array $readGenerations = [];
+
 	/** @var Writer|null */
 	private $writer;
 
@@ -59,6 +62,7 @@ class LCStoreCDB implements LCStore {
 			if ( is_file( $fileName ) ) {
 				try {
 					$this->readers[$code] = Reader::open( $fileName );
+					$this->readGenerations[$code] = new stdClass;
 				} catch ( CdbException $e ) {
 					wfDebug( __METHOD__ . ": unable to open cdb file for reading" );
 				}
@@ -83,12 +87,25 @@ class LCStoreCDB implements LCStore {
 		}
 	}
 
+	/**
+	 * Identity of the already opened reader, without opening a file or
+	 * reading any value. Both locked Cdb 3.0 implementations keep a
+	 * read handle; native writers publish a new file by rename.
+	 *
+	 * @internal TEST ONLY
+	 */
+	public function getReadGeneration( string $code ): ?object {
+		return $this->readGenerations[$code] ?? null;
+	}
+
 	public function startWrite( $code ) {
 		if ( !is_dir( $this->directory ) && !wfMkdirParents( $this->directory, null, __METHOD__ ) ) {
 			throw new RuntimeException( "Unable to create the localisation store " .
 				"directory \"{$this->directory}\"" );
 		}
 
+		// Retire the identity even if a subsequent write fails.
+		unset( $this->readGenerations[$code] );
 		// Close reader to stop permission errors on write
 		if ( !empty( $this->readers[$code] ) ) {
 			$this->readers[$code]->close();
@@ -101,7 +118,7 @@ class LCStoreCDB implements LCStore {
 	public function finishWrite() {
 		$this->writer->close();
 		$this->writer = null;
-		unset( $this->readers[$this->currentLang] );
+		unset( $this->readers[$this->currentLang], $this->readGenerations[$this->currentLang] );
 		$this->currentLang = null;
 	}
 

@@ -205,3 +205,14 @@ replace(core + "argumentGraphHttpLab.php",
 			}
 			check( $modelObserved, 'Actual graph ParserOutput has its original model' );
 			$ids = array_column( $row['observations']['sources'], 'revision' );""")
+
+# The warm request now needs to exercise the newly qualified actual
+# non-preloaded subitems, not just the previously proven preload.
+replace(core + "argumentGraphHttpLab.php",
+	"\t\t\tif ( $i > 0 && $parser && $sidebar && $notice ) {",
+	"""			if ( $i > 0 && $parser && $sidebar && $notice ) {
+				$wdCdbSelected = 0;
+				foreach ( $trace['software_selections'] as $origins ) {
+					$wdCdbSelected += $origins['localisation-json-persisted-cdb'] ?? 0;
+				}
+				check( $wdCdbSelected > 0, 'Warm HTTP render selected an original CDB non-preload message' );""")

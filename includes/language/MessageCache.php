@@ -128,6 +128,7 @@ class MessageCache implements LoggerAwareInterface {
 	private const OBSERVATION_REASONS = [
 		'localisation-json-current-generation' => true,
 		'localisation-json-persisted-preload' => true,
+		'localisation-json-persisted-cdb' => true,
 		'localisation-origin-unproved' => true,
 		'message-candidate-absence-unproved' => true,
 		'message-lookup-no-page-id' => true,
@@ -1916,6 +1917,7 @@ class MessageCache implements LoggerAwareInterface {
 		// unresolved paths, including lookup absence, stay unresolved.
 		if ( $reason !== 'localisation-json-current-generation' &&
 			$reason !== 'localisation-json-persisted-preload' &&
+			$reason !== 'localisation-json-persisted-cdb' &&
 			$reason !== 'message-main-map-no-page-observed' ) {
 			$scope['unresolved'] = true;
 		}

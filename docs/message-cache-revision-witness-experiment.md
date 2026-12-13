@@ -222,3 +222,29 @@ but drop inventory evidence in the loaded copy. Neither text invalidation
 nor new SQL/cache reads. New tests exercise native local/cluster reloads,
 real refresh/replacement, mixed digest, missing digest and mismatched
 cluster hash, plus accumulator boundary. No render authority.
+
+Integrated HTTP campaign 49101006451 passed FR and EN with actual
+ParserCache, sidebar WAN and notice WAN simultaneously reused on the
+second request, same four historical revisions, no full-file cache.
+Warm selected software keys: EN 70/165 and FR 70/166 positively bound
+by the original preload, 131/257 selection events in both languages.
+The remaining persistent non-preloaded keys are a measured obstacle.
+
+TEST ONLY: qualify actual native CDB subitem reads from the SAME pinned
+reader generation as a complete native hook-free producer marker.
+Cdb 3.0.0 PHP and DBA writers write a temporary file then rename; both
+readers retain a read handle. LCStoreCDB assigns a process-local opaque
+token when opening it and retires it before writing. LocalisationCache
+records the token at the actual preload read. In that same CDB generation
+only, a marker with a bounded complete list of non-JSON exclusions and
+metadata digest permits diagnostic classification of an actually loaded
+nonexcluded subitem. Save only its original source-prefixed bytes (cap
+1024 per language) and require equality on origin requests. Native text
+records unchanged, no additional CDB/SQL read, no full dictionary of
+keys/digests loaded, no new cache tier. Separate-file generation switch,
+legacy/malformed marker, other backend/subclass and hooks remain unknown;
+original values already loaded retain historical origin. This assumes the
+reviewed native immutable CDB producer/reader boundary, does NOT provide
+per-record cryptographic integrity against in-place corruption or tampering,
+and grants no file replay authority. Test old-reader compatibility and
+real cost before a delivery; the HTTP fixture is not production coverage.
