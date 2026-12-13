@@ -2253,6 +2253,13 @@ class LocalFile extends File {
 			return $this->readOnlyFatalStatus();
 		}
 
+		// Wiki farm: direct file deletion also works without a page.
+		if ( !MediaWikiServices::getInstance()->getHookContainer()->run(
+			'WikidebatesBeforeSourceVisibilityReduction', [ NS_FILE ]
+		) ) {
+			return Status::newFatal( 'wikidebates-file-security-fence-unavailable' );
+		}
+
 		$batch = new LocalFileDeleteBatch( $this, $user, $reason, $suppress );
 
 		$batch->addCurrent();
@@ -2311,6 +2318,13 @@ class LocalFile extends File {
 	public function deleteOldFile( $archiveName, $reason, UserIdentity $user, $suppress = false ) {
 		if ( $this->getRepo()->getReadOnlyReason() !== false ) {
 			return $this->readOnlyFatalStatus();
+		}
+
+		// Wiki farm: direct file deletion also works without a page.
+		if ( !MediaWikiServices::getInstance()->getHookContainer()->run(
+			'WikidebatesBeforeSourceVisibilityReduction', [ NS_FILE ]
+		) ) {
+			return Status::newFatal( 'wikidebates-file-security-fence-unavailable' );
 		}
 
 		$batch = new LocalFileDeleteBatch( $this, $user, $reason, $suppress );
