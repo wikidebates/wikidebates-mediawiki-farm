@@ -99,3 +99,15 @@ mark custom cache lookups unknown, and use private canonical insertion for
 already validated child or restored entries. Persisted inputs still pass
 full validation, conflicts and overflow remain fail-closed. Compare all
 three variants on one runner before choosing the optimized implementation.
+
+The three-way campaign 49095929386 measured the first optimization:
+parse -5%, sidebar WAN -8.7%, notice -9.3% versus dfc50727, without
+additional SQL or changed returned content/diagnostic summary. New Message
+objects remained expensive. The next increment keeps the exact native
+Message raw string in process-local copy-on-write storage instead of
+rehashing it; the whole historical lookup set is restored only if its raw
+value is identical. A changed value is unknown. A normally restored set
+already contains its selected source; only overflow requires separately
+restoring that source. The persistent MessageCache digest is unchanged.
+The native fallback uses its internal output reference directly. Recompare
+against da6de295 on the same runner, including diagnostic identities.

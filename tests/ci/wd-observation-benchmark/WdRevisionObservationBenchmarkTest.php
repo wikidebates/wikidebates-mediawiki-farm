@@ -112,6 +112,9 @@ class WdRevisionObservationBenchmarkTest extends MediaWikiIntegrationTestCase {
 			unset( $GLOBALS['wdBenchQueries'] );
 		}
 
+		$this->assertSame( $short, $cache->get( 'wd-bench-short', true, $language ) );
+		$this->assertSame( $large, $cache->get( 'wd-bench-large', true, $language ) );
+		$this->assertGreaterThan( 128, strlen( $large ) );
 		$results = [];
 		$results['message-cache-warm'] = $this->measure( 'message-cache-warm', 1000,
 			static fn () => [
@@ -181,8 +184,12 @@ class WdRevisionObservationBenchmarkTest extends MediaWikiIntegrationTestCase {
 				$first->buildSidebar();
 				$wrapper->getCachedNotice( 'wd-bench-notice' );
 			} )['observations'];
+			$identities = array_map( static fn ( array $source ) =>
+				[ $source['namespace'], $source['title'] ], $diagnostic['sources'] );
+			sort( $identities );
 			$diagnostic = [
 				'source_count' => count( $diagnostic['sources'] ),
+				'source_identities' => $identities,
 				'unresolved' => $diagnostic['unresolved'],
 				'overflow' => $diagnostic['overflow'],
 				'reasons' => $diagnostic['reasons'] ?? [],

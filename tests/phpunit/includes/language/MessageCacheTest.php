@@ -567,6 +567,33 @@ class MessageCacheTest extends MediaWikiLangTestCase {
 		$this->assertContains( $source->getId(), array_column( $after['observations']['sources'], 'revision' ) );
 	}
 
+	public function testMemoizedObservationBoundToExactRawValue() {
+		$old = $this->makePage( 'Wd-exact-raw', 'de', 'Original raw text&#32;' );
+		$message = ( new \MediaWiki\Message\Message( 'wd-exact-raw' ) )->inLanguage( 'de' );
+		$this->assertSame( 'Original raw text ', $message->plain() );
+		$source = $message->getRawRevisionWitness();
+		$this->assertSame( $old->getId(), $source['revision'] );
+		$this->assertSame( $source, ( clone $message )->getRawRevisionWitness() );
+		$warm = MessageCache::captureRevisionObservations( static fn () => $message->plain() );
+		$this->assertContains( $old->getId(), array_column( $warm['observations']['sources'], 'revision' ) );
+
+		// Simulate an unexpected change of the memoized raw value without
+		// changing the original observation. The former historical set
+		// must not be assigned to different bytes.
+		$wrapped = TestingAccessWrapper::newFromObject( $message );
+		$wrapped->message = 'Different raw text';
+		$this->assertNull( $message->getRawRevisionWitness() );
+		$changed = MessageCache::captureRevisionObservations( static fn () => $message->plain() );
+		$this->assertSame( 'Different raw text', $changed['value'] );
+		$this->assertSame( [], $changed['observations']['sources'] );
+		$this->assertTrue( $changed['observations']['unresolved'] );
+		$this->assertFalse( $changed['observations']['overflow'] );
+
+		$message->useDatabase( true );
+		$this->assertSame( 'Original raw text ', $message->plain() );
+		$this->assertSame( $source, $message->getRawRevisionWitness() );
+	}
+
 	public function testCanonicalRestorePreservesConflictsAndBounds() {
 		$one = [ 'pageid' => 1, 'revision' => 1, 'namespace' => NS_MEDIAWIKI, 'title' => 'Original' ];
 		$two = [ 'pageid' => 2, 'revision' => 2, 'namespace' => NS_MEDIAWIKI, 'title' => 'Second' ];

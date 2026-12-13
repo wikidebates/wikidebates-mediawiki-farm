@@ -247,6 +247,11 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 	private ?array $rawRevisionObservation = null;
 	private ?array $rawLookupObservations = null;
 
+	// Process-local, copy-on-write PHP string. Exact byte equality is
+	// sufficient here; persistent message-cache payloads still use their
+	// original SHA-256 binding. Never serialize this observation.
+	private string|false|null $rawLookupValue = null;
+
 	/**
 	 * @stable to call
 	 * @since 1.17
@@ -340,6 +345,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 		}
 		$this->rawRevisionObservation = null;
 		$this->rawLookupObservations = null;
+		$this->rawLookupValue = null;
 		$this->isInterface = $data['interface'];
 		$this->key = $data['key'];
 		$this->keysToTry = $data['keysToTry'];
@@ -922,6 +928,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			$this->message = null;
 			$this->rawRevisionObservation = null;
 			$this->rawLookupObservations = null;
+			$this->rawLookupValue = null;
 		}
 		$this->isInterface = false;
 		return $this;
@@ -941,6 +948,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			$this->message = null;
 			$this->rawRevisionObservation = null;
 			$this->rawLookupObservations = null;
+			$this->rawLookupValue = null;
 		}
 		$this->language = null;
 		$this->isInterface = true;
@@ -995,6 +1003,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 		$this->message = null;
 		$this->rawRevisionObservation = null;
 		$this->rawLookupObservations = null;
+		$this->rawLookupValue = null;
 		return $this;
 	}
 
@@ -1566,6 +1575,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			if ( get_class( $this ) === self::class ) {
 				$result = \MessageCache::captureRevisionObservations( fn () => $this->fetchMessageFromCache() );
 				$this->rawLookupObservations = $result['observations'];
+				$this->rawLookupValue = $this->message;
 				// The child scope has already propagated its original
 				// observations to any active parent, including overflow.
 				// Restore only when actually reusing this memoized object.
@@ -1575,8 +1585,19 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 			}
 		}
 		if ( \MessageCache::revisionObservationActive() ) {
-			\MessageCache::restoreRevisionObservationSet( $this->rawLookupObservations );
-			\MessageCache::recordRevisionObservation( $this->rawWitnessForText( $this->message ) );
+			if ( get_class( $this ) !== self::class || $this->rawLookupObservations === null ||
+				$this->rawLookupValue !== $this->message ) {
+				// No historical set may be attributed to changed/unknown text.
+				\MessageCache::recordRevisionObservation( null );
+			} else {
+				\MessageCache::restoreRevisionObservationSet( $this->rawLookupObservations );
+				// In an overflowing scope the selected source might not have
+				// fitted in the memoized set. Retain the separately observed
+				// source while keeping the overflow flag.
+				if ( $this->rawLookupObservations['overflow'] ) {
+					\MessageCache::recordRevisionObservation( $this->rawRevisionObservation );
+				}
+			}
 		}
 		return $this->message;
 	}
@@ -1587,6 +1608,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 		$usedKey = null;
 		$this->rawRevisionObservation = null;
 		$this->rawLookupObservations = null;
+		$this->rawLookupValue = null;
 		foreach ( $this->keysToTry as $key ) {
 			$source = null;
 			if ( get_class( $this ) === self::class && get_class( $cache ) === \MessageCache::class ) {
@@ -1599,8 +1621,7 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 				\MessageCache::recordRevisionObservation( null );
 				$message = $cache->get( $key, $this->useDatabase, $this->getLanguage(), $usedKey );
 			}
-			$this->rawRevisionObservation = $source !== null && is_string( $message )
-				? [ 'source' => $source, 'digest' => hash( 'sha256', $message ) ] : null;
+			$this->rawRevisionObservation = is_string( $message ) ? $source : null;
 			if ( $message !== false && $message !== '' ) {
 				if ( $usedKey !== $key ) {
 					$this->overriddenKey = $usedKey;
@@ -1636,10 +1657,8 @@ class Message implements Stringable, MessageSpecifier, Serializable {
 		if ( get_class( $this ) !== self::class ) {
 			return null;
 		}
-		$observation = $this->rawRevisionObservation;
-		return $observation !== null && is_string( $message ) &&
-			hash_equals( $observation['digest'], hash( 'sha256', $message ) )
-			? $observation['source'] : null;
+		return $this->rawLookupObservations !== null && is_string( $message ) &&
+			$this->rawLookupValue === $message ? $this->rawRevisionObservation : null;
 	}
 
 	/**

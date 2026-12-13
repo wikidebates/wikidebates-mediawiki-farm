@@ -1,7 +1,7 @@
 # Paired original-revision observation cost experiment (#398)
 
 TEST ONLY. The comparison pins the installed Farm fcb3bc12 and the validated
-experimental Farm dfc50727 and the exact optimized workflow commit. It uses
+previous optimized Farm da6de295 and the exact new workflow commit. It uses
 three disposable SQLite installations on
 one runner, identical composer locks and PHP, same synthetic French/English
 fixtures and identical query-attempt counters in the local test checkouts.
@@ -19,3 +19,7 @@ real Wikidebates extension/skin or representative page inventory. Query
 counts exclude driver calls bypassing Database::attemptQuery. Peak deltas
 are not whole-worker RSS; serialized JSON bytes are not backend compressed
 blob size. Results are descriptive, not a production release threshold.
+
+Between both observed variants the comparator now also requires matching
+source namespace/title identities, count, unresolved/overflow and reasons.
+The native unit tests independently check actual revision identities.

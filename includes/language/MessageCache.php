@@ -1442,14 +1442,16 @@ class MessageCache implements LoggerAwareInterface {
 		if ( !$observe ) {
 			return $this->getMsgFromNamespace( $title, $code );
 		}
-		$result = $this->getMsgFromNamespaceWithRevisionWitness( $title, $code );
-		$source = $result['message'] === false ? null : $result['source'];
-		if ( $result['message'] === false ) {
+		// The observed native fallback path already supplies an output
+		// reference. Do not allocate an intermediate public result array.
+		$message = $this->getMsgFromNamespaceInternal( $title, $code, $source, true );
+		if ( $message === false ) {
+			$source = null;
 			self::recordObservationReason( 'message-candidate-absence-unproved' );
 		} elseif ( $source === null ) {
 			self::recordObservationReason( 'message-revision-unproved' );
 		}
-		return $result['message'];
+		return $message;
 	}
 
 	/**

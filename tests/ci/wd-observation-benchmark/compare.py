@@ -29,6 +29,14 @@ def compare(reference, candidate):
 	report = {"pairs": 2, "languages": {}}
 	for language in ("fr", "en"):
 		lang = {"phases": {}}
+		# Between two observed implementations, the original-source set
+		# (identities, count, reason flags) must also be identical.
+		# Native revision IDs are independently tested in PHPUnit, not
+		# assumed to match across separate disposable databases.
+		for baseline, candidate in pairs:
+			b, c = baseline[language], candidate[language]
+			if b["diagnostics"] is not None:
+				assert b["diagnostics"] == c["diagnostics"], (language, "diagnostic mismatch")
 		for phase in pairs[0][0][language]["phases"]:
 			phase_result = {"pairs": []}
 			for baseline, candidate in pairs:

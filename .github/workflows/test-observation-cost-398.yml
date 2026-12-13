@@ -39,7 +39,7 @@
 				{
 					"uses": "actions/checkout@v5",
 					"with": {
-						"ref": "dfc50727a0beb1436fb86d037ae132059880913b",
+						"ref": "da6de295d3c4362cb2eb038a8c3cb3be6904b393",
 						"path": "experiment",
 						"persist-credentials": false,
 						"submodules": false
@@ -65,7 +65,7 @@
 				},
 				{
 					"name": "Install matched disposable wikis and identical benchmark counters",
-					"run": "set -euo pipefail\ntest \"$(git -C baseline rev-parse HEAD)\" = fcb3bc127e2d4f326ddd4ff36881f399ff2231a7\ntest \"$(git -C experiment rev-parse HEAD)\" = dfc50727a0beb1436fb86d037ae132059880913b\ntest \"$(git -C optimized rev-parse HEAD)\" = \"$GITHUB_SHA\"\ncmp baseline/composer.lock experiment/composer.lock\ncmp baseline/composer.lock optimized/composer.lock\nprintf 'WD_OPTIMIZED_HEAD=%s\\n' \"$GITHUB_SHA\"\nharness=\"$PWD/harness/tests/ci/wd-observation-benchmark\"\nmkdir -p \"$RUNNER_TEMP/wd-bench-results\"\nfor side in baseline experiment optimized; do\n\tpython3 \"$harness/compare.py\" instrument \"$side\"\n\tcp \"$harness/WdRevisionObservationBenchmarkTest.php\" \"$side/tests/phpunit/includes/language/\"\n\t(\n\t\tcd \"$side\"\n\t\tphp -l includes/libs/rdbms/database/Database.php\n\t\tphp -l tests/phpunit/includes/language/WdRevisionObservationBenchmarkTest.php\n\t\tcomposer install --no-interaction --prefer-dist --no-progress\n\t\ttest ! -e LocalSettings.php\n\t\tmkdir -p \"$RUNNER_TEMP/wd-bench-$side\"\n\t\tphp maintenance/run.php install --server=http://127.0.0.1:8080 --dbtype sqlite --dbpath=\"$RUNNER_TEMP/wd-bench-$side\" --scriptpath= --pass test-only-password 'Observation cost lab' Admin\n\t)\ndone"
+					"run": "set -euo pipefail\ntest \"$(git -C baseline rev-parse HEAD)\" = fcb3bc127e2d4f326ddd4ff36881f399ff2231a7\ntest \"$(git -C experiment rev-parse HEAD)\" = da6de295d3c4362cb2eb038a8c3cb3be6904b393\ntest \"$(git -C optimized rev-parse HEAD)\" = \"$GITHUB_SHA\"\ncmp baseline/composer.lock experiment/composer.lock\ncmp baseline/composer.lock optimized/composer.lock\nprintf 'WD_OPTIMIZED_HEAD=%s\\n' \"$GITHUB_SHA\"\nharness=\"$PWD/harness/tests/ci/wd-observation-benchmark\"\nmkdir -p \"$RUNNER_TEMP/wd-bench-results\"\nfor side in baseline experiment optimized; do\n\tpython3 \"$harness/compare.py\" instrument \"$side\"\n\tcp \"$harness/WdRevisionObservationBenchmarkTest.php\" \"$side/tests/phpunit/includes/language/\"\n\t(\n\t\tcd \"$side\"\n\t\tphp -l includes/libs/rdbms/database/Database.php\n\t\tphp -l tests/phpunit/includes/language/WdRevisionObservationBenchmarkTest.php\n\t\tcomposer install --no-interaction --prefer-dist --no-progress\n\t\ttest ! -e LocalSettings.php\n\t\tmkdir -p \"$RUNNER_TEMP/wd-bench-$side\"\n\t\tphp maintenance/run.php install --server=http://127.0.0.1:8080 --dbtype sqlite --dbpath=\"$RUNNER_TEMP/wd-bench-$side\" --scriptpath= --pass test-only-password 'Observation cost lab' Admin\n\t)\ndone"
 				},
 				{
 					"name": "Three-way measurements ABC then CBA, same runner",
