@@ -22,6 +22,7 @@ class PrewarmMinervaFileCache extends Maintenance {
 		$this->addOption('timeout', 'HTTP request timeout in seconds (default 30).', false, true);
 		$this->addOption('retries', 'Extra retries for transient failures (0-3, default 0); obey Retry-After.', false, true);
 		$this->addOption('device', 'Mobile User-Agent variant: android (default) or iphone.', false, true);
+		$this->addOption('device-pair', 'Experimental targeted Android then iPhone preparation in one CLI process.');
 		$this->addOption('namespace', 'Only warm pages in this numeric namespace ID.', false, true);
 		$this->addOption('category', 'Warm only pages directly in this category (name or Category:Title).', false, true);
 		$this->addOption('recursive', 'Include members of all subcategories (requires --category).');
@@ -34,6 +35,99 @@ class PrewarmMinervaFileCache extends Maintenance {
 	}
 
 	public function execute() {
+		return $this->hasOption('device-pair') ? $this->executePair() : $this->executeDevice();
+	}
+
+	/**
+	 * Experimental, CLI only. Keep the two original targeted executions,
+	 * including their independent admission and HTTP response checks.
+	 * No cached result from the first device can acknowledge the second.
+	 */
+	private function executePair(): bool {
+		if (PHP_SAPI !== 'cli' || !$this->hasOption('page-id') || !$this->hasOption('skip-valid') ||
+			$this->hasOption('device') || $this->hasOption('pace-before-http') ||
+			$this->hasOption('limit') || $this->hasOption('namespace') || $this->hasOption('category') ||
+			$this->hasOption('recursive') || $this->hasOption('after-id') ||
+			$this->hasOption('resume') || $this->hasOption('reset') || $this->hasOption('dry-run')) {
+			$this->fatalError('Device pair requires a single live targeted skip-valid request.');
+			return false;
+		}
+		try {
+			$id = Prewarm::number($this->getOption('page-id'), '--page-id', 1, PHP_INT_MAX);
+			Prewarm::number($this->getOption('retries', 0), '--retries', 0, 0);
+			$services = $this->getServiceContainer();
+			// Refuse unreviewed request-wide dynamic permission caching.
+			// Other permission hooks are still invoked by each native check.
+			// This is an experimental gate, not a proof of all installed hooks.
+			if (!class_exists(\MediaWiki\Extension\Wikidebates\Reading\GraphPreparationWindow::class) ||
+				!class_exists(\MediaWiki\Extension\Wikidebates\Reading\CachePreparationResults::class) ||
+				!class_exists(\MediaWiki\Extension\Wikidebates\Reading\AnonymousCacheSafety::class) ||
+				!\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::enabled() ||
+				$services->getMainConfig()->get(\MediaWiki\MainConfigNames::BlockDisablesLogin) ||
+				$services->getHookContainer()->isRegistered('UserIsEveryoneAllowed')) {
+				$this->error('Device pair unsupported by current review or permissions.');
+				return false;
+			}
+			$fresh = static function () use ($services): bool {
+				$db = $services->getConnectionProvider()->getPrimaryDatabase();
+				$factory = $services->getDBLoadBalancerFactory();
+				if ($db->getType() !== 'mysql' ||
+					$db->getReferenceRole() !== \Wikimedia\Rdbms\ILoadBalancer::DB_PRIMARY ||
+					$db->trxLevel() || $db->getFlag(\Wikimedia\Rdbms\IDatabase::DBO_TRX) ||
+					$factory->hasPrimaryChanges()) {
+					return false;
+				}
+				// Do not commit or roll back unexpected transactions.
+				$factory->flushReplicaSnapshots(__METHOD__);
+				Title::clearCaches();
+				$services->getPermissionManager()->invalidateUsersRightsCache();
+				return !$db->trxLevel() && !$db->getFlag(\Wikimedia\Rdbms\IDatabase::DBO_TRX);
+			};
+			if (!$fresh()) {
+				$this->error('Device pair requires fresh autocommit primary reads.');
+				return false;
+			}
+			$window = \MediaWiki\Extension\Wikidebates\Reading\GraphPreparationWindow::open();
+			$identity = \MediaWiki\Extension\Wikidebates\Reading\AnonymousCacheSafety::fingerprint($id);
+			if ($window === null || $identity === null) {
+				$this->error('Device pair requires a clean graph and public subject.');
+				return false;
+			}
+			$boundary = static fn(): bool => $fresh() && $window() &&
+				\MediaWiki\Extension\Wikidebates\Reading\AnonymousCacheSafety::fingerprint($id) === $identity;
+			$statuses = [];
+			$pace = false;
+			foreach (['android', 'iphone'] as $device) {
+				if (!$boundary()) {
+					$this->error('Device pair boundary changed; retry independently.');
+					return false;
+				}
+				$completed = null;
+				if (!$this->executeDevice($device, $pace, $completed) || $completed === null) {
+					return false;
+				}
+				$outcome = \MediaWiki\Extension\Wikidebates\Reading\CachePreparationResults::interpret(
+					'minerva', $id, 0, $completed);
+				if (!$outcome['ok'] || !$boundary()) {
+					$this->error('Device pair outcome or identity rejected; retry independently.');
+					return false;
+				}
+				$statuses[$device] = $outcome['status'];
+				$pace = !in_array($outcome['status'],
+					['LOCAL_HIT', 'SKIPPED_SMW_ARTICLE', 'SKIPPED_FLOW_BOARD'], true);
+			}
+			$this->output('WD_MOBILE_PAIR_RESULT=' . json_encode([
+				'page_id' => $id, 'devices' => $statuses
+			], JSON_THROW_ON_ERROR) . "\n");
+			return true;
+		} catch (\Throwable $error) {
+			$this->error('Device pair failed: ' . get_class($error));
+			return false;
+		}
+	}
+
+	private function executeDevice(?string $deviceOverride = null, ?bool $paceOverride = null,
+		?string &$completed = null): bool {
 		try {
 			$limit = Prewarm::number($this->getOption('limit', 0), '--limit', 0, PHP_INT_MAX);
 			$delay = Prewarm::number($this->getOption('delay-ms', 6000), '--delay-ms', 250, 60000);
@@ -42,7 +136,7 @@ class PrewarmMinervaFileCache extends Maintenance {
 			$afterId = Prewarm::number($this->getOption('after-id', 0), '--after-id', 0, PHP_INT_MAX);
 			$pageId = $this->hasOption('page-id') ?
 				Prewarm::number($this->getOption('page-id'), '--page-id', 1, PHP_INT_MAX) : null;
-			$device = (string)$this->getOption('device', 'android');
+			$device = $deviceOverride ?? (string)$this->getOption('device', 'android');
 			$userAgent = Prewarm::userAgent($device);
 			$namespace = $this->hasOption('namespace') ?
 				Prewarm::number($this->getOption('namespace'), '--namespace', 0, PHP_INT_MAX) : null;
@@ -69,7 +163,7 @@ class PrewarmMinervaFileCache extends Maintenance {
 		$reset = $this->hasOption('reset');
 		$dryRun = $this->hasOption('dry-run');
 		$skipValid = $this->hasOption('skip-valid');
-		$paceBeforeHttp = $this->hasOption('pace-before-http');
+		$paceBeforeHttp = $paceOverride ?? $this->hasOption('pace-before-http');
 		if ($paceBeforeHttp && ($pageId === null || !$skipValid || $dryRun || $retries !== 0)) {
 			$this->fatalError('--pace-before-http requires targeted live --skip-valid with zero retries.');
 			return false;
@@ -360,7 +454,8 @@ class PrewarmMinervaFileCache extends Maintenance {
 					break;
 				}
 			}
-			$this->output("Completed $count pages; " . json_encode($stats + ['bypassReasons' => $bypassReasons]) . "\n");
+			$completed = "Completed $count pages; " . json_encode($stats + ['bypassReasons' => $bypassReasons]) . "\n";
+			$this->output($completed);
 			return true;
 		} finally {
 			if ($finished && $checkpoint !== null) {
