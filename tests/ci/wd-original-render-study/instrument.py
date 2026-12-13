@@ -20,18 +20,18 @@ replace(core + "argumentGraphRecentDebates.php",
 	"if ( $httpEnabled && getenv( 'WD_TEST_TARGETED_REPLAY' ) !== '1' &&",
 	"if ( $httpEnabled && getenv( 'WD_TEST_ORIGINAL_RENDER_OBSERVATIONS' ) !== '1' &&\n"
 	"\tgetenv( 'WD_TEST_TARGETED_REPLAY' ) !== '1' &&")
+# Seed all source pages before the existing graph installation/initial
+# certification. Creating even an independent template after publication
+# can close the graph fence; never force a checkpoint over dirty state.
 replace(core + "argumentGraphRecentDebates.php",
-	"\tif ( $httpEnabled ) {\n\t\t$commit();\n\t\t$httpLab = new WDGraphHttpLab(",
-	"""	if ( $httpEnabled ) {
-		if ( getenv( 'WD_TEST_ORIGINAL_RENDER_OBSERVATIONS' ) === '1' ) {
-			fsSave( 'MediaWiki:Sidebar', "* navigation\\n** Main_Page|WD_RENDER_SIDEBAR_ORIGINAL" );
-			fsSave( 'Template:Wd-render-notice-source', 'WD_RENDER_NOTICE_ORIGINAL' );
-			fsSave( 'MediaWiki:Anonnotice', '{{Wd-render-notice-source}}' );
-			fsFlush();
-			$commit();
-		}
-		$commit();
-		$httpLab = new WDGraphHttpLab(""")
+	"fsFlush();\nsame( 'compatible-models', GraphLiteralEvidence::inspectModels( $language )['status'],",
+	"""if ( getenv( 'WD_TEST_ORIGINAL_RENDER_OBSERVATIONS' ) === '1' ) {
+	fsSave( 'MediaWiki:Sidebar', "* navigation\\n** Main_Page|WD_RENDER_SIDEBAR_ORIGINAL" );
+	fsSave( 'Template:Wd-render-notice-source', 'WD_RENDER_NOTICE_ORIGINAL' );
+	fsSave( 'MediaWiki:Anonnotice', '{{Wd-render-notice-source}}' );
+}
+fsFlush();
+same( 'compatible-models', GraphLiteralEvidence::inspectModels( $language )['status'],""")
 replace(core + "argumentGraphRecentDebates.php",
 	"\t\tif (getenv('WD_TEST_REVIEWED_PARALLEL') === '1') {",
 	"""		if ( getenv( 'WD_TEST_ORIGINAL_RENDER_OBSERVATIONS' ) === '1' ) {
@@ -51,6 +51,8 @@ replace(core + "argumentGraphRecentDebates.php",
 					$record->getId(), 'Expected source is the actual saved latest revision: ' . $label );
 				$expected[$label] = $record->getId();
 			}
+			same( [], Journal::pending( $db ), 'Source setup leaves the certified graph clean' );
+			$commit();
 			$publish();
 			$httpLab->probeOriginalRenderObservations( $b, $expected );
 			return;
