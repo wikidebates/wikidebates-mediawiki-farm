@@ -112,3 +112,23 @@ replace(core + "argumentGraphHttpLab.php", "private function profileMaintenance(
 replace(core + "argumentGraphHttpLab.php", "$exit === 0, 'Actual maintenance exit '", "$exit === $expectedExit, 'Actual maintenance exit '")
 replace(core + "argumentGraphHttpLab.php", "\t\t\t$initial = $files();\n\t\t\t[ $out, $row ] = $run( [ ...$args, '--device-pair' ] );", "\t\t\t$initial = $files();\n\t\t\t// Absence, partial result, boolean acknowledgement and read\n\t\t\t// exception must all refuse BEFORE the first actual variant.\n\t\t\t$modePath = $this->state . '/pair-reader-mode';\n\t\t\t$negativeBefore = $this->renderCount();\n\t\t\ttry {\n\t\t\t\tforeach ( [ 'disabled', 'incomplete', 'boolean', 'throw' ] as $mode ) {\n\t\t\t\t\tcheck( file_put_contents( $modePath, $mode ) !== false, 'Set disposable reader mode' );\n\t\t\t\t\t$out = $this->profileMaintenance( [ ...$args, '--device-pair' ], 1 );\n\t\t\t\t\tcheck( $report( $out ) === null &&\n\t\t\t\t\t\tstr_contains( $out, 'Device pair requires a current reviewed configuration reader.' ),\n\t\t\t\t\t\t'Pair refused unavailable reader: ' . $mode . ': ' . $out );\n\t\t\t\t\t$refusal = json_decode( file_get_contents( $resources ), true, 32, JSON_THROW_ON_ERROR );\n\t\t\t\t\tsame( 0, $refusal['http_requests'], 'Refused reader performs no GET' );\n\t\t\t\t\tsame( 0, $refusal['pace_calls'], 'Refused reader performs no pacing' );\n\t\t\t\t\tsame( $initial, $files(), 'Refused reader leaves originals unchanged' );\n\t\t\t\t}\n\t\t\t} finally {\n\t\t\t\tif ( is_file( $modePath ) ) { unlink( $modePath ); }\n\t\t\t}\n\t\t\tsame( $negativeBefore, $this->renderCount(), 'Refused readers render nothing' );\n\t\t\techo \"WD_MOBILE_PAIR_GUARD_DEFAULTS=PASS\\n\";\n\t\t\t[ $out, $row ] = $run( [ ...$args, '--device-pair' ] );")
 replace(core + "argumentGraphHttpLab.php", "$hold = $result !== null;", "$hold = $result !== null;\n\t\t\t\tsame( false, $hold, 'Guard MUST refuse obsolete profile acknowledgement' );\n\t\t\t\tsame( 1, preg_match_all( '/^Completed [0-9]+ pages;/m', $out ), 'Only Android completed' );")
+
+# MediaWiki 1.43 SetupDynamicConfig raises CacheEpoch to the real config mtime.
+# Keep that rule, including it in the fresh fixture reader rather than
+# weakening comparison or disabling native settings invalidation.
+replace(core + "argumentGraphHttpSettings.php",
+	"\t\t$observed = json_decode( file_get_contents( $state . '/config.json' ), true, 32, JSON_THROW_ON_ERROR );",
+	"""\t\t$observed = json_decode( file_get_contents( $state . '/config.json' ), true, 32, JSON_THROW_ON_ERROR );
+		$epoch = $observed['fixture_replay_cache_epoch'] ?? '20200101000000';
+		if ( !isset( $observed['fixture_parser_config_test'] ) && defined( 'MW_CONFIG_FILE' ) ) {
+			$mtime = filemtime( MW_CONFIG_FILE );
+			if ( !is_int( $mtime ) ) { throw new \\RuntimeException( 'Cannot observe native cache epoch' ); }
+			$epoch = max( $epoch, gmdate( 'YmdHis', $mtime ) );
+		}""")
+replace(core + "argumentGraphHttpSettings.php",
+	"'CacheEpoch' => $observed['fixture_replay_cache_epoch'] ?? '20200101000000',",
+	"'CacheEpoch' => $epoch,")
+# Diagnostic labels only, in the disposable instrumented copy.
+replace("extensions/MinervaFileCache/src/PairConfigurationGuard.php",
+	"if ($actual[$key] !== $value || $config->get($key) !== $value) {\n\t\t\t\t\t\t\treturn false;",
+	"if ($actual[$key] !== $value || $config->get($key) !== $value) {\n\t\t\t\t\t\t\tfwrite(STDERR, 'WD_MOBILE_PAIR_GUARD_MISMATCH=' . $key . \"\\n\");\n\t\t\t\t\t\t\treturn false;")
