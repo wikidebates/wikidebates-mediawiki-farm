@@ -29,14 +29,29 @@ Ce relevé vérifie la cohérence avec **le commit déjà installé**, pas sa fr
 - Contrôler manuellement `LocalSettings.php`, les jobs, les éventuels crons de préparation du cache et les versions de dépendances, sans afficher de secrets dans des tickets publics.
 - **Ne pas lancer** `git clean`, `git reset --hard`, `git submodule update --force`, `composer update`, des jobs ou des purges sur la production à la suite de ce relevé sans plan de déploiement séparé.
 
-## Fraîcheur du cache SMW
+## Profil natif FR/EN et retrait définitif de SMW
 
-Une relation SMW enregistrée correctement peut encore être présentée sous sa forme ancienne dans une autre page dont le HTML, le ParserOutput ou un fragment est déjà en cache. Ce risque n'implique **pas** un défaut d'AutoParentLink : ce dernier met le parent à jour de manière synchrone.
+Semantic MediaWiki et Semantic Result Formats ne font plus partie du profil
+de production (décision du propriétaire du 14 décembre 2026).
+Ne pas les réinstaller, les recharger, réactiver leurs anciens jobs ou reprendre
+leurs campagnes de validation de fraîcheur. Vérifier l'absence des dépendances
+dans le verrou Composer actuel et les extensions chargées. Le contrôle
+`tests/ci/checkSmwRetirementLock.php` et les tests natifs conservent les
+garanties de non-régression ; les anciens verrous ne sont pas réinstallés.
+Les procédures de restauration d'anciennes sauvegardes restent des archives
+distinctes, non une instruction de migration ou de suppression en production.
 
-Les fonctionnalités `WikidebatesSemanticCacheTracking` et `WikidebatesSemanticCacheEagerPurge` doivent rester dans leur état de production actuel tant que les tests de fraîcheur n'ont pas réussi sur une copie isolée. **Ce contrôle Git n'active aucun de ces mécanismes.**
+Les relations parentes, les portails et les métadonnées utilisent désormais
+le graphe SQL et les lecteurs natifs. Vérifier les certificats, les lecteurs
+HTTP et la politique d'admission/conservation des caches conformément à
+[Core #398](https://github.com/wikidebates/wikidebates-core/issues/398).
+Une absence de certification ne doit pas être masquée par un repli SMW,
+une purge générale, une nouvelle certification forcée ou une désactivation
+des protections. La recherche sémantique E5 est indépendante de SMW.
 
-Une procédure et une sonde HTTP en lecture seule existent déjà dans le sous-module Wikidebates : [docs/smw-live-cache-validation.md](https://github.com/wikidebates/wikidebates-core/blob/main/docs/smw-live-cache-validation.md). Les changements de relations parentales nécessaires à la validation se font uniquement sur une préproduction isolée.
-
+Les tests d'intégration FR/EN utilisent MediaWiki 1.43 et PHP 8.4 sans SMW
+ni SRF. Voir [le contrat CI natif](https://github.com/wikidebates/wikidebates-core/blob/main/docs/native-ci-after-smw.md).
+Les preuves historiques restent dans Git et le ticket Core #61 est clos.
 
 ### Graph maintenance and deployment serialization
 
