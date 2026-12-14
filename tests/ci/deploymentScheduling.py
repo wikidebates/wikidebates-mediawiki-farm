@@ -292,7 +292,7 @@ def choose_entry(entries, now, eligible):
 
 
 def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, superseded,
-		*, ordinary=(), farm_coordinator=None, peers=()):
+		*, ordinary=(), farm_coordinator=None, peers=(), preview=None):
 	"""One release slot per pass across all configured participants.
 
 	The queue is reconstructed from durable GitHub PRs. Before admitting the
@@ -341,6 +341,10 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 		return False
 
 	owner = choose_entry(entries, now, eligible)
+	if preview is not None:
+		# Preview ends before ANY mutation, including holds and obsolete closes.
+		preview(tuple(entries), owner, now, eligible)
+		return owner is not None
 	# A single failed revocation must prevent issuing a competing success.
 	for coordinator, candidate in obsolete:
 		coordinator.close(candidate)

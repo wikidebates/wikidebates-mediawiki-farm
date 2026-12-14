@@ -146,8 +146,9 @@ allows skipping ordinary draft PRs and ordinary PRs whose listed base is stale;
 updated PRs are reconsidered on the next baseline completion or scheduled pass.
 Managed deployment candidates are always reconciled. Farm push runs already
 trigger reconciliation directly, so their completed test workflows do not trigger
-another API-intensive pass. Only the baseline completion triggers reconciliation
-for ordinary PRs; all relevant test completions still trigger managed candidates.
+another API-intensive pass. Only the baseline completion triggers immediate workflow-based reconciliation
+for both ordinary and managed PRs; other required test completions are observed
+on a later reconciliation, including the periodic fallback.
 A REST 403/429 aborts the whole run, with safe rate-limit headers in the log;
 no per-PR retry storm or new success gate follows the error. A classified rate
 limit holds the serialized slot for a bounded cooldown (up to 10 minutes), then
@@ -335,6 +336,21 @@ inventory; the new checkout version is preserved. No production success
 or previous CI result is inferred for the combined tree.
 
 
+### Bounded wake-up coalescing
+
+The coordinator subscribes only to Farm baseline completion, excluding main
+branch workflow runs, rather than to every specialized workflow completion.
+The existing PR-only event guard, source dispatches, main push, manual dispatch,
+and ten-minute scheduled reconciliation remain. Specialized workflows and the
+full exact check inventory are unchanged: a wake-up is not a validation result.
+All pending work is rediscovered from trusted live API state on each pass.
+The existing serialized job continues without cancellation of a running job.
+A specialized check finishing after baseline may now wait for the next scheduled
+or other legitimate wake-up. GitHub schedules can be delayed; this is not a
+hard ten-minute delivery guarantee. Measure wake-up counts, API requests,
+queue latency and missed-event recovery before further reducing triggers.
+No previous successful check is transferred to a new tree.
+
 ### Combined candidate groundwork (development only)
 
 The multi-pin tree proof accepts one to three explicit existing gitlink
@@ -466,3 +482,28 @@ Full Farm checkout was unavailable locally (GitHub DNS resolution
 failed). This is not a test of live CI provenance or distributed
 reconciliation. Full original coordinator CI and integration remain
 required. The production reconciliation path is unchanged.
+
+
+### Read-only live batch preview
+
+An explicit manual workflow_dispatch option batch_preview invokes the
+same protected main coordinator and queue selection, but exits before
+the first mutation (including holds, closures and reservation writes).
+The workflow requests read-only contents, pull-request and status
+permissions for preview, and the API independently refuses non-GET
+requests or requests with a body. Normal scheduled, push and dispatch
+reconciliations are unchanged. Preview requires active mode and refuses
+an existing batch PR because durable batch recovery is not yet wired.
+It prints the possible canonical manifest/digest only if contiguous
+eligible new members exist, otherwise it reports no compatible batch.
+This is a live planning observation, not CI proof or authority to
+publish. Never dispatch preview merely to poll the queue; use a single
+reviewed observation when two compatible entries are actually waiting.
+
+The batch modules still cannot create or merge candidates in production.
+The next integration must bind durable slot ownership, expiry and
+competing grant withdrawal to candidate storage and the combined review,
+including interrupted and partially merged batches. All required
+original CI checks remain unchanged. The full public unit suite must
+pass before protected merge; the manual preview itself still requires
+a real post-merge check.
