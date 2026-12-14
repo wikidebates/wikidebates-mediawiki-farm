@@ -50,6 +50,19 @@ export MW_INSTALL_PATH="$PWD"
 for file in extensions/Wikidebates/tests/argumentGraphHttpLab.php extensions/Wikidebates/tests/argumentGraphHttpRouter.php extensions/Wikidebates/tests/argumentGraphRecentDebates.php; do
 	php -l "$file"
 done
+# TEST ONLY: isolated negative-cache fixture on this exact experiment branch.
+# The normal integration campaign below is unchanged for every other branch.
+if [[ "${GITHUB_HEAD_REF:-}" == "test/398-native-rejection-recovery-fr-en" ]]; then
+	test "$expected_core" = "007a59550ea75a0436b3c1a47358fa365388da94"
+	log="$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+	WD_TEST_STANDARD_MOBILE_PROFILE=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$log"
+	for mode in seed-revision seed-missing; do
+		grep -Fxq "WD_NATIVE_PARSER_REJECTION_RECOVERY {\"language\":\"$WD_GRAPH_HTTP_LANGUAGE\",\"case\":\"$mode\",\"native_rejected\":true,\"mobile_miss\":true,\"mobile_replay\":true,\"canonical_recovered\":true}" "$log"
+	done
+	grep -Fxq 'WD_STANDARD_MOBILE_GRAPH_HTTP=PASS' "$log"
+	exit 0
+fi
+
 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 
 # An older Core pin does not yet provide this independent fixture. Once the
