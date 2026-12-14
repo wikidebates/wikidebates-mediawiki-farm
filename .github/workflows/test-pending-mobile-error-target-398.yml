@@ -1,0 +1,57 @@
+{
+	"name": "TEST ONLY - Pending mobile failure selection in a large queue",
+	"on": {
+		"push": {
+			"branches": [
+				"test/pending-mobile-error-target-398"
+			],
+			"paths": [
+				".github/workflows/test-pending-mobile-error-target-398.yml"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"diagnostic": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 10,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false,
+						"ref": "${{ github.sha }}",
+						"fetch-depth": 2
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"extensions": "mbstring, intl, xml, dom, pdo_sqlite, sqlite3, mysqli, curl, redis",
+						"coverage": "none",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Pin disposable Farm and Core test sources",
+					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\ncheckout_exact skins/MinervaNeue https://github.com/wikidebates/MinervaNeue.git \"$(git ls-tree HEAD skins/MinervaNeue | awk '{print $3}')\"\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ntest \"$(git rev-parse HEAD)\" = \"$GITHUB_SHA\"\ntest \"$(git rev-parse HEAD^)\" = \"3378f96d36d60fbb0a3de1251f6179d297f7422d\"\ntest \"$(git diff --name-only HEAD^ HEAD)\" = \".github/workflows/test-pending-mobile-error-target-398.yml\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"f673b5f0132c667f723323a6d1539c2e3203a52c\"\ntest \"$(git -C extensions/Wikidebates hash-object maintenance/inspectPendingMobileProfile.php)\" = \"3de11d60d6897c7c5a63f4d4d69e1e5360188056\"\ntest ! -e LocalSettings.php"
+				},
+				{
+					"name": "Install exact farm Composer dependencies",
+					"run": "composer install --no-interaction --prefer-dist --no-progress"
+				},
+				{
+					"name": "Run real CLI fixture on both languages",
+					"env": {
+						"WD_TEST_DISPOSABLE_PROFILE": "1"
+					},
+					"run": "set -euo pipefail\nexport MW_INSTALL_PATH=\"$PWD\"\nphp -l extensions/Wikidebates/maintenance/inspectPendingMobileProfile.php\nphp -l extensions/Wikidebates/tests/pendingMobileProfile.php\nfailed=0\nfor lang in fr en; do\n\tif ! php extensions/Wikidebates/tests/pendingMobileProfile.php \"$lang\" 2>&1 | tee \"$RUNNER_TEMP/pending-mobile-profile-$lang.log\"; then\n\t\tfailed=1\n\telif ! grep -Fxq WD_PENDING_MOBILE_PROFILE_TARGET=PASS \"$RUNNER_TEMP/pending-mobile-profile-$lang.log\"; then\n\t\tfailed=1\n\tfi\ndone\nexit \"$failed\""
+				}
+			]
+		}
+	}
+}
