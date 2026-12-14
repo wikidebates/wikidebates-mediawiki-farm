@@ -1,0 +1,45 @@
+{
+	"name": "Isolated Composer security lock resolution",
+	"on": {
+		"push": {
+			"branches": [
+				"validation/guzzle-security-lock-20261214"
+			],
+			"paths": [
+				".github/workflows/guzzle-lock-validation-only.yml"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"resolve": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 12,
+			"steps": [
+				{
+					"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+					"with": {
+						"ref": "f99306bd7a87d525edef378a52a2ff56d3089d76",
+						"persist-credentials": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962",
+					"with": {
+						"php-version": "8.4",
+						"coverage": "none",
+						"extensions": "calendar,ctype,dom,fileinfo,iconv,intl,mbstring,openssl,xml,xmlreader,simplexml,curl",
+						"tools": "composer:v2"
+					}
+				},
+				{
+					"name": "Resolve and audit only the two required packages",
+					"shell": "bash",
+					"run": "set -euo pipefail\ntest \"$(git rev-parse HEAD)\" = \"f99306bd7a87d525edef378a52a2ff56d3089d76\"\n# Load the existing locked, allowlisted Composer merge plugin so the\n# composer.local.json requirements remain part of the resolution.\ncomposer install --no-dev --no-scripts --no-interaction --prefer-dist --no-progress\npython3 - <<'PY'\nfrom pathlib import Path\np = Path('composer.json')\ndata = p.read_bytes()\nold = b'\"guzzlehttp/guzzle\": \"7.16.5\"'\nnew = b'\"guzzlehttp/guzzle\": \"7.17.4\"'\nassert data.count(old) == 1\np.write_bytes(data.replace(old, new))\nPY\ncomposer update guzzlehttp/guzzle guzzlehttp/psr7:2.13.7 --minimal-changes --no-install --no-scripts --no-interaction --no-progress\ncomposer validate --no-check-publish --no-interaction\ncomposer audit --locked --no-interaction --abandoned=report\npython3 - <<'PY'\nimport json\nfrom pathlib import Path\nimport subprocess\nold = json.loads(subprocess.check_output(['git', 'show', 'HEAD:composer.lock']))\nnew = json.loads(Path('composer.lock').read_bytes())\nallowed = {'guzzlehttp/guzzle': '7.17.4', 'guzzlehttp/psr7': '2.13.7'}\nfor section in ('packages', 'packages-dev'):\n\tbefore = {p['name']: p for p in old[section]}\n\tafter = {p['name']: p for p in new[section]}\n\tassert before.keys() == after.keys(), (section, before.keys() ^ after.keys())\n\tchanged = {name for name in before if before[name] != after[name]}\n\tassert changed <= allowed.keys(), (section, changed)\n\tif section == 'packages':\n\t\tfor name, version in allowed.items():\n\t\t\tassert after[name]['version'].lstrip('v') == version, name\nprint('SECURITY_LOCK_RESOLUTION=PASS')\nassert set(subprocess.check_output(['git', 'diff', '--name-only'], text=True).splitlines()) == {'composer.json', 'composer.lock'}\nfor path in ('composer.json', 'composer.lock'):\n\tprint('WD_BLOB ' + path + ' ' + subprocess.check_output(['git', 'hash-object', path], text=True).strip())\npatch = subprocess.check_output(['git', 'diff', '--no-color', '--no-ext-diff', '--', 'composer.json', 'composer.lock'], text=True)\nfor line in patch.splitlines():\n\tprint('WD_PATCH:' + line)\nprint('WD_PATCH_END')\nPY"
+				}
+			]
+		}
+	}
+}
