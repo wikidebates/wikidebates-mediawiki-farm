@@ -79,6 +79,7 @@ python3 - <<'PY'
 import json
 import os
 import pathlib
+import subprocess
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -159,5 +160,41 @@ for lang, subject, kind in cases:
 		# Native link UI and SEO are independently observed, not inferred
 		# from the module flag. A cache miss is never reported as a native hit.
 		assert any(warm['final_links']) if kind in ('automatic', 'native', 'supplemental') else True, warm
+# Change only the central mapping through a real native edit. The
+# existing fixture keeps JobRunRate=0 and does not drain remote purge jobs.
+# Observe rather than presume what the dependent ParserCache/HTML retains.
+def sql(wiki, query):
+	return subprocess.check_output([
+		'mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=root',
+		'--batch', '--skip-column-names', 'ill_ci_' + wiki, '-e', query
+	], text=True).strip()
+
+subject = 'WD_cache_boundary_dependent'
+identity_query = "SELECT CONCAT(page_latest, ':', page_touched) FROM page WHERE page_namespace=0 AND page_title='" + subject + "'"
+before_identity = sql('en', identity_query)
+assert before_identity
+before = observe('en', subject, 'vector')
+subprocess.run([
+	'php', 'maintenance/run.php', 'edit', '--user', 'Admin',
+	'--summary', 'Disposable central mapping mutation', 'WD cache boundary central'
+], input='French source remapped [[en:WD cache boundary replacement]]\n', text=True,
+	env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True)
+mapping = sql('fr', "SELECT REPLACE(ll_title,'_',' ') FROM langlinks JOIN page ON page_id=ll_from WHERE page_title='WD_cache_boundary_central' AND ll_lang='en'")
+assert mapping == 'WD cache boundary replacement', mapping
+after = observe('en', subject, 'vector')
+replacement = observe('en', 'WD_cache_boundary_replacement', 'vector')
+assert any(row['module'] and not row['capture'] for row in replacement['outputs']), replacement
+assert any(link.startswith('fr:') for link in replacement['final_links']), replacement
+same_source = before['outputs'] == after['outputs']
+print('WD_INTERLANGUAGE_REMAP ' + json.dumps({
+	'central_mapping_changed': True,
+	'dependent_identity_unchanged': before_identity == sql('en', identity_query),
+	'dependent_output_facts_unchanged': same_source,
+	'dependent_subject_parsed': after['subject_parsed'],
+	'dependent_native_hit_logged': after['native_hit_logged'],
+	'old_link_still_present': any(link.startswith('fr:') for link in after['final_links']),
+	'old_hreflang_still_present': 'fr' in after['hreflang'],
+	'new_target_veto_preserved': True,
+}, separators=(',', ':')), flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
 PY
