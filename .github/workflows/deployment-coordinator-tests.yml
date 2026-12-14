@@ -5,6 +5,8 @@
 			"paths": [
 				"tests/ci/deploymentCoordinator.py",
 				"tests/ci/testDeploymentCoordinator.py",
+				"tests/ci/deploymentScheduling.py",
+				"tests/ci/testDeploymentScheduling.py",
 				".github/workflows/deployment-coordinator.yml",
 				".github/workflows/deployment-coordinator-tests.yml",
 				"docs/coordinated-deployment.md"
@@ -17,6 +19,8 @@
 			"paths": [
 				"tests/ci/deploymentCoordinator.py",
 				"tests/ci/testDeploymentCoordinator.py",
+				"tests/ci/deploymentScheduling.py",
+				"tests/ci/testDeploymentScheduling.py",
 				".github/workflows/deployment-coordinator.yml",
 				".github/workflows/deployment-coordinator-tests.yml",
 				"docs/coordinated-deployment.md"
@@ -39,7 +43,7 @@
 					}
 				},
 				{
-					"run": "python3 -m py_compile tests/ci/deploymentCoordinator.py tests/ci/testDeploymentCoordinator.py\npython3 -m unittest discover -s tests/ci -p 'testDeploymentCoordinator.py' -v"
+					"run": "python3 -m py_compile tests/ci/deploymentCoordinator.py tests/ci/deploymentScheduling.py tests/ci/testDeploymentCoordinator.py tests/ci/testDeploymentScheduling.py\npython3 -m unittest discover -s tests/ci -p 'testDeployment*.py' -v"
 				}
 			]
 		}

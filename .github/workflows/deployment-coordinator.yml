@@ -58,7 +58,7 @@
 				},
 				{
 					"name": "Check coordinator before requesting write tokens",
-					"run": "python3 -m unittest discover -s tests/ci -p 'testDeploymentCoordinator.py'"
+					"run": "python3 -m unittest discover -s tests/ci -p 'testDeployment*.py'"
 				},
 				{
 					"name": "Resolve additional public component allowlist",

@@ -456,5 +456,95 @@ class PolicyTests(unittest.TestCase):
 			close.assert_called_once_with(old)
 
 
+	def test_queue_guard_refuses_to_rebuild_after_farm_base_drift(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		with patch.object(c, "pr", return_value=pr()), patch.object(c, "main", return_value=F), \
+				patch.object(c, "ensure_candidate") as ensure, patch.object(c, "invalidate_release") as invalidate:
+			c.reconcile_core(12, [], expected_head=H, expected_farm_base=A)
+			ensure.assert_not_called()
+			invalidate.assert_called_once_with(12, [])
+
+	def test_queue_guard_refuses_to_rebuild_after_source_drift(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		with patch.object(c, "pr", return_value=pr(head=F)), patch.object(c, "main", return_value=A), \
+				patch.object(c, "ensure_candidate") as ensure, patch.object(c, "invalidate_release") as invalidate:
+			c.reconcile_core(12, [], expected_head=H, expected_farm_base=A)
+			ensure.assert_not_called()
+			invalidate.assert_called_once_with(12, [])
+
+	def test_direct_parent_merge_avoids_compare_but_still_checks_exact_tree(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		with patch.object(c, "commit", side_effect=[commit([A]), commit([A, H])]), \
+				patch.object(c, "ancestor") as ancestor:
+			self.assertEqual(c.exact_pr_merge(dc.CORE, pr(), A), M)
+			ancestor.assert_not_called()
+
+	def test_candidate_tree_proof_rejects_other_changes_and_wrong_parent(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		with patch.object(c, "expected_candidate_tree", return_value=T), patch.object(c, "commit", return_value=commit([A])):
+			c.check_pinned_child(F, H, A)
+		for bad in (commit([A], H), commit([H], T), commit([A, H], T)):
+			with patch.object(c, "expected_candidate_tree", return_value=T), patch.object(c, "commit", return_value=bad):
+				with self.assertRaises(dc.Blocked):
+					c.check_pinned_child(F, H, A)
+
+	def test_deferred_candidate_is_held_without_new_branch_or_close(self):
+		from types import SimpleNamespace
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		core = pr()
+		farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A))
+		entry = SimpleNamespace(source=core, candidates=(farm,))
+		with patch.object(c, "pr", side_effect=lambda repo, number: core if repo == dc.CORE else farm), \
+				patch.object(c, "gate") as gate, patch.object(c, "ensure_candidate") as ensure, patch.object(c, "close") as close:
+			c.defer_queue(entry, A, "Waiting for the coordinated delivery slot")
+			self.assertEqual([call.args[0] for call in gate.call_args_list], [dc.CORE, dc.FARM])
+			self.assertTrue(all(call.args[3] == "pending" for call in gate.call_args_list))
+			ensure.assert_not_called()
+			close.assert_not_called()
+
+	def test_queued_error_invalidates_but_ambiguous_write_does_not_replay(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		with patch.object(c, "reconcile_release", side_effect=RuntimeError("read failed")), \
+				patch.object(c, "invalidate_release") as invalidate:
+			with self.assertRaises(RuntimeError):
+				c.reconcile_core(12, [], expected_head=H, expected_farm_base=A)
+			invalidate.assert_called_once_with(12, [])
+		with patch.object(c, "reconcile_release", side_effect=dc.scheduling.AmbiguousWrite("lost response")), \
+				patch.object(c, "invalidate_release") as invalidate:
+			with self.assertRaises(dc.scheduling.AmbiguousWrite):
+				c.reconcile_core(12, [], expected_head=H, expected_farm_base=A)
+			invalidate.assert_not_called()
+
+	def test_expired_candidate_requires_exact_farm_checks_before_admission(self):
+		from types import SimpleNamespace
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		core = pr()
+		farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A))
+		entry = SimpleNamespace(source=core, current=farm)
+		with patch.object(c, "pr", side_effect=lambda repo, number: core if repo == dc.CORE else farm), \
+				patch.object(c, "main", return_value=A), patch.object(c, "pin", return_value=A), \
+				patch.object(c, "ancestor", return_value=True), patch.object(c, "exact_pr_merge", return_value=M), \
+				patch.object(c, "validate_candidate"), patch.object(c, "farm_tests", side_effect=dc.Blocked("Waiting for Farm")) as checks:
+			c.queue_eligible(entry, A, False)
+			checks.assert_not_called()
+			with self.assertRaises(dc.Blocked):
+				c.queue_eligible(entry, A, True)
+			checks.assert_called_once_with(farm, M)
+
+	def test_closed_deterministic_candidate_cannot_reserve_queue(self):
+		from types import SimpleNamespace
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		core = pr()
+		entry = SimpleNamespace(source=core, current=None)
+		with patch.object(c, "pr", return_value=core), patch.object(c, "main", return_value=A), \
+				patch.object(c, "pin", return_value=A), patch.object(c, "ancestor", return_value=True), \
+				patch.object(c, "exact_pr_merge", return_value=M), \
+				patch.object(c, "find_candidate", side_effect=dc.Blocked("Matching deployment PR was closed")), \
+				patch.object(c, "ensure_candidate") as ensure:
+			with self.assertRaises(dc.Blocked):
+				c.queue_eligible(entry, A, False)
+			ensure.assert_not_called()
+
+
 if __name__ == "__main__":
 	unittest.main()
