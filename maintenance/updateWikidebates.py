@@ -216,9 +216,15 @@ def version(raw):
 	return m[1].decode()
 
 
-def migration_paths(changes):
+def migration_paths(changes, *, component=None, raw=None):
+	# Same immutable three-file admission as the independently reviewed
+	# graph transition. Only the Core gitlink may carry this exception.
+	# This allows checkout of SQL definitions, never execution of DDL.
+	observation = D["observation_schema_additions"](changes, raw) if component == CORE else set()
 	bad = []
 	for path, old, new in changes:
+		if path in observation:
+			continue
 		parts = path.lower().split("/")
 		if parts[0] in ("tests", "docs", ".github"):
 			continue
@@ -580,8 +586,10 @@ def main():
 			if not local:
 				run("fetch-" + path.replace("/", "-"), ["git", "-C", str(sub), "fetch", "--no-recurse-submodules", "origin", new_pins[path]])
 		git(sub, "merge-base", "--is-ancestor", old_pins[path], new_pins[path])
-		changes = delta(sub, old_pins[path], new_pins[path])
-		require(not migration_paths(changes), "Schema or unsupported component changes: " + path)
+		raw = raw_delta(sub, old_pins[path], new_pins[path])
+		changes = D["changes"](raw)
+		require(not migration_paths(changes, component=path, raw=raw),
+			"Schema or unsupported component changes: " + path)
 		require(pins(tree(sub, old_pins[path])) == pins(tree(sub, new_pins[path])), "Nested pin changes require separate release: " + path)
 		print("CHANGED_COMPONENT=" + path + " " + json.dumps([p for p, _, _ in changes]), flush=True)
 		return changes
