@@ -370,3 +370,39 @@ tree-proof methods passed using real disposable Git repositories and a
 locally reconstructed helper/fixture (not a complete Farm checkout).
 The new source and test snippets were verified by Git blob identity
 before integration. Full original coordinator CI remains required.
+
+
+### Combined candidate selection and durable identity (not activated)
+
+The pure deploymentBatching module extends the already-selected queue
+winner only with contiguous eligible entries, stopping at an ordinary PR,
+pilot, existing exact candidate, duplicate component/repository/gitlink
+or a failed eligibility check. It never replaces an existing reservation
+or expands a candidate whose validation has started. The caller must
+verify eligibility from live trusted sources and retain the original
+single-owner path if fewer than two members can be grouped. This initial
+conservative policy can reduce the opportunity to batch; measure it.
+
+A versioned canonical JSON manifest binds the exact Farm base, the
+combined tree, each member's registered repository, source PR number,
+head and gitlink, and the union of original required checks and their
+workflow filenames. A duplicate check name with a different workflow
+is rejected. An unchanged already-pinned component is excluded. A SHA-256
+digest binds the manifest to a deterministic reserved branch name.
+The restore helper accepts only the bounded canonical manifest matching
+that branch and recomputes the identity and tree using the trusted
+registry, active set and verified immutable Git tree objects.
+A digest or a manifest is never proof of a successful workflow.
+The caller must independently verify bot ownership, candidate parents,
+live source heads, policy and CI; durable PR metadata storage and live
+reconciliation after partial source merges remain unimplemented.
+No new branch with the batch prefix is created by the coordinator here.
+
+Local development evidence: 12 new tests passed using the exact new
+module/test blobs, real temporary Git repositories and a reconstructed
+subset of deploymentScheduling (tree helpers and QueueEntry), not a full
+Farm checkout. Tests cover contiguous selection, barriers, non-preemption,
+determinism, required check union/provenance conflicts, exact combined
+tree, and rejection of altered or stale manifests. Full original
+coordinator CI remains required. The coordinator's current reconciliation
+path is unchanged.
