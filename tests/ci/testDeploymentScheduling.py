@@ -71,6 +71,16 @@ class TransportTests(unittest.TestCase):
 					call.assert_called_once()
 					sleep.assert_not_called()
 
+	def test_non_object_or_empty_mutation_response_is_ambiguous(self):
+		for value in (None, {}, [], "OK", False, 42):
+			with self.subTest(value=value), patch("urllib.request.urlopen", return_value=response(value)) as call, \
+					patch("time.sleep") as sleep:
+				with self.assertRaises(ds.AmbiguousWrite):
+					ds.request_json(urllib.request.Request("https://api.github.com", method="POST", data=b"{}"),
+						Mock(), Mock())
+				call.assert_called_once()
+				sleep.assert_not_called()
+
 
 class GitTreeTests(unittest.TestCase):
 	def setUp(self):
@@ -142,9 +152,10 @@ class GitTreeTests(unittest.TestCase):
 
 
 class QueueTests(unittest.TestCase):
-	def entry(self, slug, number, minutes, candidates=(), head=B, base=A):
+	def entry(self, slug, number, minutes, candidates=(), head=B, base=A, merged=False):
 		coordinator = SimpleNamespace(component=SimpleNamespace(slug=slug))
-		source = {"number": number, "created_at": (NOW - timedelta(minutes=minutes)).isoformat(), "head": {"sha": head}}
+		source = {"number": number, "created_at": (NOW - timedelta(minutes=minutes)).isoformat(), "head": {"sha": head},
+			"state": "closed" if merged else "open", "merged": merged}
 		rows = [{"identity": (number, pin, farm), "state": "open", "created_at": (NOW - timedelta(minutes=age)).isoformat()}
 			for pin, farm, age in candidates]
 		return ds.queue_entry(coordinator, source, rows, base, lambda row, slug: row["identity"], NOW)
@@ -160,6 +171,16 @@ class QueueTests(unittest.TestCase):
 		self.assertIs(ds.choose_entry([core, other], NOW, lambda e, expired: True), other)
 		self.assertIsNone(ds.choose_entry([core], NOW, lambda e, expired: not expired))
 		self.assertIs(ds.choose_entry([core], NOW, lambda e, expired: True), core)
+
+	def test_expired_merged_candidate_is_not_permanently_behind_new_arrivals(self):
+		core = self.entry("core", 456, 80, [(B, A, 46)], merged=True)
+		for age in (1, 5, 15, 30, 45):
+			with self.subTest(age=age):
+				other = self.entry("hitcounters", 4, age)
+				self.assertIs(ds.choose_entry([other, core], NOW, lambda e, expired: True), core)
+				self.assertIs(ds.choose_entry([other, core], NOW, lambda e, expired: not expired), other)
+		older = self.entry("replacetext", 4, 60)
+		self.assertIs(ds.choose_entry([older, core], NOW, lambda e, expired: True), older)
 
 	def test_base_drift_retains_waiting_order_without_reusing_old_candidate(self):
 		first = self.entry("core", 456, 80, [(B, C, 20)])
@@ -203,9 +224,9 @@ class ReconcileQueueTests(unittest.TestCase):
 	class Superseded(Blocked):
 		pass
 
-	def source(self, number, minutes, head=B, state="open"):
+	def source(self, number, minutes, head=B, state="open", merged=False):
 		return {"number": number, "created_at": (NOW - timedelta(minutes=minutes)).isoformat(),
-			"head": {"sha": head}, "state": state}
+			"head": {"sha": head}, "state": state, "merged": merged}
 
 	def candidate(self, source, number, minutes, base=A):
 		return {"number": number, "state": "open", "created_at": (NOW - timedelta(minutes=minutes)).isoformat(),
@@ -217,7 +238,7 @@ class ReconcileQueueTests(unittest.TestCase):
 		c.repo = "fixture/" + slug
 		c.open_prs.return_value = sources
 		c.pr.side_effect = lambda repo, number: next(row for row in old if row["number"] == number)
-		c.source_allowed.side_effect = lambda row: row["state"] in ("open", "merged")
+		c.source_allowed.side_effect = lambda row: row["state"] == "open" or row["merged"]
 		return c
 
 	def run_queue(self, coordinators, managed):
@@ -264,8 +285,26 @@ class ReconcileQueueTests(unittest.TestCase):
 		core.reconcile_core.assert_not_called()
 		self.assertTrue(any(call.args[2] is True for call in core.queue_eligible.call_args_list))
 
+	def test_ready_merged_release_keeps_its_ticket_after_reservation_expiry(self):
+		a = self.source(456, 80, state="closed", merged=True)
+		b = self.source(4, 5)
+		ca = self.candidate(a, 822, 46)
+		core, hit = self.coordinator("core", [], [a]), self.coordinator("hitcounters", [b])
+		managed = {"core": {456: [ca]}, "hitcounters": {}}
+		self.assertTrue(self.run_queue((core, hit), managed))
+		core.queue_eligible.assert_called_once()
+		self.assertIs(core.queue_eligible.call_args.args[2], True)
+		core.reconcile_core.assert_called_once_with(456, (ca,), expected_head=B, expected_farm_base=A)
+		hit.reconcile_core.assert_not_called()
+		core.close.assert_not_called()
+		core.reconcile_core.reset_mock()
+		core.queue_eligible.side_effect = self.Blocked("Waiting for exact Farm checks")
+		self.assertTrue(self.run_queue((core, hit), managed))
+		core.reconcile_core.assert_not_called()
+		hit.reconcile_core.assert_called_once_with(4, (), expected_head=B, expected_farm_base=A)
+
 	def test_merged_sources_and_superseded_candidates_are_reconciled_without_replay(self):
-		a, b = self.source(456, 80, state="merged"), self.source(457, 75, state="closed")
+		a, b = self.source(456, 80, state="closed", merged=True), self.source(457, 75, state="closed")
 		ca, cb = self.candidate(a, 822, 5), self.candidate(b, 823, 4)
 		core = self.coordinator("core", [], [a, b])
 		core.queue_eligible.side_effect = self.Superseded("new source tree")

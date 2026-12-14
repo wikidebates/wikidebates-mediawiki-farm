@@ -38,9 +38,12 @@ def request_json(req, on_attempt, on_retry):
 		try:
 			with urllib.request.urlopen(req, timeout=30) as response:
 				raw = response.read()
-				if not raw and not read:
-					raise AmbiguousWrite("Empty mutation response; reconcile before another write")
-				return json.loads(raw) if raw else None
+				value = json.loads(raw) if raw else None
+				# Every coordinator mutation expects a nonempty JSON object.
+				# A syntactically valid but unusable response is still uncertain.
+				if not read and (type(value) is not dict or not value):
+					raise AmbiguousWrite("Unusable mutation response; reconcile before another write")
+				return value
 		except urllib.error.HTTPError as error:
 			if not read and (error.code == 408 or 500 <= error.code < 600):
 				error.close()
@@ -142,9 +145,17 @@ class QueueEntry:
 		return self.expires_at is not None and now >= self.expires_at
 
 	def order(self, now):
-		# Keep an existing live reservation before starting new work. Once a
-		# reservation expires, let waiting work run before considering it again.
-		phase = 0 if self.current and not self.expired(now) else (2 if self.current else 1)
+		# Keep a live reservation. After expiry, a merged source can finish
+		# autonomously: it competes with new work by its existing waiting age.
+		# An expired open source may still await a human merge indefinitely;
+		# do not let it renew its reservation ahead of all waiting work.
+		# The eligibility callback still requires exact Farm CI on expiry.
+		if self.current and not self.expired(now):
+			phase = 0
+		elif self.current and not (self.source.get("state") == "closed" and self.source.get("merged") is True):
+			phase = 2
+		else:
+			phase = 1
 		age = timestamp(self.current["created_at"]) if phase == 0 else self.waiting_since
 		return phase, age, self.coordinator.component.slug, self.source["number"]
 

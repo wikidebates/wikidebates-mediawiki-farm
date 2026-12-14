@@ -161,8 +161,10 @@ components rather than recreating every candidate on each pass. The queue is
 reconstructed from durable source and bot-owned Farm PR identities and their
 creation timestamps. An existing exact-base candidate has a provisional
 45-minute reservation. New work cannot preempt it during that period if it
-remains eligible; expired candidates yield to waiting work and are reconsidered
-only after successful exact Farm checks. Deferred open candidates retain their
+remains eligible. After expiry, an already merged source competes with new work
+by its existing waiting age; an open source yields to waiting work rather than
+holding the slot indefinitely while awaiting its merge. Every expired candidate
+must still pass the exact Farm checks before being reconsidered. Deferred open candidates retain their
 waiting age across Farm main changes; only the admitted source is rebuilt.
 Older deferred candidates are not closed merely because a different source
 wins the slot. Competing known source gates and current-base Farm gates are
@@ -193,8 +195,8 @@ Object identity is not proof of CI success.
 Transient GET failures (disconnect, incomplete response, selected HTTP
 timeouts/5xx) receive at most two retries with bounded delays. Rate-limit and
 permission handling is unchanged; long Retry-After is not ignored. A mutation
-with an ambiguous response stops the whole pass, without replay or compensating
-status writes. The next invocation re-observes deterministic branches, PRs and
+with an ambiguous response, including a syntactically valid but empty/non-object
+JSON response, stops the whole pass, without replay or compensating status writes. The next invocation re-observes deterministic branches, PRs and
 gates. The existing per-run metrics now include actual retries, writes, compare
 requests and candidate creation/reuse; queue logs report admitted/deferred
 counts. Existing event triggers and serialized workflow concurrency are kept
@@ -213,3 +215,18 @@ result provenance and freshness before any selective reuse; default is full
 validation when inputs or proof are unknown. Reuse the independently protected
 local execution/provisioning infrastructure of MCP #19/#24 rather than building
 a second privileged service.
+
+
+Follow-up queue review (14 December 2026): the first ordering put every expired
+candidate after every new entry, including already merged source releases ready
+to finish autonomously. A steady flow of newer requests could therefore starve
+that ready release. The corrected ordering preserves its waiting age without
+extending the expired reservation or dropping the exact Farm check. Open-source
+expiry still yields, so universal fairness across open approvals, ordinary
+releases and manual changes is not established by this patch. Durable rotation
+and a safe common admission policy remain follow-up work. A non-object or empty
+mutation JSON result is now an ambiguous write rather than a usable success.
+Three new helper test methods reproduced both issues before correction; all 20
+helper methods passed afterward in the local disposable environment, including
+the original Git fixtures. Full coordinator CI and protected rollout remain
+required.
