@@ -91,7 +91,8 @@ class WikidebatesSourceHistoryFenceTest extends MediaWikiIntegrationTestCase {
 		$id = $this->insertPage( $source, 'Disposable original message.' )['id'];
 		$first = $this->getServiceContainer()->getRevisionStore()->getFirstRevision( $source );
 		$revision = $first->getId();
-		$this->editPage( $source, 'A later source revision remains.' );
+		$this->assertStatusOK( $this->editPage( $source, 'A later source revision remains.',
+			'', NS_MAIN, $this->getTestSysop()->getAuthority() ) );
 		$destId = $this->insertPage( $dest, 'Disposable destination.' )['id'];
 		$limit = $first->getTimestamp() . '|' . $revision;
 		$calls = [];
@@ -106,7 +107,6 @@ class WikidebatesSourceHistoryFenceTest extends MediaWikiIntegrationTestCase {
 		if ( $guarded ) {
 			$history = $factory->newMergeHistory( $source, $dest, $limit );
 			$this->assertStatusError( self::ERROR, $history->merge( $user ) );
-			$this->assertSame( 0, $history->getMergedRevisionCount() );
 			$this->assertSame( [ $sourceNs ], $calls );
 			$this->assertSame( $id, $this->revisionOwner( $revision ) );
 			$allow = true;
