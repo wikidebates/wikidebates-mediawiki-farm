@@ -33,3 +33,13 @@ MediaWiki is the result of global collaboration and cooperation. The CREDITS
 file lists technical contributors to the project. The COPYING file explains
 MediaWiki's copyright and license (GNU General Public License, version 2 or
 later). Many thanks to the Wikimedia community for testing and suggestions.
+
+## Profil de production et de validation
+
+MediaWiki 1.43 / PHP 8.4, sans Semantic MediaWiki (SMW) ni Semantic Result
+Formats (SRF). Ne pas réintroduire ces extensions dans Composer, le chargement
+local ou les workflows actifs. Le graphe SQL natif et la recherche sémantique
+E5 ne dépendent pas de SMW. Les contrôles de retrait, archives et procédures
+de restauration des anciennes sauvegardes restent distincts des intégrations
+courantes. Voir [l'audit de déploiement](docs/wikidebates-deployment-readonly-audit.md)
+et [le contrat CI natif Core](https://github.com/wikidebates/wikidebates-core/blob/main/docs/native-ci-after-smw.md).
