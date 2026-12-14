@@ -15,6 +15,11 @@ class WikidebatesSourceHistoryFenceTest extends MediaWikiIntegrationTestCase {
 	private const HOOK = 'WikidebatesBeforeSourceVisibilityReduction';
 	private const ERROR = 'wikidebates-file-security-fence-unavailable';
 
+	public function testNativeGuardCapabilities(): void {
+		$this->assertSame( 1, \MediaWiki\Page\MovePage::WIKIDEBATES_SOURCE_HISTORY_GUARD_VERSION );
+		$this->assertSame( 1, \MediaWiki\Page\MergeHistory::WIKIDEBATES_SOURCE_HISTORY_GUARD_VERSION );
+	}
+
 	private function revisionOwner( int $revision ): int {
 		return (int)$this->getDb()->newSelectQueryBuilder()
 			->select( 'rev_page' )
