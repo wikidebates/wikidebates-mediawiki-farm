@@ -29,11 +29,36 @@ for (kind,phase), samples in sorted(groups.items()):
 	assert len(samples) == 80 and len({s["revision"] for s in samples}) == 1
 	by = {m:{s["round"]:s for s in samples if s["single_decode"] == m} for m in [False, True]}
 	assert all(sorted(v)==list(range(40)) for v in by.values())
-	assert all(by[False][r]["sql_attempts"] == by[True][r]["sql_attempts"] for r in range(40))
-	report={"language":lang,"kind":kind,"phase":phase,"pairs":40,"production_authorized":False}
+	# Keep all measurements. Only the exact native read-only server probe
+	# may differ; never ignore an authorization or source-observation query.
+	probe = "Wikimedia\\Rdbms\\DatabaseMySQL::serverIsReadOnly|SELECT"
+	def attributed(sample):
+		callers = dict(sample["sql_callers"])
+		assert sum(callers.values()) == sample["sql_attempts"]
+		count = callers.pop(probe, 0)
+		assert count in (0, 1)
+		return callers, count
+	matched = []
+	probes = {"old": 0, "single": 0}
+	for r in range(40):
+		old, n_old = attributed(by[False][r])
+		single, n_single = attributed(by[True][r])
+		assert old == single, (kind, phase, r, old, single)
+		probes["old"] += n_old
+		probes["single"] += n_single
+		if n_old == n_single:
+			matched.append(r)
+	# A large imbalance is a failed experiment, not a pass.
+	assert len(matched) >= 36, (kind, phase, probes, matched)
+	def compare(key, rounds):
+		return {"old":stats([by[False][r][key] for r in rounds]),
+			"single":stats([by[True][r][key] for r in rounds]),
+			"paired_saving":stats([by[False][r][key]-by[True][r][key] for r in rounds])}
+	report={"language":lang,"kind":kind,"phase":phase,"pairs":40,
+		"matched_sql_pairs":len(matched),"native_readonly_probes":probes,
+		"production_authorized":False,"matched_sql":{}}
 	for key in ["http_ms","ttfb_ms","cpu_us"]:
-		report[key]={"old":stats([by[False][r][key] for r in range(40)]),
-			"single":stats([by[True][r][key] for r in range(40)]),
-			"paired_saving":stats([by[False][r][key]-by[True][r][key] for r in range(40)])}
+		report[key]=compare(key, range(40))
+		report["matched_sql"][key]=compare(key, matched)
 	print("WD_RETAINED_HTTP_COMPARISON="+json.dumps(report,separators=(",",":")))
 print("WD_RETAINED_HTTP_COMPARISON=PASS")
