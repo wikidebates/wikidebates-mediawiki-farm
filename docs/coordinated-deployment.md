@@ -102,7 +102,7 @@ prepare a normal manual Farm release rather than bypassing checks.
 
 ## Test command
 
-    python3 -m unittest discover -s tests/ci -p 'testDeploymentCoordinator.py' -v
+    python3 -m unittest discover -s tests/ci -p 'testDeployment*.py' -v
 
 Unit tests do not contact GitHub. A real App pilot is required to validate
 workflow permissions, draft creation, check-status selection and merge behavior.
@@ -152,3 +152,184 @@ A REST 403/429 aborts the whole run, with safe rate-limit headers in the log;
 no per-PR retry storm or new success gate follows the error. A classified rate
 limit holds the serialized slot for a bounded cooldown (up to 10 minutes), then
 exits without retrying; longer reset windows may require a later manual run.
+
+
+## Ordered coordinated deliveries (first-stage scheduling)
+
+The active coordinator now plans one shared slot across all enabled active
+components rather than recreating every candidate on each pass. The queue is
+reconstructed from durable source and bot-owned Farm PR identities and their
+creation timestamps. An existing exact-base candidate has a provisional
+45-minute reservation. New work cannot preempt it during that period if it
+remains eligible. After expiry, an already merged source competes with new work
+by its existing waiting age; an open source yields to waiting work rather than
+holding the slot indefinitely while awaiting its merge. Every expired candidate
+must still pass the exact Farm checks before being reconsidered. Deferred open candidates retain their
+waiting age across Farm main changes; only the admitted source is rebuilt.
+Older deferred candidates are not closed merely because a different source
+wins the slot. Competing known source gates and current-base Farm gates are
+held pending before admission; a failed withdrawal aborts admission. A changed
+source or Farm base is rejected before rebuilding. All existing exact source
+merge, strict branch protection, check provenance, required Farm workflows,
+freshness and final protected merge checks still apply.
+
+Scope: this is a first-stage queue for active coordinated components, not a
+general atomic lock across GitHub repositories. Ordinary Farm PR policy and
+pilot behavior remain unchanged; ordinary/manual releases and previously
+issued grants outside the observed inventory can still advance a base. The
+45-minute bound is provisional. A prolonged failing/slow source yields, but
+strict universal starvation freedom (including long-running tests and ordinary
+releases) requires the next reviewed scheduler iteration. No compatible
+multi-pin batch or cross-tree reuse of CI evidence is authorized by this change.
+The current full candidate remains the integration input.
+
+The coordinator reconstructs the exact Git tree for replacing a single gitlink
+from non-recursive immutable tree objects, checking completeness, modes, names,
+and object hashes. Candidate parent and entire tree must match; additional
+gitlinks or files are rejected. Direct-parent ancestry can be checked without
+REST compare. Existing immutable object caching is retained. Workflow-run
+metadata is deduplicated within one check evaluation only, never cached across
+live observations. All original check requirements and branch rules remain.
+Object identity is not proof of CI success.
+
+Transient GET failures (disconnect, incomplete response, selected HTTP
+timeouts/5xx) receive at most two retries with bounded delays. Rate-limit and
+permission handling is unchanged; long Retry-After is not ignored. A mutation
+with an ambiguous response, including a syntactically valid but empty/non-object
+JSON response, stops the whole pass, without replay or compensating status writes. The next invocation re-observes deterministic branches, PRs and
+gates. The existing per-run metrics now include actual retries, writes, compare
+requests and candidate creation/reuse; queue logs report admitted/deferred
+counts. Existing event triggers and serialized workflow concurrency are kept
+until observation can establish a safe coalescing policy.
+
+Baseline observation (14 December 2026): for Core #456 and #457, Farm
+#822/#823, #832/#833, #842/#843 were closed without merge, #851/#852 were
+open at observation. The connector returned 48 associated workflow runs:
+46 successes and two running. This is a count of the observed runs, not billed
+minutes or measured post-change savings. Collect same-window coordinator
+summaries, candidate generations, workflow conclusions/job durations and
+source-to-Farm merge delay after a protected rollout. Do not copy previous CI
+success across changed integration trees. A future validation manifest must
+bind exact tree/dependency closure, workflow/toolchain/config identities,
+result provenance and freshness before any selective reuse; default is full
+validation when inputs or proof are unknown. Reuse the independently protected
+local execution/provisioning infrastructure of MCP #19/#24 rather than building
+a second privileged service.
+
+
+Follow-up queue review (14 December 2026): the first ordering put every expired
+candidate after every new entry, including already merged source releases ready
+to finish autonomously. A steady flow of newer requests could therefore starve
+that ready release. The corrected ordering preserves its waiting age without
+extending the expired reservation or dropping the exact Farm check. Open-source
+expiry still yields, so universal fairness across open approvals, ordinary
+releases and manual changes is not established by this patch. Durable rotation
+and a safe common admission policy remain follow-up work. A non-object or empty
+mutation JSON result is now an ambiguous write rather than a usable success.
+Three new helper test methods reproduced both issues before correction; all 20
+helper methods passed afterward in the local disposable environment, including
+the original Git fixtures. Full coordinator CI and protected rollout remain
+required.
+
+
+### Fair rotation after an expired reservation
+
+Every expired exact candidate, including an open source PR, competes by its
+last admitted turn. Its first turn is the Farm PR creation timestamp; subsequent
+turns are recorded on that exact Farm head by the existing bot under the
+non-required `coordinated-delivery-slot` context, always in state pending,
+with a fixed description and the exact Farm PR URL. This is scheduling
+metadata, never a successful check, CI proof or deployment authorization.
+The coordinator refuses rulesets making this context required.
+
+An expired candidate must first pass the existing exact Farm CI eligibility
+check, and competing observed grants must be held before renewal. The live
+source, candidate identity, Farm base, last marker and expiry are checked
+again before writing. A marker write with an uncertain or invalid receipt
+halts reconciliation; the next pass reads GitHub's durable history rather
+than replaying it. Only then does the existing release reconciliation run,
+including all original check and protected merge conditions. A renewed turn
+has the same provisional 45-minute duration, and then moves to its waiting
+position. Creation and renewal timestamps survive process restarts and base
+drift; a changed source head never inherits a reservation. Fresh candidates
+need no extra status history read; planning reads at most two older candidate
+histories per source, with one additional live reread on renewal. Measure
+this extra API cost against avoided candidate creation and CI campaigns.
+
+The scheduling tests exercise rotation, provenance, age after drift, bounded
+history lookups, and an ambiguous marker write. Targeted integration tests
+exercise the new coordinator methods with simulated API operations; full
+coordinator CI remains required. This improves fairness for active managed
+components only. Ordinary Farm and pilot admissions, manual merges, compatible
+batching, reusable validation evidence and measured production gains remain
+open. No claim of universal starvation freedom or cross-tree CI reuse.
+
+
+### One shared slot for ordinary Farm PRs and coordinated components
+
+In active mode the same admission planner now includes ordinary Farm PRs
+and the configured pilot peers, rather than running a separate ordinary and
+pilot reconciliation after the coordinated slot. Standalone pilot mode
+retains its previous behavior. No new automatic merge permission is added:
+ordinary PRs remain manually merged through the normal protected path;
+only the existing explicitly identified automatic MediaWiki patch-release
+path may merge automatically, with its original full check inventory.
+
+An ordinary PR must be open, non-draft, have the current base and pass the
+existing exact merge-tree and registered gitlink checks to obtain its first
+bounded turn. Its first turn may protect an ongoing CI campaign, but a
+successful deployment-ready status requires fresh exact Farm baseline CI.
+After expiry it cannot reserve another turn without that CI proof. The
+existing 45-minute duration remains provisional. The scheduler records a
+turn using the same bot-owned non-required pending scheduling marker on the
+exact PR head, with the original PR creation time used before its first
+turn. An updated ordinary head is a new validation input and must obtain its
+own marker; a PR-level history across changed ordinary heads is not yet
+implemented. No old CI result is transferred to a different tree.
+
+The planner compares all observed Farm head and merge commit identities
+before admission: commit statuses are not PR-scoped, so two open PRs sharing
+a status commit cause a conservative stop for inspection rather than
+releasing both. Competing observed current-base gates, including a draft
+that could become ready, are held before admitting the selected slot.
+Stale base snapshots are skipped under the strict branch protection, not
+rebased automatically. Identity drift or an ambiguous write stops admission.
+The ordinary baseline provenance also binds the workflow run to the actual
+Farm repository and the exact head repository; a fork cannot supply a
+different workflow or satisfy a managed component check. All original
+protected merge and gitlink rules remain. This is serialized admission, not
+an atomic distributed lock against an external concurrent PR creation or
+merge; existing grants, manual races, and ambiguous live inventories still
+require observation. The additional status reads and holds must be measured
+rather than presumed cheaper.
+
+Local development evidence: the exact previous scheduling source/tests
+were restored by Git blob identity; the updated helper and both scheduling
+suites passed 32 methods as non-root (24 previous, eight new). Nine targeted
+methods of the changed Coordinator passed in an isolated harness with the
+exact changed ordinary methods, Farm CI verifier and run dispatch body;
+API, rules and unrelated dependencies are fixtures, not a full historical
+checkout or an end-to-end admission. Tests include ordinary/managed
+competition, expiry, draft/stale rejection, shared commit ambiguity,
+uncertain marker/hold, fork provenance and pilot routing. The three
+previous public checks for 8ddab024 passed, including 69 coordinator
+methods in run 49336620110. That validation does not certify this new code
+or the new Farm base. The PR must pass the complete public checks and
+the real deployment-ready gate before merge.
+
+Observation: after the previously validated candidate was marked ready,
+Farm main advanced from 744d112c to c3d17163. At the latter observation
+there were 63 open Farm PRs: 55 ordinary with old base (47 ready, eight
+draft), one ordinary current, five managed current and two managed old;
+no shared status commit was observed. The old coordinator run
+49337833580 reported 173 API requests, 56 immutable cache hits, and
+zero ordinary PRs considered (58 draft/stale). This is evidence of the
+current problem, not an after-rollout performance measurement. The new
+ordinary admission work and base synchronization are combined in one
+candidate rather than launching a separate validation campaign.
+
+Farm main then advanced again to 15970ca0. The two coordinator workflows
+had independently received actions/checkout@v7.0.1 in the meantime.
+Only that upstream workflow change is merged with the expanded test
+inventory; the new checkout version is preserved. No production success
+or previous CI result is inferred for the combined tree.

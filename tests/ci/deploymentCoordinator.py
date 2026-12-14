@@ -15,6 +15,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 
+import deploymentScheduling as scheduling
+
 CORE = "wikidebates/wikidebates-core"
 FARM = "wikidebates/wikidebates-mediawiki-farm"
 PIN = "extensions/Wikidebates"
@@ -160,9 +162,22 @@ class Api:
 		self.immutable = {}
 		self.requests = 0
 		self.cache_hits = 0
+		self.read_retries = 0
+		self.write_requests = 0
+		self.compare_requests = 0
+		self.candidates_created = 0
+		self.candidates_reused = 0
 
 	def summary(self):
-		return f"API requests={self.requests}, immutable cache hits={self.cache_hits}"
+		return (f"API requests={self.requests}, immutable cache hits={self.cache_hits}, "
+			f"read retries={self.read_retries}, writes={self.write_requests}, compares={self.compare_requests}, "
+			f"candidates created={self.candidates_created}, reused={self.candidates_reused}")
+
+	def note_candidate(self, created):
+		if created:
+			self.candidates_created += 1
+		else:
+			self.candidates_reused += 1
 
 	def request(self, repo, path, method="GET", data=None, missing=False):
 		# Git objects and comparisons of two full object IDs cannot change.
@@ -180,14 +195,19 @@ class Api:
 				"Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28",
 				"User-Agent": "wikidebates-deployment-coordinator"},
 		)
-		self.requests += 1
+		def attempted():
+			self.requests += 1
+			self.write_requests += int(method != "GET")
+			self.compare_requests += int(path.startswith("/compare/"))
+
+		def retried():
+			self.read_retries += 1
+
 		try:
-			with urllib.request.urlopen(req, timeout=30) as response:
-				raw = response.read()
-				value = json.loads(raw) if raw else None
-				if cacheable and value is not None:
-					self.immutable[cache_key] = value
-				return value
+			value = scheduling.request_json(req, attempted, retried)
+			if cacheable and value is not None:
+				self.immutable[cache_key] = value
+			return value
 		except urllib.error.HTTPError as error:
 			if missing and error.code == 404:
 				return None
@@ -255,6 +275,7 @@ def valid_rules(ruleset, gate, app_id, original, core=False):
 	contexts = {check["context"]: check.get("integration_id") for check in checks.get("required_status_checks", [])}
 	return (
 		checks.get("strict_required_status_checks_policy") is True
+		and scheduling.RESERVATION_CONTEXT not in contexts
 		and (gate is None or contexts.get(gate) == app_id)
 		and all(contexts.get(name) == 15368 for name in original)
 		and {"pull_request", "deletion", "non_fast_forward"} <= set(rules)
@@ -317,9 +338,9 @@ class Coordinator:
 		merge = pr.get("merge_commit_sha")
 		if pr["state"] != "open" or pr["base"]["ref"] != "main" or pr["base"]["sha"] != base or not merge:
 			raise Blocked("Waiting for the current PR merge reference")
-		if not self.ancestor(repo, base, head):
-			raise Blocked("Update the PR branch from main")
 		h = self.commit(repo, head, missing=True)
+		if not h or (base not in parent_shas(h) and not self.ancestor(repo, base, head)):
+			raise Blocked("Update the PR branch from main")
 		m = self.commit(repo, merge, missing=True)
 		if not h or not m or not same_merge_tree(base, head, h, m):
 			raise Blocked("PR merge tree not identical to tested head")
@@ -352,49 +373,75 @@ class Coordinator:
 		elif state != "success" and pr["state"] == "open" and pr.get("merge_commit_sha"):
 			self.status(repo, pr["merge_commit_sha"], context, state, reason, target)
 
+	def expected_candidate_tree(self, base, head):
+		# Recompute the exact single-gitlink replacement from immutable Git
+		# objects, not a possibly truncated REST compare file inventory.
+		base_tree = self.commit(FARM, base)["tree"]["sha"]
+		try:
+			tree = scheduling.expected_gitlink_tree(
+				lambda sha: self.get(FARM, "/git/trees/" + sha), base_tree, self.pin_path, head)
+		except (ValueError, KeyError, TypeError) as error:
+			raise Blocked("Cannot prove the exact candidate gitlink tree") from error
+		if tree == base_tree:
+			raise Blocked("Candidate does not change the registered gitlink")
+		return tree
+
+	def check_pinned_child(self, farm_head, head, base):
+		commit = self.commit(FARM, farm_head)
+		if parent_shas(commit) != [base] or commit["tree"]["sha"] != self.expected_candidate_tree(base, head):
+			raise Blocked("Deployment commit is not the expected pinned child")
+
 	def validate_candidate(self, pr, number, head, base):
 		if (candidate_identity(pr, self.component.slug) != (number, head, base)
 				or repo_name(pr["head"].get("repo")) != FARM
 				or pr["user"]["login"] != self.bot or pr["base"]["ref"] != "main"):
 			raise Blocked("Unexpected deployment PR identity")
-		farm_head = pr["head"]["sha"]
-		commit = self.commit(FARM, farm_head)
-		if parent_shas(commit) != [base] or self.pin(farm_head) != head:
-			raise Blocked("Deployment commit is not the expected pinned child")
-		diff = self.get(FARM, f"/compare/{base}...{farm_head}")
-		if [entry["filename"] for entry in diff["files"]] != [self.pin_path]:
-			raise Blocked("Deployment PR changes more than the registered gitlink")
+		self.check_pinned_child(pr["head"]["sha"], head, base)
 
-	def ensure_candidate(self, number, head, base):
+	def find_candidate(self, number, head, base):
 		branch = candidate_branch(number, head, base, self.component.slug)
 		filter_value = urllib.parse.quote("wikidebates:" + branch, safe="")
 		existing = list(self.api.pages(FARM, "/pulls?state=all&base=main&head=" + filter_value))
-		if existing:
-			if len(existing) != 1:
-				raise Blocked("More than one PR for the candidate branch")
-			pr = self.pr(FARM, existing[0]["number"])
-			if pr["state"] != "open":
-				raise Blocked("Matching deployment PR was closed; inspect it manually")
-			self.validate_candidate(pr, number, head, base)
-			return pr
+		if not existing:
+			return None
+		if len(existing) != 1:
+			raise Blocked("More than one PR for the candidate branch")
+		pr = self.pr(FARM, existing[0]["number"])
+		if pr["state"] != "open":
+			raise Blocked("Matching deployment PR was closed; inspect it manually")
+		self.validate_candidate(pr, number, head, base)
+		return pr
+
+	def candidate_ref(self, number, head, base):
+		branch = candidate_branch(number, head, base, self.component.slug)
 		refpath = "/git/ref/heads/" + urllib.parse.quote(branch, safe="/")
 		ref = self.get(FARM, refpath, missing=True)
+		if ref:
+			self.check_pinned_child(ref["object"]["sha"], head, base)
+		return branch, refpath, ref
+
+	def ensure_candidate(self, number, head, base):
+		pr = self.find_candidate(number, head, base)
+		if pr is not None:
+			self.api.note_candidate(created=False)
+			return pr
+		branch, refpath, ref = self.candidate_ref(number, head, base)
 		if not ref:
+			expected_tree = self.expected_candidate_tree(base, head)
 			base_tree = self.commit(FARM, base)["tree"]["sha"]
 			tree = self.write(FARM, "/git/trees", {"base_tree": base_tree, "tree": [
 				{"path": self.pin_path, "mode": "160000", "type": "commit", "sha": head},
 			]})
+			if tree["sha"] != expected_tree:
+				raise Blocked("GitHub created a different candidate tree")
 			commit = self.write(FARM, "/git/commits", {
 				"message": f"Prepare exact {self.component.slug} #{number} ({head})",
 				"tree": tree["sha"], "parents": [base],
 			})
+			self.check_pinned_child(commit["sha"], head, base)
 			self.write(FARM, "/git/refs", {"ref": "refs/heads/" + branch, "sha": commit["sha"]})
 			ref = self.get(FARM, refpath)
-		farm_head = ref["object"]["sha"]
-		diff = self.get(FARM, f"/compare/{base}...{farm_head}")
-		if (parent_shas(self.commit(FARM, farm_head)) != [base] or self.pin(farm_head) != head
-				or [entry["filename"] for entry in diff["files"]] != [self.pin_path]):
-			raise Blocked("Existing deployment branch does not match the candidate")
+		self.check_pinned_child(ref["object"]["sha"], head, base)
 		if self.main(FARM) != base:
 			raise Blocked("Farm main changed while preparing the PR")
 		pr = self.write(FARM, "/pulls", {
@@ -405,16 +452,21 @@ class Coordinator:
 				"Do not mark ready or merge manually. The coordinator verifies the exact tested tree.",
 		})
 		self.validate_candidate(pr, number, head, base)
+		self.api.note_candidate(created=True)
 		return pr
 
-	def farm_tests(self, pr, merge, checks_required=None):
+	def farm_tests(self, pr, merge, checks_required=None, *, ordinary=False):
 		head = pr["head"]["sha"]
 		allowed = {head, merge}
+		expected_head_repo = repo_name(pr["head"].get("repo")) if ordinary else FARM
+		if not expected_head_repo:
+			raise Blocked("Missing workflow head repository identity")
 		all_checks = {}
 		for sha in allowed:
 			for check in self.api.pages(FARM, f"/commits/{sha}/check-runs?filter=latest", "check_runs"):
 				all_checks[check["id"]] = check
 		now = datetime.now(timezone.utc)
+		runs = {}
 		for name, workflow in (self.component.checks if checks_required is None else checks_required).items():
 			checks = [check for check in all_checks.values() if check["name"] == name
 				and (check.get("app") or {}).get("id") == 15368 and check.get("head_sha") in allowed]
@@ -426,10 +478,13 @@ class Coordinator:
 			match = re.fullmatch(pattern, check.get("details_url") or "")
 			if not match:
 				raise Blocked("Unverified check origin: " + name)
-			run = self.get(FARM, "/actions/runs/" + match[1])
+			if match[1] not in runs:
+				runs[match[1]] = self.get(FARM, "/actions/runs/" + match[1])
+			run = runs[match[1]]
 			if (run["event"] != "pull_request" or run["head_sha"] not in allowed
 					or run["head_branch"] != pr["head"]["ref"]
-					or repo_name(run.get("head_repository")) != FARM
+					or repo_name(run.get("head_repository")) != expected_head_repo
+					or (ordinary and repo_name(run.get("repository")) != FARM)
 					or run["path"].split("@")[0] != ".github/workflows/" + workflow):
 				raise Blocked("Unexpected workflow provenance: " + name)
 			if check["status"] != "completed" or run["status"] != "completed":
@@ -458,17 +513,131 @@ class Coordinator:
 	def selected(self, pr):
 		return self.mode == "active" or PILOT_LABEL in {label["name"] for label in pr.get("labels", [])}
 
-	def reconcile_core(self, number, old_prs):
+	def source_allowed(self, pr):
+		return (pr["base"]["ref"] == "main" and repo_name(pr["head"].get("repo")) == self.repo
+			and self.selected(pr) and not pr.get("draft") and
+			(pr["state"] == "open" or pr.get("merged")))
+
+	def queue_reservation(self, pr):
+		return scheduling.reservation_timestamp(pr,
+			self.api.pages(FARM, f"/commits/{pr['head']['sha']}/statuses"), self.bot)
+
+	def renew_queue(self, entry, farm_base):
+		# An expired candidate has already passed the exact Farm checks during
+		# eligibility. A scheduling marker is not a gate or a CI attestation.
+		snapshot = entry.current
+		if snapshot is None or entry.reserved_since is None:
+			raise RuntimeError("No candidate reservation to renew")
+		source = self.pr(self.repo, entry.source["number"])
+		pr = self.pr(FARM, snapshot["number"])
+		if (self.main(FARM) != farm_base or not self.source_allowed(source)
+				or source["number"] != entry.source["number"]
+				or source["head"]["sha"] != entry.source["head"]["sha"]
+				or pr["number"] != snapshot["number"] or pr["state"] != "open"
+				or pr["head"]["sha"] != snapshot["head"]["sha"]):
+			raise RuntimeError("Source or candidate changed before reservation renewal")
+		try:
+			self.validate_candidate(pr, source["number"], source["head"]["sha"], farm_base)
+		except Blocked as error:
+			raise RuntimeError("Candidate identity changed before reservation renewal") from error
+		observed = self.queue_reservation(pr) or scheduling.timestamp(pr["created_at"])
+		if observed != entry.reserved_since or datetime.now(timezone.utc) < observed + scheduling.RESERVATION:
+			raise RuntimeError("Reservation changed or has not expired")
+		# Unlike a gate update, this deliberately appends a new timestamp only
+		# after a complete turn has expired. Never replay a lost response.
+		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
+		try:
+			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
+			if mark is None or mark < observed + scheduling.RESERVATION:
+				raise ValueError("Invalid renewed reservation")
+		except (ValueError, KeyError, TypeError, AttributeError):
+			raise scheduling.AmbiguousWrite("Unverified reservation response; reconcile before another write") from None
+
+	def queue_eligible(self, entry, farm_base, expired):
+		# Planning never grants a gate. Admission repeats the original live
+		# verification, and the final merge checks remain unchanged.
+		source = self.pr(self.repo, entry.source["number"])
+		head = entry.source["head"]["sha"]
+		if not self.source_allowed(source) or source["head"]["sha"] != head:
+			raise Blocked("Source changed during queue selection")
+		core_main = self.main(self.repo)
+		if source["state"] == "open":
+			self.exact_pr_merge(self.repo, source, core_main)
+		else:
+			self.merged_core(source, head, core_main)
+		pin = self.pin(farm_base)
+		if pin == head:
+			return
+		if not self.ancestor(self.repo, pin, head):
+			raise Blocked("Candidate would discard the currently pinned Core history")
+		if entry.current is None:
+			# A deliberately closed deterministic PR or malformed orphan ref
+			# must not monopolize the queue before any candidate is created.
+			if self.find_candidate(source["number"], head, farm_base) is not None:
+				raise Blocked("Candidate inventory changed during queue selection")
+			self.candidate_ref(source["number"], head, farm_base)
+		else:
+			pr = self.pr(FARM, entry.current["number"])
+			if pr["state"] != "open" or pr["head"]["sha"] != entry.current["head"]["sha"]:
+				raise Blocked("Farm candidate changed during queue selection")
+			self.validate_candidate(pr, source["number"], head, farm_base)
+			if expired:
+				self.farm_tests(pr, self.exact_pr_merge(FARM, pr, farm_base))
+
+	def defer_queue(self, entry, farm_base, reason):
+		# Do not close deferred candidates: their immutable creation date is
+		# the waiting ticket. Withdraw competing known gates before admission.
+		source = self.pr(self.repo, entry.source["number"])
+		if (source["state"] == "open" and source["base"]["ref"] == "main"
+				and repo_name(source["head"].get("repo")) == self.repo):
+			self.gate(self.repo, source, CORE_GATE, "pending", reason)
+		for snapshot in entry.candidates:
+			identity = candidate_identity(snapshot, self.component.slug)
+			if identity is None or identity[2] != farm_base:
+				continue
+			pr = self.pr(FARM, snapshot["number"])
+			if pr["state"] != "open":
+				continue
+			if (pr["user"]["login"] != self.bot or repo_name(pr["head"].get("repo")) != FARM
+					or candidate_identity(pr, self.component.slug) != identity
+					or pr["head"]["sha"] != snapshot["head"]["sha"]):
+				raise RuntimeError("Competing candidate identity changed")
+			self.gate(FARM, pr, FARM_GATE, "pending", reason)
+
+	def invalidate_release(self, number, candidates):
+		live = self.pr(self.repo, number)
+		if live["state"] == "open" and repo_name(live["head"].get("repo")) == self.repo:
+			self.gate(self.repo, live, CORE_GATE, "pending", "Coordinator verification failed")
+		for candidate in candidates:
+			candidate = self.pr(FARM, candidate["number"])
+			if candidate["state"] == "open":
+				self.gate(FARM, candidate, FARM_GATE, "pending", "Coordinator verification failed")
+
+	def reconcile_core(self, number, old_prs, *, expected_head=None, expected_farm_base=None):
+		try:
+			self.reconcile_release(number, old_prs, expected_head, expected_farm_base)
+		except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
+			if expected_head is not None:
+				# Preserve the previous best-effort invalidation for the queued
+				# owner; ambiguous mutation/permission halts are not caught.
+				try:
+					self.invalidate_release(number, old_prs)
+				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
+					raise RuntimeError(f"{error}; could not invalidate: {invalidation_error}") from None
+			raise
+
+	def reconcile_release(self, number, old_prs, expected_head, expected_farm_base):
 		core_pr = self.pr(self.repo, number)
 		head = core_pr["head"]["sha"]
-		if (core_pr["base"]["ref"] != "main" or repo_name(core_pr["head"].get("repo")) != self.repo
-				or not self.selected(core_pr) or core_pr.get("draft") or
-				(core_pr["state"] != "open" and not core_pr.get("merged"))):
+		if not self.source_allowed(core_pr):
 			for pr in old_prs:
 				self.close(pr)
 			return
 		core_main = self.main(self.repo)
 		farm_base = self.main(FARM)
+		if expected_head is not None and (head != expected_head or farm_base != expected_farm_base):
+			self.invalidate_release(number, old_prs)
+			return
 		core_merge = None
 		try:
 			if core_pr["state"] == "open":
@@ -556,26 +725,106 @@ class Coordinator:
 			raise Blocked("Automatic MediaWiki candidate changed")
 		self.farm_tests(pr, merge, PATCH_RELEASE_CHECKS)
 
-	def ordinary_farm(self, pr, peers=()):
-		# The gate is branch-wide. Ordinary Farm PRs are not coordinated, but
-		# must never introduce an unmerged Core pin, even if created manually.
+	def ordinary_queue_allowed(self, pr, farm_base):
+		return (pr["state"] == "open" and not pr.get("draft") and pr["base"]["ref"] == "main"
+			and pr["base"]["sha"] == farm_base and bool(repo_name(pr["head"].get("repo")))
+			and not pr["head"]["ref"].startswith(RESERVED_PREFIX))
+
+	def same_ordinary_snapshot(self, snapshot, live):
+		return (live["number"] == snapshot["number"] and live["head"]["sha"] == snapshot["head"]["sha"]
+			and live["head"]["ref"] == snapshot["head"]["ref"]
+			and repo_name(live["head"].get("repo")) == repo_name(snapshot["head"].get("repo"))
+			and live["base"]["ref"] == snapshot["base"]["ref"] and live["base"]["sha"] == snapshot["base"]["sha"]
+			and live.get("merge_commit_sha") == snapshot.get("merge_commit_sha"))
+
+	def ordinary_live(self, snapshot, farm_base):
+		pr = self.pr(FARM, snapshot["number"])
+		if (not self.ordinary_queue_allowed(pr, farm_base) or not self.same_ordinary_snapshot(snapshot, pr)
+				or self.main(FARM) != farm_base):
+			raise Blocked("Ordinary Farm PR or main changed during queue selection")
+		return pr
+
+	def ordinary_tree(self, pr, base, peers):
+		# Retain the original exact merge and registered gitlink checks.
+		merge = self.exact_pr_merge(FARM, pr, base)
+		if pr["head"]["ref"].startswith(RESERVED_PREFIX):
+			raise Blocked("Reserved deployment branch is not an ordinary Farm PR")
+		for coordinator in (self, *peers):
+			pin = coordinator.pin(merge)
+			if pin != coordinator.pin(base) and not coordinator.ancestor(
+					coordinator.repo, pin, coordinator.main(coordinator.repo)):
+				raise Blocked("Gitlink not reachable from main: " + coordinator.pin_path)
+		return merge
+
+	def ordinary_queue_eligible(self, entry, farm_base, peers, expired):
+		pr = self.ordinary_live(entry.source, farm_base)
+		merge = self.ordinary_tree(pr, farm_base, peers)
+		if pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX):
+			self.verify_patch_release(pr, farm_base, merge)
+		elif expired:
+			# A first bounded turn can protect an ongoing CI campaign. A new
+			# turn after expiry is available only with fresh exact baseline CI.
+			self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
+		return pr
+
+	def reserve_ordinary(self, entry, farm_base, peers):
+		try:
+			pr = self.ordinary_queue_eligible(entry, farm_base, peers, entry.reserved_since is not None)
+		except Blocked as error:
+			raise RuntimeError("Ordinary Farm candidate changed before reservation") from error
+		observed = self.queue_reservation(pr)
+		if observed != entry.reserved_since:
+			raise RuntimeError("Ordinary reservation changed")
+		now = datetime.now(timezone.utc)
+		minimum = scheduling.timestamp(pr["created_at"]) if observed is None else observed + scheduling.RESERVATION
+		if now < minimum or self.main(FARM) != farm_base:
+			raise RuntimeError("Ordinary reservation has not expired or Farm main changed")
+		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
+		try:
+			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
+			if mark is None or mark < minimum or mark > datetime.now(timezone.utc):
+				raise ValueError("Invalid ordinary reservation receipt")
+		except (ValueError, KeyError, TypeError, AttributeError):
+			raise scheduling.AmbiguousWrite("Unverified ordinary reservation; reconcile before another write") from None
+
+	def defer_ordinary(self, snapshot, farm_base, reason):
+		# Stale base refs cannot merge under the existing strict rules. A
+		# current draft can become ready: hold its old grants too.
+		if snapshot["base"]["ref"] != "main" or snapshot["base"]["sha"] != farm_base:
+			return
+		pr = self.pr(FARM, snapshot["number"])
+		if pr["state"] != "open":
+			return
+		if not self.same_ordinary_snapshot(snapshot, pr):
+			raise RuntimeError("Competing ordinary PR changed before withdrawal")
+		print(f"Farm #{pr['number']} deferred: {reason}")
+		self.gate(FARM, pr, FARM_GATE, "pending", "Waiting for the shared delivery slot")
+
+	def reconcile_ordinary_slot(self, entry, farm_base, peers):
+		try:
+			pr = self.ordinary_live(entry.source, farm_base)
+		except Blocked as error:
+			raise RuntimeError("Ordinary Farm candidate changed before admission") from error
+		self.ordinary_farm(pr, peers, queued_base=farm_base)
+
+	def ordinary_farm(self, pr, peers=(), *, queued_base=None):
+		# The gate is branch-wide. Ordinary PRs retain their original merge
+		# policy; only the automatic MediaWiki patch-release path may merge.
 		try:
 			base = self.main(FARM)
-			merge = self.exact_pr_merge(FARM, pr, base)
-			# Reserved branches can never be treated as ordinary releases.
-			if pr["head"]["ref"].startswith(RESERVED_PREFIX):
-				raise Blocked("Reserved deployment branch is not an ordinary Farm PR")
-			for coordinator in (self, *peers):
-				pin = coordinator.pin(merge)
-				if pin != coordinator.pin(base) and not coordinator.ancestor(
-						coordinator.repo, pin, coordinator.main(coordinator.repo)):
-					raise Blocked("Gitlink not reachable from main: " + coordinator.pin_path)
+			if queued_base is not None and (base != queued_base or not self.ordinary_queue_allowed(pr, base)):
+				raise Blocked("Ordinary Farm PR or main changed after queue selection")
+			merge = self.ordinary_tree(pr, base, peers)
 			patch_release = pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX)
 			if patch_release:
 				self.verify_patch_release(pr, base, merge)
+			elif queued_base is not None:
+				self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
 			live = self.pr(FARM, pr["number"])
 			if (self.main(FARM) != base or live["state"] != "open" or live["head"]["sha"] != pr["head"]["sha"]
-					or live.get("merge_commit_sha") != merge or (patch_release and live.get("draft"))):
+					or live.get("merge_commit_sha") != merge or (patch_release and live.get("draft"))
+					or (queued_base is not None and (not self.ordinary_queue_allowed(live, base)
+						or not self.same_ordinary_snapshot(pr, live)))):
 				raise Blocked("Farm PR or main changed")
 			self.gate(FARM, pr, FARM_GATE, "success",
 				"Exact automatic MediaWiki release passed all checks" if patch_release else "Ordinary Farm PR: coordinated pins are safe",
@@ -636,13 +885,7 @@ class Coordinator:
 				errors.append(f"{self.repo} #{number}: {error}")
 				# Best-effort invalidation: never turn an API error into a green gate.
 				try:
-					live = self.pr(self.repo, number)
-					if live["state"] == "open" and repo_name(live["head"].get("repo")) == self.repo:
-						self.gate(self.repo, live, CORE_GATE, "pending", "Coordinator verification failed")
-					for candidate in managed.get(number, []):
-						candidate = self.pr(FARM, candidate["number"])
-						if candidate["state"] == "open":
-							self.gate(FARM, candidate, FARM_GATE, "pending", "Coordinator verification failed")
+					self.invalidate_release(number, managed.get(number, []))
 				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
 					errors.append(f"Could not invalidate {self.repo} #{number}: {invalidation_error}")
 		return errors
@@ -686,19 +929,28 @@ class Coordinator:
 						break
 			if owner is None:
 				ordinary.append(pr)
+		if self.mode == "active":
+			try:
+				for c in peers:
+					if c.mode == "active":
+						c.verify_rules()
+					elif c.component.slug == "minerva":
+						c.verify_rules(require_gate=False)
+				scheduling.reconcile_active(coordinators, managed, self.main(FARM), candidate_identity,
+					datetime.now(timezone.utc), Blocked, Superseded, ordinary=ordinary, farm_coordinator=self, peers=peers)
+			except (RuntimeError, KeyError, ValueError, urllib.error.URLError, TimeoutError) as error:
+				print(f"Shared delivery queue: {error}", file=sys.stderr)
+				return 1
+			return 0
+		# Standalone pilot mode preserves its previous non-merging behavior.
 		errors = []
 		for c in coordinators:
 			try:
-				if c is not self and c.mode == "active":
-					c.verify_rules()
-				elif c.component.slug == "minerva":
-					# Pilot verifies existing strict source CI, before requiring the App gate.
+				if c.component.slug == "minerva":
 					c.verify_rules(require_gate=False)
 				errors.extend(c.reconcile_component(managed[c.component.slug]))
 			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
 				errors.append(f"{c.repo}: {error}")
-		if self.mode == "active":
-			errors.extend(self.reconcile_ordinary(ordinary, peers))
 		for error in errors:
 			print(error, file=sys.stderr)
 		return 1 if errors else 0
@@ -722,6 +974,9 @@ def main():
 	peers = tuple(Coordinator(api, bot, modes[slug], app_id, COMPONENTS[slug]) for slug in sorted(modes))
 	try:
 		return Coordinator(api, bot, mode, app_id).run(peers)
+	except scheduling.AmbiguousWrite as error:
+		print(str(error), file=sys.stderr, flush=True)
+		return 1
 	except ApiHalt as error:
 		print(str(error), file=sys.stderr, flush=True)
 		if error.delay:
