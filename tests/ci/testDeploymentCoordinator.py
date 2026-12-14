@@ -263,6 +263,28 @@ class PolicyTests(unittest.TestCase):
 			if slug != "core":
 				self.assertTrue(set(dc.PUBLIC_CHECKS) <= set(component.checks))
 
+	def test_coordinator_wakeup_policy_preserves_periodic_reconciliation(self):
+		root = Path(__file__).resolve().parents[2]
+		workflow = json.loads((root / ".github" / "workflows" / "deployment-coordinator.yml").read_text(encoding="utf-8"))
+		events = workflow["on"]
+		self.assertEqual(events["workflow_run"], {
+			"workflows": ["Farm baseline (always on)"],
+			"types": ["completed"],
+			"branches-ignore": ["main"],
+		})
+		self.assertEqual(events["schedule"], [{"cron": "7,17,27,37,47,57 * * * *"}])
+		self.assertEqual(events["push"]["branches"], ["main"])
+		self.assertIn("workflow_dispatch", events)
+		self.assertEqual(set(events["repository_dispatch"]["types"]), {
+			"wikidebates-core-changed", "wikidebates-component-changed",
+		})
+		job = workflow["jobs"]["reconcile"]
+		self.assertIn("github.event.workflow_run.event == 'pull_request'", job["if"])
+		self.assertEqual(job["concurrency"], {
+			"group": "wikidebates-deployment-coordinator",
+			"cancel-in-progress": False,
+		})
+
 	def test_reviewed_http_inventory_matches_real_workflows(self):
 		root = Path(__file__).resolve().parents[2]
 		workflows = root / ".github" / "workflows"
@@ -282,7 +304,7 @@ class PolicyTests(unittest.TestCase):
 			component = dc.COMPONENTS[slug]
 			self.assertIn(component.pin, workflow["on"]["pull_request"]["paths"])
 			self.assertEqual({name: component.checks[name] for name in names}, names)
-		self.assertIn(workflow["name"], coordinator["on"]["workflow_run"]["workflows"])
+		self.assertNotIn(workflow["name"], coordinator["on"]["workflow_run"]["workflows"])
 		checkout = next(step["run"] for step in job["steps"]
 			if step.get("name") == "Check out exact tracked public dependencies and Core gitlink")
 		for skin, repo in (("Vector", "wikidebates-mediawiki-vector"), ("MinervaNeue", "MinervaNeue")):

@@ -20,21 +20,13 @@
 		},
 		"workflow_run": {
 			"workflows": [
-				"Farm baseline (always on)",
-				"Combined farm extensions (pinned commits)",
-				"Pinned Wikidebates cache primitives",
-				"Pinned dependencies audit",
-				"SEO release compatibility and paired performance",
-				"Public component pinned smoke checks",
-				"PageForms editing integration",
-				"Interlanguage PHP checks",
-				"Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)",
-				"Composer lockfile security audit",
-				"Exact Farm ResourceLoader HTTP bundle validation",
-				"SMW and Maps physical removal (locked Composer transition / FR EN native SQL HTTP)"
+				"Farm baseline (always on)"
 			],
 			"types": [
 				"completed"
+			],
+			"branches-ignore": [
+				"main"
 			]
 		}
 	},
@@ -43,7 +35,7 @@
 	},
 	"jobs": {
 		"reconcile": {
-			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (vars.DEPLOYMENT_MODE == 'pilot' || vars.DEPLOYMENT_MODE == 'active') && (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' && (startsWith(github.event.workflow_run.head_branch, 'deploy-coordinated/') || startsWith(github.event.workflow_run.head_branch, 'auto-mediawiki/') || github.event.workflow_run.name == 'Farm baseline (always on)')))",
+			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (vars.DEPLOYMENT_MODE == 'pilot' || vars.DEPLOYMENT_MODE == 'active') && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')",
 			"runs-on": "ubuntu-24.04",
 			"timeout-minutes": 20,
 			"environment": "deployment-coordinator",
