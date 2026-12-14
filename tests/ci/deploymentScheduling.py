@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 SHA = re.compile(r"[0-9a-f]{40}")
 # Long enough for the normal integration campaign, but not an unbounded lease.
 RESERVATION = timedelta(minutes=45)
+RESERVATION_CONTEXT = "coordinated-delivery-slot"
+RESERVATION_DESCRIPTION = "Scheduling reservation only; not a validation"
 TRANSIENT_HTTP = {408, 500, 502, 503, 504}
 
 
@@ -132,6 +134,24 @@ def timestamp(value):
 	return stamp.astimezone(timezone.utc)
 
 
+def reservation_status(pr):
+	"""A non-required scheduling marker, never a successful check or gate."""
+	return {"context": RESERVATION_CONTEXT, "state": "pending",
+		"description": RESERVATION_DESCRIPTION, "target_url": pr["html_url"]}
+
+
+def reservation_timestamp(pr, statuses, bot):
+	"""Read the newest bot-owned marker from the exact candidate's status history."""
+	expected = reservation_status(pr)
+	for row in statuses:
+		if row.get("context") != RESERVATION_CONTEXT or (row.get("creator") or {}).get("login") != bot:
+			continue
+		if any(row.get(key) != value for key, value in expected.items()):
+			raise ValueError("Invalid scheduling reservation marker")
+		return timestamp(row.get("created_at"))
+	return None
+
+
 @dataclass(frozen=True)
 class QueueEntry:
 	coordinator: object
@@ -139,32 +159,27 @@ class QueueEntry:
 	candidates: tuple
 	current: dict | None
 	waiting_since: datetime
+	reserved_since: datetime | None
 	expires_at: datetime | None
 
 	def expired(self, now):
 		return self.expires_at is not None and now >= self.expires_at
 
 	def order(self, now):
-		# Keep a live reservation. After expiry, a merged source can finish
-		# autonomously: it competes with new work by its existing waiting age.
-		# An expired open source may still await a human merge indefinitely;
-		# do not let it renew its reservation ahead of all waiting work.
-		# The eligibility callback still requires exact Farm CI on expiry.
-		if self.current and not self.expired(now):
-			phase = 0
-		elif self.current and not (self.source.get("state") == "closed" and self.source.get("merged") is True):
-			phase = 2
-		else:
-			phase = 1
-		age = timestamp(self.current["created_at"]) if phase == 0 else self.waiting_since
+		# Every expired candidate competes by its last admitted turn, whether
+		# its source has merged or not. A renewed turn moves it to the tail.
+		phase = 0 if self.current and not self.expired(now) else 1
+		age = self.reserved_since if phase == 0 else self.waiting_since
 		return phase, age, self.coordinator.component.slug, self.source["number"]
 
 
-def queue_entry(coordinator, source, candidates, farm_base, identity, now):
-	"""Use GitHub's durable PR creation dates; never reset deferred candidates.
+def queue_entry(coordinator, source, candidates, farm_base, identity, now, reservation=None):
+	"""Reconstruct waiting age and bounded turns from PRs and bot-owned markers.
 
-	Old candidates retain their age until this source gets its next slot. A
-	candidate for a changed source head cannot reserve the new source head.
+	Only an exact current candidate can reserve the slot. The most recent
+	candidate's last turn also survives a Farm base change. Fresh candidates
+	need no extra status lookup; at most two older candidate histories are read.
+	A changed source head never inherits a reservation for the previous head.
 	"""
 	source_time = timestamp(source["created_at"])
 	if source_time > now:
@@ -177,14 +192,27 @@ def queue_entry(coordinator, source, candidates, farm_base, identity, now):
 			if created > now:
 				raise ValueError("Future candidate PR timestamp")
 			matching.append((candidate, key[2], created))
-	current = [candidate for candidate, base, _ in matching if base == farm_base]
+	current = [row for row in matching if row[1] == farm_base]
 	if len(current) > 1:
 		raise ValueError("Ambiguous current queue candidate")
-	# A source that already consumed a slot carries its newest admitted PR's
-	# timestamp; deferred sources keep their older candidate (or source) date.
-	waiting = max((created for _, _, created in matching), default=source_time)
-	return QueueEntry(coordinator, source, tuple(candidates), current[0] if current else None,
-		waiting, timestamp(current[0]["created_at"]) + RESERVATION if current else None)
+	ages = {}
+
+	def last_turn(row):
+		candidate, _, created = row
+		number = candidate["number"]
+		if number not in ages:
+			mark = reservation(candidate) if reservation and now >= created + RESERVATION else None
+			if mark is not None and (not isinstance(mark, datetime) or mark.tzinfo is None or
+					mark < created + RESERVATION or mark > now):
+				raise ValueError("Invalid scheduling reservation timestamp")
+			ages[number] = mark if mark is not None else created
+		return ages[number]
+
+	latest = max(matching, key=lambda row: (row[2], row[0]["number"])) if matching else None
+	reserved = last_turn(current[0]) if current else None
+	waiting = max(last_turn(latest) if latest else source_time, reserved or source_time)
+	return QueueEntry(coordinator, source, tuple(candidates), current[0][0] if current else None,
+		waiting, reserved, reserved + RESERVATION if reserved else None)
 
 
 def choose_entry(entries, now, eligible):
@@ -219,7 +247,8 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 			if not coordinator.source_allowed(source):
 				obsolete.extend((coordinator, candidate) for candidate in candidates)
 				continue
-			entries.append(queue_entry(coordinator, source, candidates, farm_base, identity, now))
+			entries.append(queue_entry(coordinator, source, candidates, farm_base, identity, now,
+				coordinator.queue_reservation))
 
 	reasons, discarded = {}, set()
 
@@ -247,6 +276,10 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 		if key not in discarded and entry.candidates:
 			entry.coordinator.defer_queue(entry, farm_base, reasons.get(key, "Waiting for the coordinated delivery slot"))
 	if owner is not None:
+		if owner.expired(now):
+			# Persist only a scheduling turn, after exact CI eligibility and
+			# withdrawal of competing grants. An uncertain write stops here.
+			owner.coordinator.renew_queue(owner, farm_base)
 		owner.coordinator.reconcile_core(owner.source["number"], owner.candidates,
 			expected_head=owner.source["head"]["sha"], expected_farm_base=farm_base)
 	print(f"Delivery queue: entries={len(entries)}, deferred={len(entries) - int(owner is not None)}, "

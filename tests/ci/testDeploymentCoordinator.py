@@ -546,5 +546,96 @@ class PolicyTests(unittest.TestCase):
 			ensure.assert_not_called()
 
 
+	def test_queue_reservation_reads_only_the_exact_candidate_status_history(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A))
+		now = datetime.now(timezone.utc)
+		c.api.pages.return_value = iter([dict(dc.scheduling.reservation_status(farm),
+			creator={"login": c.bot}, created_at=now.isoformat())])
+		self.assertEqual(c.queue_reservation(farm), now)
+		c.api.pages.assert_called_once_with(dc.FARM, "/commits/" + F + "/statuses")
+		c.api.request.assert_not_called()
+
+	def test_renew_queue_appends_a_non_authorizing_marker_only_after_expiry(self):
+		from datetime import timedelta
+		from types import SimpleNamespace
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		now = datetime.now(timezone.utc)
+		created = now - timedelta(minutes=60)
+		core = pr()
+		farm = dict(pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A)), created_at=created.isoformat())
+		entry = SimpleNamespace(source=core, current=farm, reserved_since=created)
+		payload = dc.scheduling.reservation_status(farm)
+		self.assertEqual(payload["state"], "pending")
+		with patch.object(c, "pr", side_effect=lambda repo, number: core if repo == dc.CORE else farm), \
+				patch.object(c, "main", return_value=A), patch.object(c, "validate_candidate") as validate, \
+				patch.object(c, "queue_reservation", return_value=None), patch.object(c, "gate") as gate, \
+				patch.object(c, "write", return_value=dict(payload, creator={"login": c.bot}, created_at=now.isoformat())) as write:
+			c.renew_queue(entry, A)
+			validate.assert_called_once_with(farm, 12, H, A)
+			write.assert_called_once_with(dc.FARM, "/statuses/" + F, payload)
+			gate.assert_not_called()
+
+	def test_renew_queue_rejects_live_drift_and_invalid_or_unexpired_reservations(self):
+		from datetime import timedelta
+		from types import SimpleNamespace
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		now = datetime.now(timezone.utc)
+		created = now - timedelta(minutes=60)
+		core = pr()
+		farm = dict(pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A)), created_at=created.isoformat())
+		entry = SimpleNamespace(source=core, current=farm, reserved_since=created)
+		for live_core, live_farm, base, mark, since in (
+				(pr(head=T), farm, A, None, created), (core, dict(farm, state="closed"), A, None, created),
+				(core, dict(farm, head=dict(farm["head"], sha=T)), A, None, created),
+				(core, farm, T, None, created), (core, farm, A, now, created), (core, farm, A, now, now)):
+			with self.subTest(base=base, head=live_core["head"]["sha"], mark=mark, since=since), \
+					patch.object(c, "pr", side_effect=lambda repo, number: live_core if repo == dc.CORE else live_farm), \
+					patch.object(c, "main", return_value=base), patch.object(c, "validate_candidate"), \
+					patch.object(c, "queue_reservation", return_value=mark), patch.object(c, "write") as write:
+				entry.reserved_since = since
+				with self.assertRaises(RuntimeError):
+					c.renew_queue(entry, A)
+				write.assert_not_called()
+		entry.reserved_since = created
+		with patch.object(c, "pr", side_effect=lambda repo, number: core if repo == dc.CORE else farm), \
+				patch.object(c, "main", return_value=A), patch.object(c, "validate_candidate", side_effect=dc.Blocked("wrong tree")), \
+				patch.object(c, "write") as write:
+			with self.assertRaises(RuntimeError):
+				c.renew_queue(entry, A)
+			write.assert_not_called()
+
+	def test_renew_queue_ambiguous_marker_receipt_stops_without_a_gate_or_replay(self):
+		from datetime import timedelta
+		from types import SimpleNamespace
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		now = datetime.now(timezone.utc)
+		created = now - timedelta(minutes=60)
+		core = pr()
+		farm = dict(pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A)), created_at=created.isoformat())
+		entry = SimpleNamespace(source=core, current=farm, reserved_since=created)
+		valid = dict(dc.scheduling.reservation_status(farm), creator={"login": c.bot}, created_at=now.isoformat())
+		for result in ({"unexpected": 1}, dict(valid, creator={"login": "other"}), dict(valid, state="success"),
+				dict(valid, created_at=created.isoformat())):
+			with self.subTest(result=result), patch.object(c, "pr", side_effect=lambda repo, number: core if repo == dc.CORE else farm), \
+					patch.object(c, "main", return_value=A), patch.object(c, "validate_candidate"), \
+					patch.object(c, "queue_reservation", return_value=None), patch.object(c, "gate") as gate, \
+					patch.object(c, "write", return_value=result) as write:
+				with self.assertRaises(dc.scheduling.AmbiguousWrite):
+					c.renew_queue(entry, A)
+				write.assert_called_once()
+				gate.assert_not_called()
+
+	def test_scheduling_marker_cannot_be_a_required_check(self):
+		rules = {"enforcement": "active", "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+			"bypass_actors": [], "rules": [{"type": "pull_request"}, {"type": "deletion"}, {"type": "non_fast_forward"},
+				{"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": True,
+					"required_status_checks": [{"context": dc.FARM_GATE, "integration_id": 42},
+						{"context": "farm-baseline", "integration_id": 15368}]}}]}
+		self.assertTrue(dc.valid_rules(rules, dc.FARM_GATE, 42, {"farm-baseline"}))
+		rules["rules"][-1]["parameters"]["required_status_checks"].append(
+			{"context": dc.scheduling.RESERVATION_CONTEXT, "integration_id": 42})
+		self.assertFalse(dc.valid_rules(rules, dc.FARM_GATE, 42, {"farm-baseline"}))
+
 if __name__ == "__main__":
 	unittest.main()

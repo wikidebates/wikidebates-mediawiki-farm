@@ -230,3 +230,36 @@ Three new helper test methods reproduced both issues before correction; all 20
 helper methods passed afterward in the local disposable environment, including
 the original Git fixtures. Full coordinator CI and protected rollout remain
 required.
+
+
+### Fair rotation after an expired reservation
+
+Every expired exact candidate, including an open source PR, competes by its
+last admitted turn. Its first turn is the Farm PR creation timestamp; subsequent
+turns are recorded on that exact Farm head by the existing bot under the
+non-required `coordinated-delivery-slot` context, always in state pending,
+with a fixed description and the exact Farm PR URL. This is scheduling
+metadata, never a successful check, CI proof or deployment authorization.
+The coordinator refuses rulesets making this context required.
+
+An expired candidate must first pass the existing exact Farm CI eligibility
+check, and competing observed grants must be held before renewal. The live
+source, candidate identity, Farm base, last marker and expiry are checked
+again before writing. A marker write with an uncertain or invalid receipt
+halts reconciliation; the next pass reads GitHub's durable history rather
+than replaying it. Only then does the existing release reconciliation run,
+including all original check and protected merge conditions. A renewed turn
+has the same provisional 45-minute duration, and then moves to its waiting
+position. Creation and renewal timestamps survive process restarts and base
+drift; a changed source head never inherits a reservation. Fresh candidates
+need no extra status history read; planning reads at most two older candidate
+histories per source, with one additional live reread on renewal. Measure
+this extra API cost against avoided candidate creation and CI campaigns.
+
+The scheduling tests exercise rotation, provenance, age after drift, bounded
+history lookups, and an ambiguous marker write. Targeted integration tests
+exercise the new coordinator methods with simulated API operations; full
+coordinator CI remains required. This improves fairness for active managed
+components only. Ordinary Farm and pilot admissions, manual merges, compatible
+batching, reusable validation evidence and measured production gains remain
+open. No claim of universal starvation freedom or cross-tree CI reuse.

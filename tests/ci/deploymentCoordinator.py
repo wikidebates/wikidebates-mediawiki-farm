@@ -275,6 +275,7 @@ def valid_rules(ruleset, gate, app_id, original, core=False):
 	contexts = {check["context"]: check.get("integration_id") for check in checks.get("required_status_checks", [])}
 	return (
 		checks.get("strict_required_status_checks_policy") is True
+		and scheduling.RESERVATION_CONTEXT not in contexts
 		and (gate is None or contexts.get(gate) == app_id)
 		and all(contexts.get(name) == 15368 for name in original)
 		and {"pull_request", "deletion", "non_fast_forward"} <= set(rules)
@@ -512,6 +513,41 @@ class Coordinator:
 		return (pr["base"]["ref"] == "main" and repo_name(pr["head"].get("repo")) == self.repo
 			and self.selected(pr) and not pr.get("draft") and
 			(pr["state"] == "open" or pr.get("merged")))
+
+	def queue_reservation(self, pr):
+		return scheduling.reservation_timestamp(pr,
+			self.api.pages(FARM, f"/commits/{pr['head']['sha']}/statuses"), self.bot)
+
+	def renew_queue(self, entry, farm_base):
+		# An expired candidate has already passed the exact Farm checks during
+		# eligibility. A scheduling marker is not a gate or a CI attestation.
+		snapshot = entry.current
+		if snapshot is None or entry.reserved_since is None:
+			raise RuntimeError("No candidate reservation to renew")
+		source = self.pr(self.repo, entry.source["number"])
+		pr = self.pr(FARM, snapshot["number"])
+		if (self.main(FARM) != farm_base or not self.source_allowed(source)
+				or source["number"] != entry.source["number"]
+				or source["head"]["sha"] != entry.source["head"]["sha"]
+				or pr["number"] != snapshot["number"] or pr["state"] != "open"
+				or pr["head"]["sha"] != snapshot["head"]["sha"]):
+			raise RuntimeError("Source or candidate changed before reservation renewal")
+		try:
+			self.validate_candidate(pr, source["number"], source["head"]["sha"], farm_base)
+		except Blocked as error:
+			raise RuntimeError("Candidate identity changed before reservation renewal") from error
+		observed = self.queue_reservation(pr) or scheduling.timestamp(pr["created_at"])
+		if observed != entry.reserved_since or datetime.now(timezone.utc) < observed + scheduling.RESERVATION:
+			raise RuntimeError("Reservation changed or has not expired")
+		# Unlike a gate update, this deliberately appends a new timestamp only
+		# after a complete turn has expired. Never replay a lost response.
+		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
+		try:
+			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
+			if mark is None or mark < observed + scheduling.RESERVATION:
+				raise ValueError("Invalid renewed reservation")
+		except (ValueError, KeyError, TypeError, AttributeError):
+			raise scheduling.AmbiguousWrite("Unverified reservation response; reconcile before another write") from None
 
 	def queue_eligible(self, entry, farm_base, expired):
 		# Planning never grants a gate. Admission repeats the original live

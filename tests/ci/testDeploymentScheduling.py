@@ -152,13 +152,14 @@ class GitTreeTests(unittest.TestCase):
 
 
 class QueueTests(unittest.TestCase):
-	def entry(self, slug, number, minutes, candidates=(), head=B, base=A, merged=False):
+	def entry(self, slug, number, minutes, candidates=(), head=B, base=A, merged=False, marker=None):
 		coordinator = SimpleNamespace(component=SimpleNamespace(slug=slug))
 		source = {"number": number, "created_at": (NOW - timedelta(minutes=minutes)).isoformat(), "head": {"sha": head},
 			"state": "closed" if merged else "open", "merged": merged}
-		rows = [{"identity": (number, pin, farm), "state": "open", "created_at": (NOW - timedelta(minutes=age)).isoformat()}
-			for pin, farm, age in candidates]
-		return ds.queue_entry(coordinator, source, rows, base, lambda row, slug: row["identity"], NOW)
+		rows = [{"number": i + 100, "identity": (number, pin, farm), "state": "open",
+			"created_at": (NOW - timedelta(minutes=age)).isoformat()}
+			for i, (pin, farm, age) in enumerate(candidates)]
+		return ds.queue_entry(coordinator, source, rows, base, lambda row, slug: row["identity"], NOW, marker)
 
 	def test_existing_reservation_not_preempted_by_new_work(self):
 		core = self.entry("core", 456, 50, [(B, A, 10)])
@@ -167,7 +168,7 @@ class QueueTests(unittest.TestCase):
 
 	def test_expired_reservation_yields_and_can_be_reconsidered_when_ready(self):
 		core = self.entry("core", 456, 80, [(B, A, 46)])
-		other = self.entry("replacetext", 4, 30)
+		other = self.entry("replacetext", 4, 60)
 		self.assertIs(ds.choose_entry([core, other], NOW, lambda e, expired: True), other)
 		self.assertIsNone(ds.choose_entry([core], NOW, lambda e, expired: not expired))
 		self.assertIs(ds.choose_entry([core], NOW, lambda e, expired: True), core)
@@ -181,6 +182,51 @@ class QueueTests(unittest.TestCase):
 				self.assertIs(ds.choose_entry([other, core], NOW, lambda e, expired: not expired), other)
 		older = self.entry("replacetext", 4, 60)
 		self.assertIs(ds.choose_entry([older, core], NOW, lambda e, expired: True), older)
+
+	def test_expired_open_candidate_rotates_even_with_continuous_new_arrivals(self):
+		core = self.entry("core", 456, 80, [(B, A, 46)])
+		other = self.entry("hitcounters", 4, 30)
+		self.assertIs(ds.choose_entry([core, other], NOW, lambda e, expired: True), core)
+		self.assertIs(ds.choose_entry([core, other], NOW, lambda e, expired: not expired), other)
+		# Reconstruct the renewed turn on the next pass, without mutable local state.
+		mark = NOW - timedelta(minutes=1)
+		core = self.entry("core", 456, 140, [(B, A, 90)], marker=lambda pr: mark)
+		self.assertEqual(core.reserved_since, mark)
+		self.assertFalse(core.expired(NOW))
+		self.assertIs(ds.choose_entry([core, other], NOW, lambda e, expired: True), core)
+		# A later observation with a second expired turn places older waiting work first.
+		later = NOW + timedelta(minutes=45)
+		self.assertTrue(core.expired(later))
+		self.assertIs(ds.choose_entry([core, other], later, lambda e, expired: True), other)
+
+	def test_marker_is_bound_to_exact_candidate_and_bot_but_not_a_success(self):
+		pr = {"html_url": "https://github.com/example/farm/pull/42"}
+		marker = dict(ds.reservation_status(pr), creator={"login": "app[bot]"}, created_at=NOW.isoformat())
+		self.assertEqual(marker["state"], "pending")
+		self.assertEqual(ds.reservation_timestamp(pr, [dict(marker, creator={"login": "other"}), marker], "app[bot]"), NOW)
+		self.assertIsNone(ds.reservation_timestamp(pr, [dict(marker, creator=None)], "app[bot]"))
+		for change in ({"state": "success"}, {"target_url": "https://wrong.invalid"},
+				{"description": "valid"}, {"created_at": "invalid"}):
+			with self.subTest(change=change), self.assertRaises(ValueError):
+				ds.reservation_timestamp(pr, [dict(marker, **change)], "app[bot]")
+
+	def test_marker_keeps_waiting_age_after_base_drift_and_reads_bounded_history(self):
+		mark = NOW - timedelta(minutes=10)
+		lookup = Mock(return_value=mark)
+		core = self.entry("core", 456, 140, [(B, C, 100), (B, C, 80), (B, C, 70)], marker=lookup)
+		self.assertIsNone(core.current)
+		self.assertEqual(core.waiting_since, mark)
+		lookup.assert_called_once()
+		self.assertEqual(lookup.call_args.args[0]["number"], 102)
+		lookup.reset_mock()
+		core = self.entry("core", 456, 140, [(B, C, 100), (B, A, 80), (B, C, 70)], marker=lookup)
+		self.assertEqual(lookup.call_count, 2)
+		lookup.reset_mock()
+		self.entry("core", 456, 140, [(B, A, 2)], marker=lookup)
+		lookup.assert_not_called()
+		for mark in (NOW + timedelta(seconds=1), NOW - timedelta(minutes=80), NOW.replace(tzinfo=None), "wrong"):
+			with self.subTest(mark=mark), self.assertRaises(ValueError):
+				self.entry("core", 456, 140, [(B, A, 90)], marker=lambda pr: mark)
 
 	def test_base_drift_retains_waiting_order_without_reusing_old_candidate(self):
 		first = self.entry("core", 456, 80, [(B, C, 20)])
@@ -239,6 +285,7 @@ class ReconcileQueueTests(unittest.TestCase):
 		c.open_prs.return_value = sources
 		c.pr.side_effect = lambda repo, number: next(row for row in old if row["number"] == number)
 		c.source_allowed.side_effect = lambda row: row["state"] == "open" or row["merged"]
+		c.queue_reservation.return_value = None
 		return c
 
 	def run_queue(self, coordinators, managed):
@@ -284,6 +331,33 @@ class ReconcileQueueTests(unittest.TestCase):
 		self.assertFalse(self.run_queue((core,), {"core": {456: [ca]}}))
 		core.reconcile_core.assert_not_called()
 		self.assertTrue(any(call.args[2] is True for call in core.queue_eligible.call_args_list))
+
+	def test_expired_ready_open_candidate_renews_only_after_competing_gates_held(self):
+		a, b = self.source(456, 80), self.source(4, 5)
+		ca, cb = self.candidate(a, 822, 46), self.candidate(b, 823, 2, C)
+		core, hit = self.coordinator("core", [a]), self.coordinator("hitcounters", [b])
+		managed = {"core": {456: [ca]}, "hitcounters": {4: [cb]}}
+		calls = []
+		core.queue_eligible.side_effect = lambda *args: calls.append(("eligible", args[2]))
+		hit.defer_queue.side_effect = lambda *args: calls.append("hold")
+		core.renew_queue.side_effect = lambda *args: calls.append("renew")
+		core.reconcile_core.side_effect = lambda *args, **kw: calls.append("reconcile")
+		self.assertTrue(self.run_queue((core, hit), managed))
+		self.assertEqual(calls, [("eligible", True), "hold", "renew", "reconcile"])
+		core.renew_queue.side_effect = ds.AmbiguousWrite("fixture lost marker response")
+		core.reconcile_core.reset_mock()
+		with self.assertRaises(ds.AmbiguousWrite):
+			self.run_queue((core, hit), managed)
+		core.reconcile_core.assert_not_called()
+		hit.reconcile_core.assert_not_called()
+		# The next run reconstructs a successfully persisted marker, not a replay.
+		core.queue_reservation.return_value = NOW - timedelta(seconds=1)
+		core.queue_eligible.reset_mock()
+		core.renew_queue.reset_mock()
+		self.assertTrue(self.run_queue((core, hit), managed))
+		self.assertIs(core.queue_eligible.call_args.args[2], False)
+		core.renew_queue.assert_not_called()
+		core.reconcile_core.assert_called_once()
 
 	def test_ready_merged_release_keeps_its_ticket_after_reservation_expiry(self):
 		a = self.source(456, 80, state="closed", merged=True)
