@@ -88,3 +88,9 @@ if [[ -f extensions/Wikidebates/tests/argumentGraphHttpParserConfig.php ]]; then
 	grep -Fxq 'WD_DYNAMIC_PORTAL_HISTORICAL_REPLAY=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 	grep -Fxq 'WD_PARSER_RENDER_CONFIG_SEPARATION=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
 fi
+
+# Targeted regression on the exact coordinated Core #445 candidate.
+# Separate disposable fixture: do not mix unrelated scenario switches.
+WD_TEST_DURABLE_PUBLIC_SCOPE=1 WD_TEST_INDIRECT_FILE_RETENTION=1 WD_TEST_PARENT_FILE_RETENTION=1 WD_TEST_STANDARD_VECTOR_PROFILE=1 WD_TEST_STANDARD_PROFILE_TRANSITION=1 php extensions/Wikidebates/tests/argumentGraphRecentDebates.php "$WD_GRAPH_HTTP_LANGUAGE" 2>&1 | tee -a "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -Fxq 'WD_SCOPED_PREDECESSOR_COMPATIBILITY=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
+grep -Fxq 'WD_STANDARD_PROFILE_TRANSITION=PASS' "$RUNNER_TEMP/reviewed-graph-http-$WD_GRAPH_HTTP_LANGUAGE.log"
