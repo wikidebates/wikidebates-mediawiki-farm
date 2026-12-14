@@ -45,13 +45,24 @@ def queue_report(raw, wiki):
 			or counts["scan_skipped_queue"]
 			or counts["start_after"] != counts["last_page_id"]):
 		return None
-	return {
+	report = {
 		"reason": data["stop_reason"],
 		"processed": counts["queue_processed"],
 		"acknowledged": counts["queue_acknowledged"],
 		"discarded": counts["queue_discarded_deleted"],
 		"deferred": counts["queue_deferred"],
 	}
+	# Optional, separate scheduling counters: never count held work as
+	# processed, acknowledged or newly failed. Accept old Core reports.
+	if "queue_cooldown" in data or "queue_cooldown_skip_budget_reached" in data:
+		held = data.get("queue_cooldown")
+		budget = data.get("queue_cooldown_skip_budget_reached")
+		if (type(held) is not int or not 0 <= held <= 30
+				or type(budget) is not bool or budget != (held == 30)):
+			return None
+		report["cooldown"] = held
+		report["cooldown_budget_reached"] = int(budget)
+	return report
 
 
 def dispatch(root, mode, wiki):
@@ -110,6 +121,11 @@ def dispatch(root, mode, wiki):
 	if report is None:
 		print(f"CACHE_QUEUE_ERROR wiki={wiki} reason=invalid-report", file=sys.stderr)
 		return 1
+	if "cooldown" in report:
+		held = report.pop("cooldown")
+		budget = report.pop("cooldown_budget_reached")
+		print(f"CACHE_QUEUE_COOLDOWN wiki={wiki} held={held} budget_reached={budget}")
+	# Keep the historical terminal marker byte-compatible.
 	print(f"CACHE_QUEUE_END wiki={wiki} " +
 		" ".join(f"{key}={value}" for key, value in report.items()))
 	return 0
