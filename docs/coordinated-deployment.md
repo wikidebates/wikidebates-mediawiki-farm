@@ -333,3 +333,40 @@ had independently received actions/checkout@v7.0.1 in the meantime.
 Only that upstream workflow change is merged with the expanded test
 inventory; the new checkout version is preserved. No production success
 or previous CI result is inferred for the combined tree.
+
+
+### Combined candidate groundwork (development only)
+
+The multi-pin tree proof accepts one to three explicit existing gitlink
+replacements, rejecting duplicate paths, overlaps, invalid pins and
+incomplete or substituted trees. Shared ancestors are read and rebuilt
+together. The existing single-pin interface delegates to this proof.
+This is not a batch admission or validation grant; no batch is activated.
+
+The proposed initial batch policy is conservative: at most three distinct
+active registered components, one exact source head per component,
+no pilots or ordinary Farm PRs, and no new private-source access.
+Do not require an already admitted candidate to be rebuilt merely to
+fill a batch. Batch identity must bind exact Farm base, the ordered
+canonical component/source PR/head/pin set and the entire combined tree.
+Eligibility must check source ancestry and live policy separately for each
+member. Require the union of all members' original checks with exact
+combined candidate provenance; no skipped or individually successful
+checks can substitute for combined integration. Validate the applicable
+workflow paths before admission.
+
+Source merges across repositories are not atomic. A partial batch merge
+must not publish Farm: independently re-observe each source, require its
+exact tested tree to be merged and reachable, and retain the original
+final protected Farm merge checks. If one member becomes ineligible,
+expires or changes, withdraw observed affected grants and recover through
+the ordinary queue with a new exact candidate when necessary. Persist
+identities and bounded turns; do not extend a turn merely to refill a
+batch. The exact combined workflow tests and durable admission/recovery
+implementation are still required before activation.
+
+Local evidence: four new tree-proof test methods and three existing
+tree-proof methods passed using real disposable Git repositories and a
+locally reconstructed helper/fixture (not a complete Farm checkout).
+The new source and test snippets were verified by Git blob identity
+before integration. Full original coordinator CI remains required.
