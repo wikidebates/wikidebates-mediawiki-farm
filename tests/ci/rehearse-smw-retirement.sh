@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify physical uninstall on a disposable checkout, never production.
+# Verify the historical lock transition statically and install only today's native lock.
 set -euo pipefail
 umask 077
 [[ "${CI:-}" == true && "${GITHUB_ACTIONS:-}" == true ]]
@@ -31,17 +31,10 @@ php tests/ci/checkSmwRetirementLock.php --historical \
 # Check today's exact candidate before any install, without pinning unrelated packages
 # to their December 2026 versions. The actual install/HTTP tests still use today's lock.
 php tests/ci/checkSmwRetirementLock.php --locked
-restore_manifests() {
-	cp "$out/composer.json" composer.json
-	cp "$out/composer.lock" composer.lock
-}
-trap restore_manifests EXIT
-cp "$out/before-composer.json" composer.json
-cp "$out/before-composer.lock" composer.lock
-composer install --no-interaction --prefer-dist --no-progress
-test -f extensions/SemanticMediaWiki/extension.json
-test -d extensions/Maps
-restore_manifests
+# The previous lock is retained solely as a static removal proof. Installing
+# the retired packages again is no longer an integration target.
+test ! -e extensions/SemanticMediaWiki/extension.json
+test ! -e extensions/SemanticResultFormats/extension.json
 composer validate --no-check-all --no-check-publish
 composer install --no-interaction --prefer-dist --no-progress
 php tests/ci/checkSmwRetirementLock.php --installed
