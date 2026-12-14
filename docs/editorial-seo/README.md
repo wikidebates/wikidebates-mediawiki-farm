@@ -174,6 +174,19 @@ une page, vérifier qu'elle est encore à la nouvelle révision enregistrée,
 puis annuler cette seule révision via MediaWiki. Les journaux ne sont pas
 écrasés. Ne pas utiliser un autre répertoire pour contourner un échec.
 
-Le job source-preflight vérifie les sources publiques intégrales et les
-transclusions à l'aide du même transformateur PHP, sans authentification
-ni modification du wiki. Toute dérive de révision fait échouer la recette.
+Le workflow `editorial-seo-source-preflight.yml` vérifie les sources publiques
+intégrales et les transclusions à l'aide du même transformateur PHP, sans
+authentification ni modification du wiki. Toute dérive de révision ou de
+l'inventaire fait échouer ce contrôle préalable à la migration. Il est lancé
+sur les modifications des sources de migration et de leurs gardes, ainsi
+que manuellement avant toute tentative d'application. Un échec interdit
+l'application du lot historique tant que les sources n'ont pas été réexaminées.
+
+La recette de code `editorial-seo-templates.yml` conserve les 61 appels réels
+dans MediaWiki isolé et exécute aussi `source-preflight-contract` : réponses API
+synthétiques complètes pour les six langues et refus des inventaires, révisions,
+sources ou métadonnées incompatibles. Les mises à jour d'outillage CI ne doivent
+pas présumer que les anciennes révisions de production sont encore courantes.
+Le contrôle réel reste indépendant, strict et obligatoire avant toute migration ;
+les gardes du script d'application sont inchangées. Aucun état de migration
+achevée n'est déduit de ces tests hors ligne.
