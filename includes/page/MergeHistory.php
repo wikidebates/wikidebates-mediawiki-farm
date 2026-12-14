@@ -59,6 +59,9 @@ use Wikimedia\Timestamp\TimestampException;
  */
 class MergeHistory {
 
+	/** The native mutation withdraws durable-file approval before a source escapes its guard. */
+	public const WIKIDEBATES_SOURCE_HISTORY_GUARD_VERSION = 1;
+
 	/** Maximum number of revisions that can be merged at once */
 	public const REVISION_LIMIT = 5000;
 

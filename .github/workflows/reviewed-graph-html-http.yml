@@ -6,6 +6,8 @@
 				".github/workflows/reviewed-graph-html-http.yml",
 				"tests/ci/reviewed-graph-html-http.sh",
 				"includes/page/Article.php",
+				"includes/page/MovePage.php",
+				"includes/page/MergeHistory.php",
 				"includes/Output/OutputPage.php",
 				"includes/cache/HTMLFileCache.php",
 				"extensions/MinervaFileCache/**",

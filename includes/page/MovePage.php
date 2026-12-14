@@ -66,6 +66,9 @@ use WikiPage;
  */
 class MovePage {
 
+	/** The native mutation withdraws durable-file approval before a source escapes its guard. */
+	public const WIKIDEBATES_SOURCE_HISTORY_GUARD_VERSION = 1;
+
 	protected Title $oldTitle;
 	protected Title $newTitle;
 	protected ServiceOptions $options;

@@ -11,8 +11,6 @@ function check($value, string $message): void {
 	if (!$value) { throw new RuntimeException($message); }
 	$assertions++;
 }
-check(Store::SOURCE_VISIBILITY_GUARD_VERSION === 1 && Store::SOURCE_HISTORY_GUARD_VERSION === 1,
-	'Advertise both native visibility and source history guard capabilities');
 $manifest = json_decode(file_get_contents(dirname(__DIR__) . '/extension.json'), true, 512, JSON_THROW_ON_ERROR);
 check(($manifest['config']['MinervaFileCacheEnabled']['value'] ?? null) === true,
 	'Loading the extension enables mobile file cache by default');

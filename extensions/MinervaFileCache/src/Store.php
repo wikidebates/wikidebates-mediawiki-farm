@@ -10,8 +10,6 @@ class Store {
 	public const SOURCE_SEAL_VERSION = 3;
 	public const INDEPENDENT_DEADLINE_VERSION = 1;
 	public const SOURCE_VISIBILITY_GUARD_VERSION = 1;
-	// Native MovePage and MergeHistory withdraw approval before leaving the guarded domain.
-	public const SOURCE_HISTORY_GUARD_VERSION = 1;
 	public const INDIRECT_GENERATION_VERSION = 1;
 	private string $root;
 	private int $ttl;
