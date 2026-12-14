@@ -16,7 +16,10 @@ require_once "$IP/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php
 $wgHooks['ParserAfterParse'][] = static function ( $parser, &$text, $stripState ) {
 	$name = $parser->getTitle()?->getDBkey() ?? '';
 	if ( str_starts_with( $name, 'WD_cache_boundary_' ) ) {
-		file_put_contents( __DIR__ . '/boundary-parses.log', $name . "\n", FILE_APPEND | LOCK_EX );
+		file_put_contents( __DIR__ . '/boundary-parses.log', json_encode( [
+			'title' => $name, 'reason' => $parser->getOptions()->getRenderReason(),
+			'revision' => $parser->getRevisionId(),
+		], JSON_THROW_ON_ERROR ) . "\n", FILE_APPEND | LOCK_EX );
 	}
 };
 $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
@@ -32,6 +35,7 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 		'capture' => $witness::capture( $po ) !== null,
 		'body_sha256' => hash( 'sha256', $po->getRawText() ),
 		'cache_time' => $po->getCacheTime(),
+		'render_id' => $po->getRenderId(),
 	];
 	$out->setProperty( 'wd-ci-boundary-rows', $rows );
 	return true;
@@ -120,7 +124,15 @@ def observe(lang, name, skin):
 	log = directory / 'boundary-parser.log'
 	parses = directory / 'boundary-parses.log'
 	facts['native_hit_logged'] = log.exists() and 'ParserOutput cache found' in log.read_text()
-	facts['subject_parsed'] = parses.exists() and name in parses.read_text().splitlines()
+	records = [json.loads(line) for line in parses.read_text().splitlines()] if parses.exists() else []
+	facts['subject_parse_reasons'] = sorted({
+		str(row['reason']) for row in records if row['title'] == name
+	})
+	facts['subject_page_view_parsed'] = any(
+		row['title'] == name and row['reason'] == 'page-view'
+		and any(p['revision'] == row['revision'] for p in facts['outputs'])
+		for row in records
+	)
 	facts['hreflang'] = sorted(x for x in head.alternates if x)
 	return facts
 
@@ -151,7 +163,8 @@ for lang, subject, kind in cases:
 			print('WD_INTERLANGUAGE_BOUNDARY ' + json.dumps({
 				'wiki': lang, 'case': kind, 'skin': skin, 'phase': label,
 				'outputs': len(rows), 'native_hit_logged': facts['native_hit_logged'],
-				'subject_parsed': facts['subject_parsed'],
+				'subject_parse_reasons': facts['subject_parse_reasons'],
+				'subject_page_view_parsed': facts['subject_page_view_parsed'],
 				'module': any(row['module'] for row in main),
 				'capture_refused': any(not row['capture'] for row in main),
 				'boundary_refused': any(not row['output_boundary'] for row in main),
@@ -174,6 +187,11 @@ identity_query = "SELECT CONCAT(page_latest, ':', page_touched) FROM page WHERE 
 before_identity = sql('en', identity_query)
 assert before_identity
 before = observe('en', subject, 'vector')
+new_subject = 'WD_cache_boundary_replacement'
+new_before = observe('en', new_subject, 'vector')
+assert any(row['module'] and not row['capture'] for row in before['outputs']), before
+assert all(not row['module'] and row['capture'] for row in new_before['outputs']), new_before
+assert not new_before['final_links'], new_before
 subprocess.run([
 	'php', 'maintenance/run.php', 'edit', '--user', 'Admin',
 	'--summary', 'Disposable central mapping mutation', 'WD cache boundary central'
@@ -182,18 +200,62 @@ subprocess.run([
 mapping = sql('fr', "SELECT REPLACE(ll_title,'_',' ') FROM langlinks JOIN page ON page_id=ll_from WHERE page_title='WD_cache_boundary_central' AND ll_lang='en'")
 assert mapping == 'WD cache boundary replacement', mapping
 after = observe('en', subject, 'vector')
-replacement = observe('en', 'WD_cache_boundary_replacement', 'vector')
-assert any(row['module'] and not row['capture'] for row in replacement['outputs']), replacement
-assert any(link.startswith('fr:') for link in replacement['final_links']), replacement
-same_source = before['outputs'] == after['outputs']
+new_after = observe('en', new_subject, 'vector')
+def same_render(left, right):
+	# A matching body hash or one generic HIT log is insufficient.
+	a, = left['outputs']
+	b, = right['outputs']
+	return bool(a['render_id']) and a['render_id'] == b['render_id'] and a == b
+
+same_source = same_render(before, after)
+same_new_source = same_render(new_before, new_after)
+unchanged_identity = before_identity == sql('en', identity_query)
+assert unchanged_identity, 'Dependent subject changed before any local refresh'
+print('WD_INTERLANGUAGE_REMAP_BEFORE_PURGE ' + json.dumps({
+	'central_mapping_changed': True,
+	'dependent_identity_unchanged': unchanged_identity,
+	'old_target_same_render': same_source,
+	'old_target_has_link': any(link.startswith('fr:') for link in after['final_links']),
+	'old_target_has_hreflang': 'fr' in after['hreflang'],
+	'new_target_same_render': same_new_source,
+	'new_target_has_link': any(link.startswith('fr:') for link in new_after['final_links']),
+	'new_target_has_hreflang': 'fr' in new_after['hreflang'],
+	'new_target_capture_admitted': all(row['capture'] and row['output_boundary'] for row in new_after['outputs']),
+	'old_target_parse_reasons': after['subject_parse_reasons'],
+	'new_target_parse_reasons': new_after['subject_parse_reasons'],
+}, separators=(',', ':')), flush=True)
+
+# Only the two synthetic subjects in this disposable local wiki. Do not
+# consume any cross-wiki purge jobs: this is a separate native control.
+request = urllib.request.Request(
+	'http://127.0.0.1:18781/api.php',
+	data=urllib.parse.urlencode({
+		'action': 'purge', 'format': 'json',
+		'titles': '|'.join(s.replace('_', ' ') for s in (subject, new_subject)),
+	}).encode(),
+)
+with urllib.request.urlopen(request, timeout=30) as response:
+	result = json.load(response)
+assert len(result.get('purge', [])) == 2 and all('purged' in row for row in result['purge']), result
+old_refreshed = observe('en', subject, 'vector')
+new_refreshed = observe('en', new_subject, 'vector')
+assert all(not row['module'] and row['capture'] and row['output_boundary'] for row in old_refreshed['outputs']), old_refreshed
+assert not any(link.startswith('fr:') for link in old_refreshed['final_links']), old_refreshed
+assert any(row['module'] and not row['capture'] and not row['output_boundary'] for row in new_refreshed['outputs']), new_refreshed
+assert any(link.startswith('fr:') for link in new_refreshed['final_links']), new_refreshed
+assert not same_render(new_before, new_refreshed), new_refreshed
 print('WD_INTERLANGUAGE_REMAP ' + json.dumps({
 	'central_mapping_changed': True,
 	'dependent_identity_unchanged': before_identity == sql('en', identity_query),
 	'dependent_output_facts_unchanged': same_source,
-	'dependent_subject_parsed': after['subject_parsed'],
+	'dependent_page_view_parsed': after['subject_page_view_parsed'],
 	'dependent_native_hit_logged': after['native_hit_logged'],
 	'old_link_still_present': any(link.startswith('fr:') for link in after['final_links']),
 	'old_hreflang_still_present': 'fr' in after['hreflang'],
+	'new_target_old_render_retained': same_new_source,
+	'new_target_pre_purge_link_present': any(link.startswith('fr:') for link in new_after['final_links']),
+	'local_native_refresh_old_link_removed': True,
+	'local_native_refresh_new_link_present': True,
 	'new_target_veto_preserved': True,
 }, separators=(',', ':')), flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
