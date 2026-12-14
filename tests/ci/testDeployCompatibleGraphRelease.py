@@ -51,6 +51,57 @@ class CompatibilityTests(unittest.TestCase):
 		php = self.commit()
 		self.assertEqual(M["unreviewed"](self.diff(old, php), farm=False), ["src/WikipediaPreview.php"])
 
+	def test_observation_schema_requires_exact_three_new_blobs(self):
+		fixtures = {
+			"sql/mysql/argument-graph-dependency-observation-build-v1.sql": "CREATE TABLE /*_*/wd_lab_graph_dependency_build (\n\twdb_id INT UNSIGNED NOT NULL,\n\twdb_epoch BIGINT UNSIGNED NOT NULL,\n\twdb_phase VARBINARY(16) NOT NULL,\n\twdb_after INT UNSIGNED NOT NULL,\n\twdb_through INT UNSIGNED NOT NULL,\n\twdb_rows INT UNSIGNED NOT NULL,\n\twdb_checked INT UNSIGNED NOT NULL,\n\tPRIMARY KEY (wdb_id)\n) /*$wgDBTableOptions*/;\n",
+			"sql/mysql/argument-graph-dependency-observation-generation-v1.sql": "CREATE TABLE /*_*/wd_lab_graph_dependency_generation (\n\twdg_id INT UNSIGNED NOT NULL,\n\twdg_epoch BIGINT UNSIGNED NOT NULL,\n\twdg_rows INT UNSIGNED NOT NULL,\n\tPRIMARY KEY (wdg_id)\n) /*$wgDBTableOptions*/;\n",
+			"sql/mysql/argument-graph-dependency-observation-index-v1.sql": "CREATE TABLE /*_*/wd_lab_graph_dependency_index (\n\twdi_source INT UNSIGNED NOT NULL,\n\twdi_namespace INT NOT NULL,\n\twdi_title VARBINARY(255) NOT NULL,\n\twdi_page INT UNSIGNED NOT NULL,\n\twdi_reason VARBINARY(32) NOT NULL,\n\tPRIMARY KEY (wdi_source, wdi_namespace, wdi_title, wdi_page, wdi_reason),\n\tKEY /*i*/wdi_name (wdi_namespace, wdi_title, wdi_source),\n\tKEY /*i*/wdi_id (wdi_page, wdi_source)\n) /*$wgDBTableOptions*/;\n",
+		}
+		self.write("src/Example.php")
+		old = self.commit()
+		for path, content in fixtures.items():
+			self.write(path, content)
+		self.write("src/Example.php", "changed")
+		target = self.commit()
+		def raw(before, after, *, short=False):
+			return self.git("diff", "--raw", "--abbrev=7" if short else "--no-abbrev",
+				"-z", "--no-renames", before, after, "--")
+		def blocked(witness):
+			return M["incompatible_paths"](M["changes"](witness), raw=witness)
+		witness = raw(old, target)
+		entries = M["changes"](witness)
+		self.assertEqual(blocked(witness), [])
+		self.assertEqual(set(M["incompatible_paths"](entries)), set(fixtures))
+		self.assertEqual(set(M["unreviewed"](entries, farm=False)), set(fixtures) | {"src/Example.php"})
+		self.assertEqual(set(blocked(raw(old, target, short=True))), set(fixtures))
+		with self.assertRaises(RuntimeError):
+			M["incompatible_paths"]([], raw=witness)
+		# Every byte, mode and action matters; partial sets are never admitted.
+		path = sorted(fixtures)[0]
+		self.write(path, fixtures[path] + "-- changed\n")
+		changed = self.commit()
+		self.assertEqual(set(blocked(raw(old, changed))), set(fixtures))
+		self.assertEqual(blocked(raw(target, changed)), [path])
+		self.git("reset", "--hard", target)
+		(self.root / path).chmod(0o755)
+		mode = self.commit()
+		self.assertEqual(set(blocked(raw(old, mode))), set(fixtures))
+		self.git("reset", "--hard", target)
+		(self.root / path).unlink()
+		partial = self.commit()
+		self.assertEqual(set(blocked(raw(old, partial))), set(fixtures) - {path})
+		self.assertEqual(blocked(raw(target, partial)), [path])
+		self.git("reset", "--hard", target)
+		(self.root / path).unlink()
+		(self.root / path).symlink_to("unknown")
+		linked = self.commit()
+		self.assertEqual(set(blocked(raw(old, linked))), set(fixtures))
+		self.git("reset", "--hard", target)
+		self.write("sql/mysql/unrelated.sql", "DROP TABLE example;")
+		extra = self.commit()
+		self.assertEqual(set(blocked(raw(old, extra))), set(fixtures) | {"sql/mysql/unrelated.sql"})
+
+
 	def test_recorded_static_split_states(self):
 		before = {"farm": "a" * 40, "core": "b" * 40}
 		target = {"farm": "c" * 40, "core": "d" * 40}

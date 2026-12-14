@@ -414,9 +414,10 @@ def main():
 		locked_git(root, "merge-base", "--is-ancestor", old, new)
 	locked_git(mw, "merge-base", "--is-ancestor", target["farm"], "refs/remotes/origin/main")
 	farm_changes = D["changes"](locked_git(mw, "diff", "--raw", "-z", "--no-renames", pair["farm"], target["farm"]))
-	core_changes = D["changes"](locked_git(core, "diff", "--raw", "-z", "--no-renames", pair["core"], target["core"]))
+	core_raw = locked_git(core, "diff", "--raw", "--no-abbrev", "-z", "--no-renames", pair["core"], target["core"])
+	core_changes = D["changes"](core_raw)
 	blocked = ["Farm:" + path for path in D["unreviewed"](farm_changes, farm=True)] + \
-		["Core:" + path for path in D["incompatible_paths"](core_changes)]
+		["Core:" + path for path in D["incompatible_paths"](core_changes, raw=core_raw)]
 	require(not blocked, "Separate review/dependency procedure needed: " + ", ".join(blocked))
 	php = shutil.which("php")
 	require(php and subprocess.check_output([php, "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"],
