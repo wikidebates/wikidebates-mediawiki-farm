@@ -537,3 +537,27 @@ The next stage must integrate these helpers into durable slot
 reconstruction and serial source admission, including stale bases,
 closed candidates, shared source status targets and incomplete
 withdrawals. Keep the read-only preview PR's validated tree intact.
+
+
+### Historical batch recovery and bounded slot (development only)
+
+HistoricalBatchStore reconstructs the original plan from a bot-owned
+PR's immutable candidate commit and original base encoded in its
+branch, not from the current main. It validates the exact PR identity,
+registered repositories, canonical URL, branch and head. A closed
+candidate may have a deleted branch; a replaced branch or missing
+open branch is refused. Re-observation must preserve the identity and
+creation time. The initial proposed batch turn is non-renewable and
+expires 45 minutes after PR creation. This bounds the admission
+window, not the duration of a blocked recovery.
+
+An expired, stale or closed candidate is NOT evidence that its grants
+are gone. The uniqueness helper keeps any unresolved batch in the
+slot and rejects ambiguous inventories. Its caller must reconstruct a
+complete unresolved inventory, including closed PRs with outstanding
+journals, and independently revoke the exact source and Farm grants
+before another admission. Missing historical policy or access must
+halt recovery. This module has no write or merge authority; it is
+not wired into live admission. Nine local tests passed with simulated
+GitHub and store callbacks; the exact candidate tree proof was tested
+separately in the previous stage. Full Farm CI is still required.
