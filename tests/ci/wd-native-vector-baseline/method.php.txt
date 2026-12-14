@@ -1,0 +1,127 @@
+	/** Paired real native/reviewed Vector responses on the isolated same wiki. */
+	public function benchmarkNativeVector(array $targets): void {
+		check(getenv('CI') === 'true' && getenv('GITHUB_ACTIONS') === 'true' &&
+			getenv('WD_TEST_DISPOSABLE_MARIADB') === '1' &&
+			getenv('WD_TEST_NATIVE_VECTOR_BASELINE') === '1', 'Explicit disposable native baseline');
+		$native = $this->state . '/native-vector-baseline';
+		$allow = $this->state . '/native-vector-targets.json';
+		$profile = $this->state . '/standard-vector-profile';
+		$resource = $this->state . '/view-resources.json';
+		$names = array_map(static fn(array $t): string =>
+			\MediaWiki\Title\Title::newFromText($t[1])->getPrefixedDBkey(), $targets);
+		check(file_put_contents($allow, json_encode($names, JSON_THROW_ON_ERROR)) !== false &&
+			touch($profile), 'Exact isolated subjects and production-style standard Vector profile');
+		$configure = function (string $mode) use ($native): void {
+			if ($mode === 'native') {
+				check(touch($native), 'Enable only the disposable native comparator');
+			} elseif (is_file($native)) { unlink($native); }
+			$this->setFlag('disable-html', in_array($mode, ['native', 'parser'], true));
+			$this->setFlag('shared-reading', $mode === 'reviewed-shared');
+		};
+		$curl = curl_init();
+		check($curl !== false, 'Actual HTTP client');
+		curl_setopt_array($curl, [
+			CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+			CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true,
+			CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 3, CURLOPT_TIMEOUT => 30,
+			CURLOPT_USERAGENT => VectorCacheEligibility::REVIEWED_DESKTOP_UA,
+			CURLOPT_HTTPHEADER => ['Accept-Encoding: identity', 'Accept-Language: ' . $this->language]
+		]);
+		$sample = function (array $target, string $mode, bool $fill, int $round) use (
+			$configure, $resource, $curl
+		): array {
+			[$kind, $name, $revision, $required] = $target;
+			$configure($mode);
+			if (is_file($resource)) { unlink($resource); }
+			$before = $this->renderCount();
+			$url = $this->origin . '/index.php?title=' . wfUrlencode(
+				\MediaWiki\Title\Title::newFromText($name)->getPrefixedDBkey());
+			curl_setopt($curl, CURLOPT_URL, $url);
+			$response = curl_exec($curl);
+			$info = curl_getinfo($curl);
+			check(is_string($response) && $info['http_code'] === 200, 'Actual Vector HTTP 200: ' . $kind . '/' . $mode);
+			$headers = substr($response, 0, $info['header_size']);
+			$body = substr($response, $info['header_size']);
+			check(str_contains($body, 'skin-vector') && $this->has($body, $required) &&
+				!str_contains($body, 'wk-graph-navigation-unavailable') &&
+				preg_match('/"wgRevisionId":' . $revision . '(?:,|})/', $body) === 1,
+				'Same real saved page and readable content: ' . $kind . '/' . $mode);
+			$deadline = hrtime(true) + 1000000000;
+			do {
+				clearstatcache(true, $resource);
+				if (is_file($resource)) { break; }
+				usleep(1000);
+			} while (hrtime(true) < $deadline);
+			check(is_file($resource), 'Completed actual HTTP request instrumentation');
+			$res = json_decode(file_get_contents($resource), true, 32, JSON_THROW_ON_ERROR);
+			$renders = $this->renderCount() - $before;
+			$reviewed = in_array($mode, ['reviewed', 'reviewed-shared'], true);
+			$cache = preg_match('/^X-Wikidebates-Graph-Html-Cache:\s*(\S+)/mi', $headers, $m) ? $m[1] : '';
+			if ($fill) {
+				same(1, $renders, 'Real skin rendering for a cold full file');
+				same(0, $res['native_loads'], 'No native file served on cold creation');
+				if ($reviewed) { same('MISS', $cache, 'Reviewed full HTML file creation'); }
+			} elseif ($mode === 'native') {
+				same(1, $res['native_loads'], 'Actual native HTMLFileCache::loadFromFileCache');
+				same(0, $renders, 'Native file HIT skips skin rendering');
+				same('', $cache, 'No reviewed cache masquerading as native');
+				check(is_string($res['native_path']) && str_starts_with($res['native_path'], $this->state . '/legacy/') &&
+					is_file($res['native_path']), 'Actual native file from isolated legacy directory');
+				same(hash_file('sha256', $res['native_path']), hash('sha256', $body),
+					'Actual native readfile response equals the original file');
+			} elseif ($reviewed) {
+				same('HIT', $cache, 'Actual reviewed full HTML file HIT');
+				same(0, $res['native_loads'], 'Reviewed response never uses native comparator');
+				same(0, $renders, 'Reviewed file HIT skips skin rendering');
+				check(!in_array($revision, $res['parser_hits'], true), 'Reviewed HIT skips target ParserCache');
+			} else {
+				same(0, $res['native_loads'], 'Parser path never loads native file');
+				check(!in_array($cache, ['HIT', 'MISS'], true), 'Parser path neither publishes nor serves reviewed file');
+				same(1, $renders, 'Normal real skin rendering');
+				check(in_array($revision, $res['parser_hits'], true), 'Actual target native ParserCache HIT');
+			}
+			$row = ['language' => $this->language, 'kind' => $kind, 'revision' => $revision,
+				'mode' => $mode, 'round' => $round, 'fill' => $fill,
+				'ttfb_ms' => 1000 * $info['starttransfer_time'], 'http_ms' => 1000 * $info['total_time'],
+				'php_wall_ms' => $res['wall_ms'], 'cpu_us' => $res['cpu_us'], 'peak_bytes' => $res['peak_bytes'],
+				'sql_attempts' => $res['sql_attempts'], 'native_loads' => $res['native_loads'],
+				'parser_hit' => in_array($revision, $res['parser_hits'], true),
+				'renders' => $renders, 'response_bytes' => strlen($body), 'file_state' => $cache];
+			echo 'WD_NATIVE_VECTOR_SAMPLE=' . json_encode($row, JSON_THROW_ON_ERROR) . "\n";
+			return ['hash' => hash('sha256', $body), 'native_path' => $res['native_path']];
+		};
+		try {
+			foreach ($targets as $target) {
+				// Generate both actual file formats through their real HTTP
+				// producers. Never seed a synthetic file or call readfile ourselves.
+				$sample($target, 'native', true, -2);
+				$nativeOriginal = $sample($target, 'native', false, -1);
+				$sample($target, 'reviewed', true, -2);
+				$reviewedOriginal = $sample($target, 'reviewed', false, -1);
+				$sample($target, 'parser', false, -1);
+				$sample($target, 'reviewed-shared', false, -1);
+				$base = ['native', 'reviewed', 'reviewed-shared', 'parser'];
+				for ($round = 0; $round < 100; $round++) {
+					$order = $round % 8 >= 4 ? array_reverse($base) : $base;
+					$shift = $round % 4;
+					$order = array_merge(array_slice($order, $shift), array_slice($order, 0, $shift));
+					foreach ($order as $mode) {
+						$actual = $sample($target, $mode, false, $round);
+						if ($mode === 'native') {
+							same($nativeOriginal, $actual, 'Same unchanged native cached response');
+						} elseif ($mode !== 'parser') {
+							same($reviewedOriginal['hash'], $actual['hash'], 'Same reviewed file with switch on/off');
+						}
+					}
+				}
+			}
+			echo "WD_NATIVE_VECTOR_BASELINE=PASS\n";
+		} finally {
+			curl_close($curl);
+			$configure('reviewed');
+			foreach ([$allow, $profile] as $path) {
+				if (is_file($path)) { unlink($path); }
+			}
+		}
+	}
+
