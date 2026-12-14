@@ -406,3 +406,33 @@ determinism, required check union/provenance conflicts, exact combined
 tree, and rejection of altered or stale manifests. Full original
 coordinator CI remains required. The coordinator's current reconciliation
 path is unchanged.
+
+
+### Combined draft creation and recovery (development only)
+
+The draft-only BatchCandidateStore uses the existing coordinator API.
+It stores the canonical manifest in the immutable candidate commit
+message, verifies the exact single parent and complete combined tree,
+and binds the branch, PR, bot and repository identities. A PR body
+is not trusted metadata. The caller must independently own the slot
+and provide a fresh source/policy verifier; the adapter cannot issue
+that authorization. It rereads Farm main around the verifier and
+before creating a ref or PR. This is not a distributed atomic lock.
+
+A deterministic existing draft is reused without writes. An orphan ref
+after interruption is checked before creating the missing draft, and
+an ambiguous PR response is recovered by the next pass from fresh
+read observations, not replayed within the same request. Duplicate,
+foreign, closed or non-draft candidates, wrong parents/tree/manifest,
+and stale base/policy are refused. No successful status or merge is
+written. The adapter is not yet invoked by the coordinator. Before
+activation, wire real policy/slot/source verification, inventory and
+expiry handling, combined workflow provenance and all-members merge
+recovery. Exercise real GitHub API behavior in a reviewed integration
+test, including exact commit-message round trip and lost responses.
+
+Local evidence: 20/20 methods passed (12 existing planning and eight
+new candidate-store tests). Temporary Git repositories are real; the
+API, authorization callback and reconstructed scheduling subset are
+fixtures, not end-to-end live GitHub execution. Source and test blobs
+match the locally executed files. Full CI is still required.
