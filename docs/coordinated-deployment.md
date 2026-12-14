@@ -436,3 +436,33 @@ new candidate-store tests). Temporary Git repositories are real; the
 API, authorization callback and reconstructed scheduling subset are
 fixtures, not end-to-end live GitHub execution. Source and test blobs
 match the locally executed files. Full CI is still required.
+
+
+### Combined CI and partial merge review (development only)
+
+BatchReviewer observes a combined candidate and all its source PRs
+using existing coordinator verifiers. It requires the caller's fresh
+Farm rules and slot/expiry check, strict active source rules, exact
+source identities, preserved pin ancestry and the exact Farm synthetic
+merge tree. It asks the existing Farm CI verifier for the union of
+required checks on the combined PR, with the additional repository
+provenance check. It rereads Farm and each source after CI verification
+and checks the slot again; an observed change causes a failed review.
+
+The result distinguishes awaiting_sources, partially_merged, and
+all_sources_merged. Even the last phase is only a read observation,
+not a grant, a distributed lock, or permission to publish. A missing
+check, superseded source, closed unmerged PR, policy change or
+unavailable read produces no observation. No status, gate, closure or
+merge is written by this module. A future mutating caller must implement
+fresh slot admission, competing grant withdrawal, bounded expiry and
+durable recovery, and reverify before every mutation. On partial
+failure it must withdraw affected grants before releasing the slot;
+an ambiguous write must stop rather than be replayed.
+
+Local evidence: 11/11 new review unit tests passed using the exact
+source and test blobs and simulated coordinator/store/slot callbacks.
+Full Farm checkout was unavailable locally (GitHub DNS resolution
+failed). This is not a test of live CI provenance or distributed
+reconciliation. Full original coordinator CI and integration remain
+required. The production reconciliation path is unchanged.
