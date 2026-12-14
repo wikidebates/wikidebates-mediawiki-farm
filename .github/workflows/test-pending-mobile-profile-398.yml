@@ -24,7 +24,7 @@
 						"persist-credentials": false,
 						"submodules": false,
 						"ref": "${{ github.sha }}",
-						"fetch-depth": 2
+						"fetch-depth": 3
 					}
 				},
 				{
@@ -38,7 +38,7 @@
 				},
 				{
 					"name": "Pin disposable Farm and Core test sources",
-					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\ncheckout_exact skins/MinervaNeue https://github.com/wikidebates/MinervaNeue.git \"$(git ls-tree HEAD skins/MinervaNeue | awk '{print $3}')\"\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ntest \"$(git rev-parse HEAD)\" = \"$GITHUB_SHA\"\ntest \"$(git rev-parse HEAD^)\" = \"d6c9ca9725a21dbcb97c7c535fa5f1c8eac36a24\"\ntest \"$(git diff --name-only HEAD^ HEAD)\" = \".github/workflows/test-pending-mobile-profile-398.yml\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"d2ee0c44e8101b0f8e7ca57fbf1e8427a59694c6\"\ntest \"$(git -C extensions/Wikidebates hash-object maintenance/inspectPendingMobileProfile.php)\" = \"bb4b2e3082beabc5c538e9dec1338e84c39f4210\"\ntest ! -e LocalSettings.php"
+					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\ncheckout_exact() {\n\tlocal path=\"$1\" url=\"$2\" sha=\"$3\"\n\t[[ \"$sha\" =~ ^[0-9a-f]{40}$ ]]\n\tgit init --quiet \"$path\"\n\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$sha\"\n\tgit -C \"$path\" checkout --quiet --detach FETCH_HEAD\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$sha\"\n\tprintf '%s: %s\\n' \"$path\" \"$sha\"\n}\ncheckout_exact skins/Vector https://github.com/wikidebates/wikidebates-mediawiki-vector.git \"$(git ls-tree HEAD skins/Vector | awk '{print $3}')\"\ncheckout_exact skins/MinervaNeue https://github.com/wikidebates/MinervaNeue.git \"$(git ls-tree HEAD skins/MinervaNeue | awk '{print $3}')\"\ncheckout_exact extensions/MobileFrontend https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git \"$(git ls-tree HEAD extensions/MobileFrontend | awk '{print $3}')\"\ntest \"$(git rev-parse HEAD)\" = \"$GITHUB_SHA\"\ntest \"$(git rev-parse HEAD~2)\" = \"d6c9ca9725a21dbcb97c7c535fa5f1c8eac36a24\"\ntest \"$(git rev-parse HEAD^)\" = \"2b61988a495765163e74952a1d2ce308ec659001\"\ntest \"$(git diff --name-only HEAD^ HEAD)\" = \".github/workflows/test-pending-mobile-profile-398.yml\"\ncheckout_exact extensions/Wikidebates https://github.com/wikidebates/wikidebates-core.git \"1f59edc340417d325c499c1b784078c1663bcc3d\"\ntest \"$(git -C extensions/Wikidebates hash-object maintenance/inspectPendingMobileProfile.php)\" = \"bb4b2e3082beabc5c538e9dec1338e84c39f4210\"\ntest ! -e LocalSettings.php"
 				},
 				{
 					"name": "Install exact farm Composer dependencies",
@@ -49,7 +49,7 @@
 					"env": {
 						"WD_TEST_DISPOSABLE_PROFILE": "1"
 					},
-					"run": "set -euo pipefail\nexport MW_INSTALL_PATH=\"$PWD\"\nphp -l extensions/Wikidebates/maintenance/inspectPendingMobileProfile.php\nphp -l extensions/Wikidebates/tests/pendingMobileProfile.php\nfor lang in fr en; do\n\tphp extensions/Wikidebates/tests/pendingMobileProfile.php \"$lang\" | tee \"$RUNNER_TEMP/pending-mobile-profile-$lang.log\"\n\tgrep -Fxq WD_PENDING_MOBILE_PROFILE_REAL_BOOTSTRAP=PASS \"$RUNNER_TEMP/pending-mobile-profile-$lang.log\"\ndone"
+					"run": "set -euo pipefail\nexport MW_INSTALL_PATH=\"$PWD\"\nphp -l extensions/Wikidebates/maintenance/inspectPendingMobileProfile.php\nphp -l extensions/Wikidebates/tests/pendingMobileProfile.php\nfailed=0\nfor lang in fr en; do\n\tif ! php extensions/Wikidebates/tests/pendingMobileProfile.php \"$lang\" 2>&1 | tee \"$RUNNER_TEMP/pending-mobile-profile-$lang.log\"; then\n\t\tfailed=1\n\telif ! grep -Fxq WD_PENDING_MOBILE_PROFILE_REAL_BOOTSTRAP=PASS \"$RUNNER_TEMP/pending-mobile-profile-$lang.log\"; then\n\t\tfailed=1\n\tfi\ndone\nexit \"$failed\""
 				}
 			]
 		}
