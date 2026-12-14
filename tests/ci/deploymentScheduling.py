@@ -161,6 +161,10 @@ class QueueEntry:
 	waiting_since: datetime
 	reserved_since: datetime | None
 	expires_at: datetime | None
+	ordinary: bool = False
+
+	def key(self):
+		return ("farm" if self.ordinary else self.coordinator.component.slug, self.source["number"])
 
 	def expired(self, now):
 		return self.expires_at is not None and now >= self.expires_at
@@ -168,9 +172,9 @@ class QueueEntry:
 	def order(self, now):
 		# Every expired candidate competes by its last admitted turn, whether
 		# its source has merged or not. A renewed turn moves it to the tail.
-		phase = 0 if self.current and not self.expired(now) else 1
+		phase = 0 if self.reserved_since is not None and not self.expired(now) else 1
 		age = self.reserved_since if phase == 0 else self.waiting_since
-		return phase, age, self.coordinator.component.slug, self.source["number"]
+		return phase, age, *self.key()
 
 
 def queue_entry(coordinator, source, candidates, farm_base, identity, now, reservation=None):
@@ -215,6 +219,44 @@ def queue_entry(coordinator, source, candidates, farm_base, identity, now, reser
 		waiting, reserved, reserved + RESERVATION if reserved else None)
 
 
+def ordinary_entry(coordinator, pr, now, reservation):
+	"""An ordinary PR has a turn only after a bot-owned marker is observed.
+
+	An arbitrary creation date cannot reserve the shared slot. A marker is
+	read from the exact head; a changed head is a new validation input.
+	"""
+	created = timestamp(pr["created_at"])
+	if created > now:
+		raise ValueError("Future Farm PR timestamp")
+	mark = reservation(pr)
+	if mark is not None and (not isinstance(mark, datetime) or mark.tzinfo is None or
+			mark < created or mark > now):
+		raise ValueError("Invalid ordinary reservation timestamp")
+	return QueueEntry(coordinator, pr, (), pr, mark or created, mark,
+		mark + RESERVATION if mark is not None else None, True)
+
+
+def require_distinct_farm_heads(prs):
+	"""Commit statuses are not PR-scoped; refuse an ambiguous live inventory.
+
+	Do not grant one PR a success that would also release another PR. The
+	merge ref is included because a status can be attached there as well.
+	"""
+	owners = {}
+	numbers = set()
+	for pr in prs:
+		number = pr["number"]
+		if number in numbers:
+			raise ValueError("Duplicate Farm PR inventory")
+		numbers.add(number)
+		for sha in {pr["head"]["sha"], pr.get("merge_commit_sha")} - {None}:
+			if type(sha) is not str or not SHA.fullmatch(sha):
+				raise ValueError("Invalid Farm PR commit identity")
+			if sha in owners and owners[sha] != number:
+				raise ValueError("Farm PRs share a status commit; inspect before admission")
+			owners[sha] = number
+
+
 def choose_entry(entries, now, eligible):
 	"""Return at most one owner. A blocked source cannot prevent inspecting peers.
 
@@ -228,15 +270,19 @@ def choose_entry(entries, now, eligible):
 	return None
 
 
-def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, superseded):
-	"""One active coordinated release per pass, across all enabled components.
+def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, superseded,
+		*, ordinary=(), farm_coordinator=None, peers=()):
+	"""One release slot per pass across all configured participants.
 
 	The queue is reconstructed from durable GitHub PRs. Before admitting the
 	owner, withdraw competing known candidate grants. A transport/permission
 	failure during planning or withdrawal stops admission, never fails open.
-	This intentionally does not change ordinary Farm PR merge policy.
+	Ordinary PRs share admission but keep their existing merge policy.
 	"""
 	entries, obsolete = [], []
+	if farm_coordinator is not None:
+		require_distinct_farm_heads([*ordinary, *(pr for groups in managed.values()
+			for candidates in groups.values() for pr in candidates)])
 	for coordinator in coordinators:
 		old = managed[coordinator.component.slug]
 		sources = {pr["number"]: pr for pr in coordinator.open_prs(coordinator.repo)}
@@ -250,12 +296,20 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 			entries.append(queue_entry(coordinator, source, candidates, farm_base, identity, now,
 				coordinator.queue_reservation))
 
+	if farm_coordinator is not None:
+		for pr in ordinary:
+			if farm_coordinator.ordinary_queue_allowed(pr, farm_base):
+				entries.append(ordinary_entry(farm_coordinator, pr, now, farm_coordinator.queue_reservation))
+
 	reasons, discarded = {}, set()
 
 	def eligible(entry, expired):
-		key = (entry.coordinator.component.slug, entry.source["number"])
+		key = entry.key()
 		try:
-			entry.coordinator.queue_eligible(entry, farm_base, expired)
+			if entry.ordinary:
+				farm_coordinator.ordinary_queue_eligible(entry, farm_base, peers, expired)
+			else:
+				entry.coordinator.queue_eligible(entry, farm_base, expired)
 			return True
 		except superseded as error:
 			discarded.add(key)
@@ -270,18 +324,31 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 	for coordinator, candidate in obsolete:
 		coordinator.close(candidate)
 	for entry in entries:
-		if entry is owner:
+		if entry is owner or entry.ordinary:
 			continue
-		key = (entry.coordinator.component.slug, entry.source["number"])
+		key = entry.key()
 		if key not in discarded and entry.candidates:
 			entry.coordinator.defer_queue(entry, farm_base, reasons.get(key, "Waiting for the coordinated delivery slot"))
+	if farm_coordinator is not None:
+		for pr in ordinary:
+			if owner is not None and owner.ordinary and owner.source["number"] == pr["number"]:
+				continue
+			farm_coordinator.defer_ordinary(pr, farm_base,
+				reasons.get(("farm", pr["number"]), "Waiting for the shared delivery slot"))
 	if owner is not None:
-		if owner.expired(now):
-			# Persist only a scheduling turn, after exact CI eligibility and
-			# withdrawal of competing grants. An uncertain write stops here.
-			owner.coordinator.renew_queue(owner, farm_base)
-		owner.coordinator.reconcile_core(owner.source["number"], owner.candidates,
-			expected_head=owner.source["head"]["sha"], expected_farm_base=farm_base)
+		if owner.ordinary:
+			# An ordinary PR is never automatically merged except through the
+			# existing explicitly identified MediaWiki patch-release path.
+			if owner.reserved_since is None or owner.expired(now):
+				farm_coordinator.reserve_ordinary(owner, farm_base, peers)
+			farm_coordinator.reconcile_ordinary_slot(owner, farm_base, peers)
+		else:
+			if owner.expired(now):
+				# Persist only a scheduling turn, after exact CI eligibility and
+				# withdrawal of competing grants. An uncertain write stops here.
+				owner.coordinator.renew_queue(owner, farm_base)
+			owner.coordinator.reconcile_core(owner.source["number"], owner.candidates,
+				expected_head=owner.source["head"]["sha"], expected_farm_base=farm_base)
 	print(f"Delivery queue: entries={len(entries)}, deferred={len(entries) - int(owner is not None)}, "
-		f"owner={owner.coordinator.component.slug + ':' + str(owner.source['number']) if owner else 'none'}")
+		f"owner={':'.join(map(str, owner.key())) if owner else 'none'}")
 	return owner is not None

@@ -7,6 +7,8 @@
 				"tests/ci/testDeploymentCoordinator.py",
 				"tests/ci/deploymentScheduling.py",
 				"tests/ci/testDeploymentScheduling.py",
+				"tests/ci/testDeploymentSharedDelivery.py",
+				"tests/ci/testDeploymentOrdinaryAdmission.py",
 				".github/workflows/deployment-coordinator.yml",
 				".github/workflows/deployment-coordinator-tests.yml",
 				"docs/coordinated-deployment.md"
@@ -21,6 +23,8 @@
 				"tests/ci/testDeploymentCoordinator.py",
 				"tests/ci/deploymentScheduling.py",
 				"tests/ci/testDeploymentScheduling.py",
+				"tests/ci/testDeploymentSharedDelivery.py",
+				"tests/ci/testDeploymentOrdinaryAdmission.py",
 				".github/workflows/deployment-coordinator.yml",
 				".github/workflows/deployment-coordinator-tests.yml",
 				"docs/coordinated-deployment.md"
@@ -36,14 +40,14 @@
 			"timeout-minutes": 5,
 			"steps": [
 				{
-					"uses": "actions/checkout@v5",
+					"uses": "actions/checkout@v7.0.1",
 					"with": {
 						"persist-credentials": false,
 						"submodules": false
 					}
 				},
 				{
-					"run": "python3 -m py_compile tests/ci/deploymentCoordinator.py tests/ci/deploymentScheduling.py tests/ci/testDeploymentCoordinator.py tests/ci/testDeploymentScheduling.py\npython3 -m unittest discover -s tests/ci -p 'testDeployment*.py' -v"
+					"run": "python3 -m py_compile tests/ci/deploymentCoordinator.py tests/ci/deploymentScheduling.py tests/ci/testDeploymentCoordinator.py tests/ci/testDeploymentScheduling.py tests/ci/testDeploymentSharedDelivery.py tests/ci/testDeploymentOrdinaryAdmission.py\npython3 -m unittest discover -s tests/ci -p 'testDeployment*.py' -v"
 				}
 			]
 		}

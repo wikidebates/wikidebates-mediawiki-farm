@@ -455,9 +455,12 @@ class Coordinator:
 		self.api.note_candidate(created=True)
 		return pr
 
-	def farm_tests(self, pr, merge, checks_required=None):
+	def farm_tests(self, pr, merge, checks_required=None, *, ordinary=False):
 		head = pr["head"]["sha"]
 		allowed = {head, merge}
+		expected_head_repo = repo_name(pr["head"].get("repo")) if ordinary else FARM
+		if not expected_head_repo:
+			raise Blocked("Missing workflow head repository identity")
 		all_checks = {}
 		for sha in allowed:
 			for check in self.api.pages(FARM, f"/commits/{sha}/check-runs?filter=latest", "check_runs"):
@@ -480,7 +483,8 @@ class Coordinator:
 			run = runs[match[1]]
 			if (run["event"] != "pull_request" or run["head_sha"] not in allowed
 					or run["head_branch"] != pr["head"]["ref"]
-					or repo_name(run.get("head_repository")) != FARM
+					or repo_name(run.get("head_repository")) != expected_head_repo
+					or (ordinary and repo_name(run.get("repository")) != FARM)
 					or run["path"].split("@")[0] != ".github/workflows/" + workflow):
 				raise Blocked("Unexpected workflow provenance: " + name)
 			if check["status"] != "completed" or run["status"] != "completed":
@@ -721,26 +725,106 @@ class Coordinator:
 			raise Blocked("Automatic MediaWiki candidate changed")
 		self.farm_tests(pr, merge, PATCH_RELEASE_CHECKS)
 
-	def ordinary_farm(self, pr, peers=()):
-		# The gate is branch-wide. Ordinary Farm PRs are not coordinated, but
-		# must never introduce an unmerged Core pin, even if created manually.
+	def ordinary_queue_allowed(self, pr, farm_base):
+		return (pr["state"] == "open" and not pr.get("draft") and pr["base"]["ref"] == "main"
+			and pr["base"]["sha"] == farm_base and bool(repo_name(pr["head"].get("repo")))
+			and not pr["head"]["ref"].startswith(RESERVED_PREFIX))
+
+	def same_ordinary_snapshot(self, snapshot, live):
+		return (live["number"] == snapshot["number"] and live["head"]["sha"] == snapshot["head"]["sha"]
+			and live["head"]["ref"] == snapshot["head"]["ref"]
+			and repo_name(live["head"].get("repo")) == repo_name(snapshot["head"].get("repo"))
+			and live["base"]["ref"] == snapshot["base"]["ref"] and live["base"]["sha"] == snapshot["base"]["sha"]
+			and live.get("merge_commit_sha") == snapshot.get("merge_commit_sha"))
+
+	def ordinary_live(self, snapshot, farm_base):
+		pr = self.pr(FARM, snapshot["number"])
+		if (not self.ordinary_queue_allowed(pr, farm_base) or not self.same_ordinary_snapshot(snapshot, pr)
+				or self.main(FARM) != farm_base):
+			raise Blocked("Ordinary Farm PR or main changed during queue selection")
+		return pr
+
+	def ordinary_tree(self, pr, base, peers):
+		# Retain the original exact merge and registered gitlink checks.
+		merge = self.exact_pr_merge(FARM, pr, base)
+		if pr["head"]["ref"].startswith(RESERVED_PREFIX):
+			raise Blocked("Reserved deployment branch is not an ordinary Farm PR")
+		for coordinator in (self, *peers):
+			pin = coordinator.pin(merge)
+			if pin != coordinator.pin(base) and not coordinator.ancestor(
+					coordinator.repo, pin, coordinator.main(coordinator.repo)):
+				raise Blocked("Gitlink not reachable from main: " + coordinator.pin_path)
+		return merge
+
+	def ordinary_queue_eligible(self, entry, farm_base, peers, expired):
+		pr = self.ordinary_live(entry.source, farm_base)
+		merge = self.ordinary_tree(pr, farm_base, peers)
+		if pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX):
+			self.verify_patch_release(pr, farm_base, merge)
+		elif expired:
+			# A first bounded turn can protect an ongoing CI campaign. A new
+			# turn after expiry is available only with fresh exact baseline CI.
+			self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
+		return pr
+
+	def reserve_ordinary(self, entry, farm_base, peers):
+		try:
+			pr = self.ordinary_queue_eligible(entry, farm_base, peers, entry.reserved_since is not None)
+		except Blocked as error:
+			raise RuntimeError("Ordinary Farm candidate changed before reservation") from error
+		observed = self.queue_reservation(pr)
+		if observed != entry.reserved_since:
+			raise RuntimeError("Ordinary reservation changed")
+		now = datetime.now(timezone.utc)
+		minimum = scheduling.timestamp(pr["created_at"]) if observed is None else observed + scheduling.RESERVATION
+		if now < minimum or self.main(FARM) != farm_base:
+			raise RuntimeError("Ordinary reservation has not expired or Farm main changed")
+		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
+		try:
+			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
+			if mark is None or mark < minimum or mark > datetime.now(timezone.utc):
+				raise ValueError("Invalid ordinary reservation receipt")
+		except (ValueError, KeyError, TypeError, AttributeError):
+			raise scheduling.AmbiguousWrite("Unverified ordinary reservation; reconcile before another write") from None
+
+	def defer_ordinary(self, snapshot, farm_base, reason):
+		# Stale base refs cannot merge under the existing strict rules. A
+		# current draft can become ready: hold its old grants too.
+		if snapshot["base"]["ref"] != "main" or snapshot["base"]["sha"] != farm_base:
+			return
+		pr = self.pr(FARM, snapshot["number"])
+		if pr["state"] != "open":
+			return
+		if not self.same_ordinary_snapshot(snapshot, pr):
+			raise RuntimeError("Competing ordinary PR changed before withdrawal")
+		print(f"Farm #{pr['number']} deferred: {reason}")
+		self.gate(FARM, pr, FARM_GATE, "pending", "Waiting for the shared delivery slot")
+
+	def reconcile_ordinary_slot(self, entry, farm_base, peers):
+		try:
+			pr = self.ordinary_live(entry.source, farm_base)
+		except Blocked as error:
+			raise RuntimeError("Ordinary Farm candidate changed before admission") from error
+		self.ordinary_farm(pr, peers, queued_base=farm_base)
+
+	def ordinary_farm(self, pr, peers=(), *, queued_base=None):
+		# The gate is branch-wide. Ordinary PRs retain their original merge
+		# policy; only the automatic MediaWiki patch-release path may merge.
 		try:
 			base = self.main(FARM)
-			merge = self.exact_pr_merge(FARM, pr, base)
-			# Reserved branches can never be treated as ordinary releases.
-			if pr["head"]["ref"].startswith(RESERVED_PREFIX):
-				raise Blocked("Reserved deployment branch is not an ordinary Farm PR")
-			for coordinator in (self, *peers):
-				pin = coordinator.pin(merge)
-				if pin != coordinator.pin(base) and not coordinator.ancestor(
-						coordinator.repo, pin, coordinator.main(coordinator.repo)):
-					raise Blocked("Gitlink not reachable from main: " + coordinator.pin_path)
+			if queued_base is not None and (base != queued_base or not self.ordinary_queue_allowed(pr, base)):
+				raise Blocked("Ordinary Farm PR or main changed after queue selection")
+			merge = self.ordinary_tree(pr, base, peers)
 			patch_release = pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX)
 			if patch_release:
 				self.verify_patch_release(pr, base, merge)
+			elif queued_base is not None:
+				self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
 			live = self.pr(FARM, pr["number"])
 			if (self.main(FARM) != base or live["state"] != "open" or live["head"]["sha"] != pr["head"]["sha"]
-					or live.get("merge_commit_sha") != merge or (patch_release and live.get("draft"))):
+					or live.get("merge_commit_sha") != merge or (patch_release and live.get("draft"))
+					or (queued_base is not None and (not self.ordinary_queue_allowed(live, base)
+						or not self.same_ordinary_snapshot(pr, live)))):
 				raise Blocked("Farm PR or main changed")
 			self.gate(FARM, pr, FARM_GATE, "success",
 				"Exact automatic MediaWiki release passed all checks" if patch_release else "Ordinary Farm PR: coordinated pins are safe",
@@ -845,30 +929,28 @@ class Coordinator:
 						break
 			if owner is None:
 				ordinary.append(pr)
-		errors = []
-		active = tuple(c for c in coordinators if c.mode == "active")
-		if active:
+		if self.mode == "active":
 			try:
-				for c in active:
-					if c is not self:
+				for c in peers:
+					if c.mode == "active":
 						c.verify_rules()
-				scheduling.reconcile_active(active, managed, self.main(FARM), candidate_identity,
-					datetime.now(timezone.utc), Blocked, Superseded)
+					elif c.component.slug == "minerva":
+						c.verify_rules(require_gate=False)
+				scheduling.reconcile_active(coordinators, managed, self.main(FARM), candidate_identity,
+					datetime.now(timezone.utc), Blocked, Superseded, ordinary=ordinary, farm_coordinator=self, peers=peers)
 			except (RuntimeError, KeyError, ValueError, urllib.error.URLError, TimeoutError) as error:
-				print(f"Coordinated delivery queue: {error}", file=sys.stderr)
+				print(f"Shared delivery queue: {error}", file=sys.stderr)
 				return 1
+			return 0
+		# Standalone pilot mode preserves its previous non-merging behavior.
+		errors = []
 		for c in coordinators:
-			if c.mode == "active":
-				continue
 			try:
 				if c.component.slug == "minerva":
-					# Pilot verifies existing strict source CI, before requiring the App gate.
 					c.verify_rules(require_gate=False)
 				errors.extend(c.reconcile_component(managed[c.component.slug]))
 			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
 				errors.append(f"{c.repo}: {error}")
-		if self.mode == "active":
-			errors.extend(self.reconcile_ordinary(ordinary, peers))
 		for error in errors:
 			print(error, file=sys.stderr)
 		return 1 if errors else 0

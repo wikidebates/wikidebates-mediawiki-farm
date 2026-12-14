@@ -263,3 +263,73 @@ coordinator CI remains required. This improves fairness for active managed
 components only. Ordinary Farm and pilot admissions, manual merges, compatible
 batching, reusable validation evidence and measured production gains remain
 open. No claim of universal starvation freedom or cross-tree CI reuse.
+
+
+### One shared slot for ordinary Farm PRs and coordinated components
+
+In active mode the same admission planner now includes ordinary Farm PRs
+and the configured pilot peers, rather than running a separate ordinary and
+pilot reconciliation after the coordinated slot. Standalone pilot mode
+retains its previous behavior. No new automatic merge permission is added:
+ordinary PRs remain manually merged through the normal protected path;
+only the existing explicitly identified automatic MediaWiki patch-release
+path may merge automatically, with its original full check inventory.
+
+An ordinary PR must be open, non-draft, have the current base and pass the
+existing exact merge-tree and registered gitlink checks to obtain its first
+bounded turn. Its first turn may protect an ongoing CI campaign, but a
+successful deployment-ready status requires fresh exact Farm baseline CI.
+After expiry it cannot reserve another turn without that CI proof. The
+existing 45-minute duration remains provisional. The scheduler records a
+turn using the same bot-owned non-required pending scheduling marker on the
+exact PR head, with the original PR creation time used before its first
+turn. An updated ordinary head is a new validation input and must obtain its
+own marker; a PR-level history across changed ordinary heads is not yet
+implemented. No old CI result is transferred to a different tree.
+
+The planner compares all observed Farm head and merge commit identities
+before admission: commit statuses are not PR-scoped, so two open PRs sharing
+a status commit cause a conservative stop for inspection rather than
+releasing both. Competing observed current-base gates, including a draft
+that could become ready, are held before admitting the selected slot.
+Stale base snapshots are skipped under the strict branch protection, not
+rebased automatically. Identity drift or an ambiguous write stops admission.
+The ordinary baseline provenance also binds the workflow run to the actual
+Farm repository and the exact head repository; a fork cannot supply a
+different workflow or satisfy a managed component check. All original
+protected merge and gitlink rules remain. This is serialized admission, not
+an atomic distributed lock against an external concurrent PR creation or
+merge; existing grants, manual races, and ambiguous live inventories still
+require observation. The additional status reads and holds must be measured
+rather than presumed cheaper.
+
+Local development evidence: the exact previous scheduling source/tests
+were restored by Git blob identity; the updated helper and both scheduling
+suites passed 32 methods as non-root (24 previous, eight new). Nine targeted
+methods of the changed Coordinator passed in an isolated harness with the
+exact changed ordinary methods, Farm CI verifier and run dispatch body;
+API, rules and unrelated dependencies are fixtures, not a full historical
+checkout or an end-to-end admission. Tests include ordinary/managed
+competition, expiry, draft/stale rejection, shared commit ambiguity,
+uncertain marker/hold, fork provenance and pilot routing. The three
+previous public checks for 8ddab024 passed, including 69 coordinator
+methods in run 49336620110. That validation does not certify this new code
+or the new Farm base. The PR must pass the complete public checks and
+the real deployment-ready gate before merge.
+
+Observation: after the previously validated candidate was marked ready,
+Farm main advanced from 744d112c to c3d17163. At the latter observation
+there were 63 open Farm PRs: 55 ordinary with old base (47 ready, eight
+draft), one ordinary current, five managed current and two managed old;
+no shared status commit was observed. The old coordinator run
+49337833580 reported 173 API requests, 56 immutable cache hits, and
+zero ordinary PRs considered (58 draft/stale). This is evidence of the
+current problem, not an after-rollout performance measurement. The new
+ordinary admission work and base synchronization are combined in one
+candidate rather than launching a separate validation campaign.
+
+Farm main then advanced again to 15970ca0. The two coordinator workflows
+had independently received actions/checkout@v7.0.1 in the meantime.
+Only that upstream workflow change is merged with the expanded test
+inventory; the new checkout version is preserved. No production success
+or previous CI result is inferred for the combined tree.
