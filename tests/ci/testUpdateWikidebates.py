@@ -132,6 +132,37 @@ class Admission(unittest.TestCase):
 			("includes/config-schema.php", "100644", "100644"), ("docs/schema.md", "100644", "100644")]), ["sql/tables.sql"])
 		self.assertEqual(M["migration_paths"]([(".gitmodules", "100644", "100644")]), [".gitmodules"])
 
+	def test_observation_schema_admission_only_for_exact_core_delta(self):
+		d = M["D"]
+		core = M["CORE"]
+		blobs = d["OBSERVATION_SCHEMA_BLOBS"]
+		def addition(path, sha, mode="100644"):
+			return (":000000 " + mode + " " + "0" * 40 + " " + sha + " A\0" + path + "\0").encode()
+		raw = b"".join(addition(path, sha) for path, sha in blobs.items())
+		entries = d["changes"](raw)
+		check = M["migration_paths"]
+		self.assertEqual(check(entries, component=core, raw=raw), [])
+		self.assertEqual(set(check(entries)), set(blobs))
+		self.assertEqual(set(check(entries, component=core)), set(blobs))
+		self.assertEqual(set(check(entries, raw=raw)), set(blobs))
+		self.assertEqual(set(check(entries, component="extensions/Other", raw=raw)), set(blobs))
+		self.assertFalse(M["static_release"]([(core, "160000", "160000")], entries, {core}))
+		with self.assertRaises(RuntimeError):
+			check([], component=core, raw=raw)
+		path, sha = next(iter(blobs.items()))
+		for invalid in (raw.replace(sha.encode(), b"f" * 40),
+			raw.replace(sha.encode(), sha[:7].encode()),
+			raw.replace(addition(path, sha), addition(path, sha, "100755")),
+			raw.replace(addition(path, sha), addition(path, sha, "120000")),
+			raw.replace(addition(path, sha), b""),
+			raw + addition("sql/mysql/unrelated.sql", "1" * 40)):
+			self.assertTrue(check(d["changes"](invalid), component=core, raw=invalid))
+		# An admitted definition set does not authorize other migration paths.
+		vendor = raw + addition("vendor/other.php", "2" * 40)
+		self.assertEqual(check(d["changes"](vendor), component=core, raw=vendor), ["vendor/other.php"])
+		edit = (":100644 100644 " + sha + " " + "3" * 40 + " M\0" + path + "\0").encode()
+		self.assertEqual(check(d["changes"](edit), component=core, raw=edit), [path])
+
 	def test_version(self):
 		self.assertEqual(M["version"](b"define( 'MW_VERSION', '1.43.14' );"), "1.43.14")
 		with self.assertRaises(RuntimeError):
