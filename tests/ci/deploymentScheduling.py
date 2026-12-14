@@ -90,39 +90,60 @@ def git_tree_sha(entries):
 	return hashlib.sha1(f"tree {len(raw)}\0".encode("ascii") + raw, usedforsecurity=False).hexdigest()
 
 
-def expected_gitlink_tree(get_tree, base_tree, path, head):
-	"""Derive the exact whole tree after replacing precisely one existing gitlink.
+def expected_gitlinks_tree(get_tree, base_tree, replacements):
+	"""Prove the whole tree for one to three distinct existing gitlinks.
 
-	Only immutable, non-recursive tree objects are read. Check each Git object's
-	identity and completeness, then recompute every ancestor tree locally. A
-	matching resulting tree proves there are no other file/mode/gitlink changes.
-	This is source identity, not proof of CI success.
+	Replacements are ordered pairs, not a dict: duplicate paths must be
+	rejected, not silently overwritten. Shared ancestors are reconstructed
+	once. The result proves Git identity only; it is not CI or merge authority.
 	"""
-	parts = path.split("/")
-	if (not parts or any(not part or part in (".", "..") for part in parts)
-			or not SHA.fullmatch(base_tree) or not SHA.fullmatch(head)):
-		raise ValueError("Invalid gitlink replacement")
+	if (type(base_tree) is not str or not SHA.fullmatch(base_tree)
+			or type(replacements) not in (list, tuple) or not 1 <= len(replacements) <= 3):
+		raise ValueError("Invalid gitlink replacements")
+	targets = {}
+	for pair in replacements:
+		if type(pair) not in (list, tuple) or len(pair) != 2:
+			raise ValueError("Invalid gitlink replacement pair")
+		path, head = pair
+		if type(path) is not str or type(head) is not str or not SHA.fullmatch(head):
+			raise ValueError("Invalid gitlink replacement")
+		parts = tuple(path.split("/"))
+		if any(not part or part in (".", "..") or "\0" in part for part in parts):
+			raise ValueError("Invalid gitlink path")
+		if any(parts[:len(other)] == other or other[:len(parts)] == parts for other in targets):
+			raise ValueError("Duplicate or overlapping gitlink path")
+		targets[parts] = head
 
-	def replace(tree, index):
+	def replace(tree, pending):
 		data = get_tree(tree)
 		if (not isinstance(data, dict) or data.get("sha") != tree or data.get("truncated") is not False
 				or type(data.get("tree")) is not list or git_tree_sha(data["tree"]) != tree):
 			raise ValueError("Incomplete or unverified Git tree")
 		entries = [dict(entry) for entry in data["tree"]]
-		entry = next((entry for entry in entries if entry["path"] == parts[index]), None)
-		if entry is None:
-			raise ValueError("Missing gitlink path")
-		if index == len(parts) - 1:
-			if entry["mode"] != "160000" or entry["type"] != "commit":
-				raise ValueError("Not an existing gitlink")
-			entry["sha"] = head
-		else:
-			if entry["mode"] != "040000" or entry["type"] != "tree":
-				raise ValueError("Not an existing gitlink directory")
-			entry["sha"] = replace(entry["sha"], index + 1)
+		by_name = {entry["path"]: entry for entry in entries}
+		groups = {}
+		for parts, head in pending.items():
+			groups.setdefault(parts[0], {})[parts[1:]] = head
+		for name, group in groups.items():
+			entry = by_name.get(name)
+			if entry is None:
+				raise ValueError("Missing gitlink path")
+			if () in group:
+				if entry["mode"] != "160000" or entry["type"] != "commit":
+					raise ValueError("Not an existing gitlink")
+				entry["sha"] = group[()]
+			else:
+				if entry["mode"] != "040000" or entry["type"] != "tree":
+					raise ValueError("Not an existing gitlink directory")
+				entry["sha"] = replace(entry["sha"], group)
 		return git_tree_sha(entries)
 
-	return replace(base_tree, 0)
+	return replace(base_tree, targets)
+
+
+def expected_gitlink_tree(get_tree, base_tree, path, head):
+	"""Single-pin compatibility entry point; no change to CI authority."""
+	return expected_gitlinks_tree(get_tree, base_tree, [(path, head)])
 
 
 def timestamp(value):
@@ -271,7 +292,7 @@ def choose_entry(entries, now, eligible):
 
 
 def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, superseded,
-		*, ordinary=(), farm_coordinator=None, peers=()):
+		*, ordinary=(), farm_coordinator=None, peers=(), preview=None):
 	"""One release slot per pass across all configured participants.
 
 	The queue is reconstructed from durable GitHub PRs. Before admitting the
@@ -320,6 +341,10 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 		return False
 
 	owner = choose_entry(entries, now, eligible)
+	if preview is not None:
+		# Preview ends before ANY mutation, including holds and obsolete closes.
+		preview(tuple(entries), owner, now, eligible)
+		return owner is not None
 	# A single failed revocation must prevent issuing a competing success.
 	for coordinator, candidate in obsolete:
 		coordinator.close(candidate)

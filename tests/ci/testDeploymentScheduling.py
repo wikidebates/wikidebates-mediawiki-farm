@@ -151,6 +151,50 @@ class GitTreeTests(unittest.TestCase):
 				ds.expected_gitlink_tree(self.tree, self.base, path, B)
 
 
+	def test_combined_gitlinks_match_real_git_across_shared_and_distinct_directories(self):
+		self.git("update-index", "--add", "--cacheinfo", "160000," + A + ",skins/Vector")
+		base = self.git("write-tree")
+		changes = [("extensions/Wikidebates", B), ("extensions/Other", C), ("skins/Vector", B)]
+		predicted = ds.expected_gitlinks_tree(self.tree, base, changes)
+		self.assertEqual(len(self.reads), 3)
+		self.assertEqual(len(set(self.reads)), 3)
+		self.assertEqual(predicted, ds.expected_gitlinks_tree(self.tree, base, list(reversed(changes))))
+		for path, head in changes:
+			self.git("update-index", "--cacheinfo", "160000," + head + "," + path)
+		self.assertEqual(predicted, self.git("write-tree"))
+		self.git("update-index", "--chmod=-x", "executable")
+		self.assertNotEqual(predicted, self.git("write-tree"))
+
+	def test_combined_gitlinks_reject_duplicate_overlap_bad_shape_and_oversize(self):
+		for changes in ([], {"extensions/Wikidebates": B},
+				[("extensions/Wikidebates", B), ("extensions/Wikidebates", B)],
+				[("extensions", B), ("extensions/Wikidebates", C)],
+				[("extensions/Wikidebates", B), ("extensions", C)],
+				[("extensions/../executable", B)], [("extensions/Other", "invalid")],
+				[("extensions/Other", B, C)], [(None, B)],
+				[(str(i), B) for i in range(4)]):
+			with self.subTest(changes=changes), self.assertRaises(ValueError):
+				ds.expected_gitlinks_tree(self.tree, self.base, changes)
+		self.assertEqual(self.reads, [])
+
+	def test_combined_gitlinks_reject_bad_second_path_or_substituted_tree(self):
+		for path in ("extensions/file", "extensions/absent", "extensions/Wikidebates/child"):
+			with self.subTest(path=path), self.assertRaises(ValueError):
+				ds.expected_gitlinks_tree(self.tree, self.base, [("extensions/Other", C), (path, B)])
+		def changed(sha):
+			row = self.tree(sha)
+			if sha != self.base:
+				row["tree"][0]["sha"] = C
+			return row
+		with self.assertRaises(ValueError):
+			ds.expected_gitlinks_tree(changed, self.base, [("extensions/Wikidebates", B), ("extensions/Other", C)])
+
+	def test_single_pin_api_keeps_exact_tree_and_noop_semantics(self):
+		self.assertEqual(ds.expected_gitlink_tree(self.tree, self.base, "extensions/Other", A), self.base)
+		self.assertEqual(ds.expected_gitlinks_tree(self.tree, self.base, [("extensions/Other", B)]),
+			ds.expected_gitlink_tree(self.tree, self.base, "extensions/Other", B))
+
+
 class QueueTests(unittest.TestCase):
 	def entry(self, slug, number, minutes, candidates=(), head=B, base=A, merged=False, marker=None):
 		coordinator = SimpleNamespace(component=SimpleNamespace(slug=slug))
