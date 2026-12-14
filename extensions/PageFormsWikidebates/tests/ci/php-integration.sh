@@ -26,12 +26,14 @@ $wgMessageCacheType = CACHE_NONE;
 $wgJobRunRate = 0;
 wfLoadExtension( 'PageFormsWikidebates' );
 PHP
-if [ "${PF_CI_ENABLE_SMW:-}" = "1" ]; then
-	cat >> "$config/LocalSettings.php" <<'PHP'
-wfLoadExtension( 'SemanticMediaWiki' );
-enableSemantics( 'example.test' );
-PHP
+# The installed production profile no longer includes SMW/SRF. Do not silently
+# revive the retired compatibility mode, including on manual CI runs.
+if [ "${PF_CI_ENABLE_SMW:-0}" != "0" ]; then
+	echo "The retired PageForms SMW compatibility lab is no longer supported." >&2
+	exit 1
 fi
+test ! -e extensions/SemanticMediaWiki/extension.json
+test ! -e extensions/SemanticResultFormats/extension.json
 export MW_CONFIG_FILE="$config/LocalSettings.php"
 php maintenance/run.php update --quick
 vendor/bin/phpunit --filter 'PF(FluidEditing|ValuesUtilsRegression|MappingUtilsRegression|AutoeditAPICompatibility|ResourceLoaderDependency|QueryFunction|CategoryWireDecoder|NativeTitleTokens|NativeInfo)Test' \
