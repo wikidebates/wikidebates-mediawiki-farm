@@ -561,3 +561,54 @@ halt recovery. This module has no write or merge authority; it is
 not wired into live admission. Nine local tests passed with simulated
 GitHub and store callbacks; the exact candidate tree proof was tested
 separately in the previous stage. Full Farm CI is still required.
+
+
+### Bounded durable slot and integrated retirement (development only)
+
+The future batch mode uses a bot-owned pending status on the immutable
+protected-main commit 5ae7fec3 (first read-only batch foundation) as
+its durable slot anchor. A missing marker is not an idle slot.
+Initialization requires independently reviewed empty historical
+inventory. The preparing marker precedes candidate creation; the
+attached marker binds PR number and immutable candidate head; the
+publishing marker records the exact Farm synthetic merge before any
+Farm success could be granted. A reservation lasts at most 45 minutes
+from preparation, even if candidate creation was delayed. This
+conservative bound supersedes the earlier PR-creation proposal.
+The latest marker is read without enumerating all historical PRs.
+All writes require independent verification and readback. This is
+serialized coordination, not a distributed CAS lock.
+
+The journal is deliberately bounded: before 950 transitions it
+requires a reviewed rotation to a new anchor while verified idle.
+No automatic rotation is implemented. A fresh anchor must never be
+treated as idle without the old anchor and historical inventory proof.
+The sequence leaves cleanup capacity beneath GitHub's per-context
+status limit; it does not prevent failures if other actors exhaust
+that capacity.
+
+BatchRetirement recovers an interrupted preparation through the exact
+deterministic branch and PR, even after closure. A still-current
+preparation without a PR keeps its slot; an expired or stale
+preparation may be released only after verifying no matching PR and
+any orphan ref. No grant is allowed before attachment. A future live
+scheduler must reject an untracked batch candidate (including a late
+or manually created PR) and must not admit another release while a
+slot is unresolved.
+
+The retirement path retains the recorded historical Farm merge even
+when GitHub's current merge ref changes, withdraws only matching
+bot-owned Farm successes first, checks all source heads and withdraws
+the historical source grant journal, closes if still open, re-observes
+closure and all grant targets, and only then records idle. Unjournaled
+or foreign-delivery success, policy drift, missing history or ambiguous
+write stops admission. It never writes success or merges a PR.
+The future caller must provide actual protection, policy, slot and
+competing grant verification, wire retirement before any competing
+admission, and ensure publication and source grants always record
+their exact intents first. No live slot marker or grant was written.
+
+Local evidence: 32/32 tests passed, including 14 new slot/retirement
+methods and 18 existing grant/recovery methods, using the exact
+modules and simulated GitHub API and ownership/policy callbacks.
+The complete public CI and actual workflow integration remain required.
