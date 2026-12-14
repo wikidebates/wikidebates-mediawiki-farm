@@ -1,0 +1,43 @@
+{
+	"name": "Isolated editorial source guard regression validation",
+	"on": {
+		"push": {
+			"branches": [
+				"validation/editorial-source-contract-20261214"
+			],
+			"paths": [
+				".github/workflows/editorial-source-contract-validation-only.yml"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"contract": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 5,
+			"steps": [
+				{
+					"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+					"with": {
+						"ref": "62d74ba2a2273691e7033a66db2256bee1f573c0",
+						"persist-credentials": false
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962",
+					"with": {
+						"php-version": "8.4",
+						"coverage": "none"
+					}
+				},
+				{
+					"name": "Exercise unchanged source checker with complete synthetic fixtures",
+					"shell": "bash",
+					"run": "set -euo pipefail\nphp -l tests/ci/checkEditorialSeoSources.php\nphp -l tests/ci/testEditorialSeoSourcePreflight.php\nphp tests/ci/testEditorialSeoSourcePreflight.php\nphp tests/ci/testEditorialSeoMigration.php\npython3 -m py_compile tests/ci/editorialSeoPreflight.py tests/ci/publicSeoAudit.py"
+				}
+			]
+		}
+	}
+}
