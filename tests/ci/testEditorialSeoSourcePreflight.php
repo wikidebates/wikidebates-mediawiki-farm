@@ -63,7 +63,7 @@ foreach ( EditorialSeoMigration::COUNTS as $lang => $count ) {
 		),
 	];
 	[ $code, $out, $err ] = checkSources( $lang, $input );
-	if ( $code !== 0 || trim( $out ) !== 'FULL_SOURCE_OK ' . $lang . ' ' . count( $entries ) ) {
+	if ( $code !== 0 || trim( $out ) !== 'FULL_SOURCE_OK ' . $lang . ' ' . count( $entries ) . ' pages' ) {
 		throw new RuntimeException( 'Valid fixture rejected: ' . $lang . "\n" . $out . "\n" . $err );
 	}
 	$valid++;
