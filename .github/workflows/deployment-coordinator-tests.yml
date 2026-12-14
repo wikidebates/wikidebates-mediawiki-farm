@@ -18,7 +18,9 @@
 				"tests/ci/testDeploymentBatchCandidate.py",
 				"tests/ci/deploymentBatchReview.py",
 				"tests/ci/testDeploymentBatchReview.py",
-				"tests/ci/testDeploymentBatchPreview.py"
+				"tests/ci/testDeploymentBatchPreview.py",
+				"tests/ci/deploymentBatchGrants.py",
+				"tests/ci/testDeploymentBatchGrants.py"
 			]
 		},
 		"push": {
@@ -41,7 +43,9 @@
 				"tests/ci/testDeploymentBatchCandidate.py",
 				"tests/ci/deploymentBatchReview.py",
 				"tests/ci/testDeploymentBatchReview.py",
-				"tests/ci/testDeploymentBatchPreview.py"
+				"tests/ci/testDeploymentBatchPreview.py",
+				"tests/ci/deploymentBatchGrants.py",
+				"tests/ci/testDeploymentBatchGrants.py"
 			]
 		}
 	},
@@ -61,7 +65,7 @@
 					}
 				},
 				{
-					"run": "python3 -m py_compile tests/ci/deploymentCoordinator.py tests/ci/deploymentScheduling.py tests/ci/testDeploymentCoordinator.py tests/ci/testDeploymentScheduling.py tests/ci/testDeploymentSharedDelivery.py tests/ci/testDeploymentOrdinaryAdmission.py tests/ci/deploymentBatching.py tests/ci/testDeploymentBatching.py tests/ci/deploymentBatchCandidate.py tests/ci/testDeploymentBatchCandidate.py tests/ci/deploymentBatchReview.py tests/ci/testDeploymentBatchReview.py tests/ci/testDeploymentBatchPreview.py\npython3 -m unittest discover -s tests/ci -p 'testDeployment*.py' -v"
+					"run": "python3 -m py_compile tests/ci/deploymentCoordinator.py tests/ci/deploymentScheduling.py tests/ci/testDeploymentCoordinator.py tests/ci/testDeploymentScheduling.py tests/ci/testDeploymentSharedDelivery.py tests/ci/testDeploymentOrdinaryAdmission.py tests/ci/deploymentBatching.py tests/ci/testDeploymentBatching.py tests/ci/deploymentBatchCandidate.py tests/ci/testDeploymentBatchCandidate.py tests/ci/deploymentBatchReview.py tests/ci/testDeploymentBatchReview.py tests/ci/testDeploymentBatchPreview.py tests/ci/deploymentBatchGrants.py tests/ci/testDeploymentBatchGrants.py\npython3 -m unittest discover -s tests/ci -p 'testDeployment*.py' -v"
 				}
 			]
 		}

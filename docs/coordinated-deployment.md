@@ -507,3 +507,33 @@ including interrupted and partially merged batches. All required
 original CI checks remain unchanged. The full public unit suite must
 pass before protected merge; the manual preview itself still requires
 a real post-merge check.
+
+
+### Durable grant intent and recovery (development only)
+
+Before granting any source success, the future batch reconciler must
+record a bot-owned pending intent on the exact immutable Farm candidate
+head. The manifest binds the source head; the marker additionally binds
+the source synthetic merge commit. The journal reads all matching
+historical markers and refuses conflicting identities. It cannot grant
+a success. After an interrupted write, rediscover the actual history
+rather than replaying the request.
+
+Recovery enumerates both exact commits for each recorded source intent,
+checks that the latest bot-owned success belongs to this batch PR,
+and withdraws only those successes to pending. A grant belonging to a
+different delivery halts recovery before the first withdrawal. An
+uncertain withdrawal is recovered by fresh observation. The journal
+requires an independently verified recovery owner, including after
+expiry or a partial merge. It must not be used to release the slot on
+its own: the caller must also prove complete historical candidate
+identity, revoke the Farm gate and prevent competing admission.
+Policy drift or ambiguous identity must stop admission, not silently
+discard journal entries.
+
+Nine unit tests passed locally on the exact new source/test files with
+mock API and owner callbacks. No live status or candidate was written.
+The next stage must integrate these helpers into durable slot
+reconstruction and serial source admission, including stale bases,
+closed candidates, shared source status targets and incomplete
+withdrawals. Keep the read-only preview PR's validated tree intact.
