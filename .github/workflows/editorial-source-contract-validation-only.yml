@@ -21,7 +21,7 @@
 				{
 					"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
 					"with": {
-						"ref": "62d74ba2a2273691e7033a66db2256bee1f573c0",
+						"ref": "0cf09ac03514dd7612a9672349dc533691b05ce5",
 						"persist-credentials": false
 					}
 				},
