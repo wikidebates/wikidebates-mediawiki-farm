@@ -327,6 +327,19 @@ class MergeHistory {
 			return Status::wrap( $permCheck );
 		}
 
+		// Even a partial history merge can move an incorporated interface
+		// revision outside the namespaces covered by later visibility guards.
+		// Withdraw the approval before updating any revision ownership.
+		$sourceNamespace = $this->source->getNamespace();
+		if ( in_array( $sourceNamespace, [ NS_MEDIAWIKI, NS_FILE ], true ) &&
+			!in_array( $this->dest->getNamespace(), [ NS_MEDIAWIKI, NS_FILE ], true ) &&
+			!\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
+				'WikidebatesBeforeSourceVisibilityReduction', [ $sourceNamespace ]
+			)
+		) {
+			return $status->fatal( 'wikidebates-file-security-fence-unavailable' );
+		}
+
 		$this->dbw->startAtomic( __METHOD__ );
 
 		$this->dbw->newUpdateQueryBuilder()

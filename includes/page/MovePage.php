@@ -632,6 +632,19 @@ class MovePage {
 			return $status;
 		}
 
+		// A previously rendered interface source must not escape the namespace
+		// in which a later visibility reduction would withdraw durable files.
+		// Do this before moving the page or changing its revision history.
+		$sourceNamespace = $this->oldTitle->getNamespace();
+		if ( in_array( $sourceNamespace, [ NS_MEDIAWIKI, NS_FILE ], true ) &&
+			!in_array( $this->newTitle->getNamespace(), [ NS_MEDIAWIKI, NS_FILE ], true ) &&
+			!\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
+				'WikidebatesBeforeSourceVisibilityReduction', [ $sourceNamespace ]
+			)
+		) {
+			return Status::newFatal( 'wikidebates-file-security-fence-unavailable' );
+		}
+
 		$dbw = $this->dbProvider->getPrimaryDatabase();
 		$dbw->startAtomic( __METHOD__, IDatabase::ATOMIC_CANCELABLE );
 

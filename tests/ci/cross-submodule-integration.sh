@@ -97,6 +97,8 @@ php maintenance/run.php install \
 # SMW adds its own current timestamp, invalidating the baseline 304 fixtures.
 export MW_CONFIG_FILE="$config/LocalSettings.php"
 vendor/bin/phpunit --filter 'testCheckLastModified|testClientCache' tests/phpunit/includes/Output/OutputPageTest.php
+# Verify source-history withdrawal at the actual native mutation boundaries.
+vendor/bin/phpunit tests/phpunit/integration/WikidebatesSourceHistoryFenceTest.php
 cat >> "$config/LocalSettings.php" <<'PHP'
 $wgMainCacheType = CACHE_NONE;
 $wgParserCacheType = CACHE_NONE;
