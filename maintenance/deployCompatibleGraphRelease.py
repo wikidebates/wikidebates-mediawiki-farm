@@ -229,12 +229,41 @@ def unreviewed(entries, *, farm, raw=None):
 	return rejected
 
 
-def incompatible_paths(entries):
+# Core #453: only the three immutable, new observation-only table definitions.
+# This is checkout eligibility, not permission to run DDL or approve a review.
+OBSERVATION_SCHEMA_BLOBS = {
+	"sql/mysql/argument-graph-dependency-observation-build-v1.sql": "021ade4ac1632374b5796d462821ec192afd2b7e",
+	"sql/mysql/argument-graph-dependency-observation-generation-v1.sql": "ec1863d62e1714a6ebb48ac857aeb47c5323a30d",
+	"sql/mysql/argument-graph-dependency-observation-index-v1.sql": "2e0297c16c20cbd733eb817f555bd62f1d16e3c9",
+}
+
+
+def observation_schema_additions(entries, raw):
+	if raw is None:
+		return set()
+	require(changes(raw) == entries, "Raw Core diff differs from classified entries")
+	allowed = set(OBSERVATION_SCHEMA_BLOBS)
+	paths = [path for path, _, _ in entries if path.startswith("sql/")]
+	if len(paths) != len(allowed) or set(paths) != allowed:
+		return set()
+	for meta, name in zip(raw.split(b"\0")[::2], raw.split(b"\0")[1::2]):
+		path = os.fsdecode(name)
+		if path in allowed:
+			expected = (":000000 100644 " + "0" * 40 + " " +
+				OBSERVATION_SCHEMA_BLOBS[path] + " A").encode("ascii")
+			if meta != expected:
+				return set()
+	return allowed
+
+
+def incompatible_paths(entries, *, raw=None):
 	# A reviewed Core release can change ordinary code and manifests, but
 	# not other dependency pins, symlinks, gitmodules or checkout machinery.
+	allowed = observation_schema_additions(entries, raw)
 	return [path for path, old_mode, new_mode in entries
 		if not {old_mode, new_mode} <= {"000000", "100644", "100755"}
-		or path in (".gitmodules", "composer.json", "composer.lock") or path.startswith(("vendor/", "sql/"))]
+		or path in (".gitmodules", "composer.json", "composer.lock")
+		or path.startswith("vendor/") or (path.startswith("sql/") and path not in allowed)]
 
 
 def require_no_collisions(root, entries):
@@ -443,14 +472,15 @@ def main():
 	git(mw, "merge-base", "--is-ancestor", target, "refs/remotes/origin/main")
 	farm_raw = git(mw, "diff", "--raw", "--no-abbrev", "-z", "--no-renames", farm_before, target, "--")
 	farm_changes = changes(farm_raw)
-	core_changes = changes(git(core, "diff", "--raw", "-z", "--no-renames", core_before, core_target, "--"))
+	core_raw = git(core, "diff", "--raw", "--no-abbrev", "-z", "--no-renames", core_before, core_target, "--")
+	core_changes = changes(core_raw)
 	strict_neutral = manifest is None and dispatcher_neutral_delta(farm_raw)
 	if strict_neutral:
 		require(core_before == core_target, "Neutral dispatcher scope requires unchanged Core")
 		require(args.apply_reviewed_compatible_release and args.static_from is not None,
 			"Neutral dispatcher scope must use the staged updater route")
 	blocked = ["Farm:" + path for path in unreviewed(farm_changes, farm=True, raw=farm_raw)] + \
-		["Core:" + path for path in (incompatible_paths(core_changes) if manifest else unreviewed(core_changes, farm=False))]
+		["Core:" + path for path in (incompatible_paths(core_changes, raw=core_raw) if manifest else unreviewed(core_changes, farm=False))]
 	if blocked:
 		print(json.dumps({"new_review_required": blocked}, ensure_ascii=True), flush=True)
 		raise RuntimeError("Independent graph review required before checkout; no files or seals changed")
