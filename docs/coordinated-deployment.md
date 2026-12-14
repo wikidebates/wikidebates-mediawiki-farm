@@ -146,8 +146,9 @@ allows skipping ordinary draft PRs and ordinary PRs whose listed base is stale;
 updated PRs are reconsidered on the next baseline completion or scheduled pass.
 Managed deployment candidates are always reconciled. Farm push runs already
 trigger reconciliation directly, so their completed test workflows do not trigger
-another API-intensive pass. Only the baseline completion triggers reconciliation
-for ordinary PRs; all relevant test completions still trigger managed candidates.
+another API-intensive pass. Only the baseline completion triggers immediate workflow-based reconciliation
+for both ordinary and managed PRs; other required test completions are observed
+on a later reconciliation, including the periodic fallback.
 A REST 403/429 aborts the whole run, with safe rate-limit headers in the log;
 no per-PR retry storm or new success gate follows the error. A classified rate
 limit holds the serialized slot for a bounded cooldown (up to 10 minutes), then
@@ -333,3 +334,19 @@ had independently received actions/checkout@v7.0.1 in the meantime.
 Only that upstream workflow change is merged with the expanded test
 inventory; the new checkout version is preserved. No production success
 or previous CI result is inferred for the combined tree.
+
+
+### Bounded wake-up coalescing
+
+The coordinator subscribes only to Farm baseline completion, excluding main
+branch workflow runs, rather than to every specialized workflow completion.
+The existing PR-only event guard, source dispatches, main push, manual dispatch,
+and ten-minute scheduled reconciliation remain. Specialized workflows and the
+full exact check inventory are unchanged: a wake-up is not a validation result.
+All pending work is rediscovered from trusted live API state on each pass.
+The existing serialized job continues without cancellation of a running job.
+A specialized check finishing after baseline may now wait for the next scheduled
+or other legitimate wake-up. GitHub schedules can be delayed; this is not a
+hard ten-minute delivery guarantee. Measure wake-up counts, API requests,
+queue latency and missed-event recovery before further reducing triggers.
+No previous successful check is transferred to a new tree.
