@@ -22,7 +22,7 @@
 			"timeout-minutes": 20,
 			"steps": [
 				{
-					"uses": "actions/checkout@v7.0.1",
+					"uses": "actions/checkout@v7",
 					"with": {
 						"persist-credentials": false,
 						"submodules": false
@@ -34,7 +34,7 @@
 					"run": "set -euo pipefail\nvector=$(git ls-tree HEAD skins/Vector | awk '$1 == \"160000\" {print $3}')\n[[ \"$vector\" =~ ^[0-9a-f]{40}$ ]]\necho \"vector=$vector\" >> \"$GITHUB_OUTPUT\"\necho \"FARM $(git rev-parse HEAD); VECTOR $vector\"\nversion=$(python3 -c 'import re; from pathlib import Path; print(re.search(r\"define\\(\\s*[\\x27\\x22]MW_VERSION[\\x27\\x22]\\s*,\\s*[\\x27\\x22](1\\.43\\.[0-9]+)[\\x27\\x22]\", Path(\"includes/Defines.php\").read_text())[1])')\n[[ \"$version\" =~ ^1\\.43\\.[0-9]+$ ]]\necho \"version=$version\" >> \"$GITHUB_OUTPUT\""
 				},
 				{
-					"uses": "actions/checkout@v7.0.1",
+					"uses": "actions/checkout@v7",
 					"with": {
 						"repository": "wikidebates/wikidebates-core",
 						"ref": "3178da5b014a225db0df228e6fabd45f85e2643b",
@@ -43,7 +43,7 @@
 					}
 				},
 				{
-					"uses": "actions/checkout@v7.0.1",
+					"uses": "actions/checkout@v7",
 					"with": {
 						"repository": "wikimedia/mediawiki",
 						"ref": "${{ steps.pins.outputs.version }}",
@@ -52,7 +52,7 @@
 					}
 				},
 				{
-					"uses": "actions/checkout@v7.0.1",
+					"uses": "actions/checkout@v7",
 					"with": {
 						"repository": "wikidebates/wikidebates-mediawiki-vector",
 						"ref": "${{ steps.pins.outputs.vector }}",
