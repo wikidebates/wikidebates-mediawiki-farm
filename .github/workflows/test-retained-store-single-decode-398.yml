@@ -1,0 +1,51 @@
+{
+	"name": "TEST ONLY - Retained Store single decode (#398)",
+	"on": {
+		"push": {
+			"branches": [
+				"test/retained-store-single-decode-398"
+			],
+			"paths": [
+				".github/workflows/test-retained-store-single-decode-398.yml",
+				"tests/ci/test-retained-store-single-decode-398.php"
+			]
+		}
+	},
+	"permissions": {
+		"contents": "read"
+	},
+	"jobs": {
+		"store": {
+			"runs-on": "ubuntu-24.04",
+			"timeout-minutes": 6,
+			"steps": [
+				{
+					"uses": "actions/checkout@v5",
+					"with": {
+						"persist-credentials": false,
+						"submodules": false,
+						"fetch-depth": 2
+					}
+				},
+				{
+					"uses": "shivammathur/setup-php@v2",
+					"with": {
+						"php-version": "8.4",
+						"coverage": "none"
+					}
+				},
+				{
+					"name": "Verify exact disposable parent and source",
+					"run": "set -euo pipefail\ntest \"$(git rev-parse HEAD^)\" = \"d6c9ca9725a21dbcb97c7c535fa5f1c8eac36a24\"\ntest \"$(git hash-object extensions/MinervaFileCache/src/Store.php)\" = \"99a7502d0c38acff5a531fd2244470920db61b88\"\ngit init --quiet extensions/Wikidebates\ngit -C extensions/Wikidebates fetch --no-tags --depth=1 https://github.com/wikidebates/wikidebates-core.git \"56b332d2b1c217124bc7cbc60c9e2bbb818c8d17\"\ngit -C extensions/Wikidebates checkout --quiet --detach FETCH_HEAD\ntest \"$(git -C extensions/Wikidebates rev-parse HEAD)\" = \"56b332d2b1c217124bc7cbc60c9e2bbb818c8d17\""
+				},
+				{
+					"name": "Compare real Store reads on isolated synthetic files",
+					"env": {
+						"WD_TEST_RETAINED_STORE": "1"
+					},
+					"run": "set -euo pipefail\nphp -l tests/ci/test-retained-store-single-decode-398.php\nphp tests/ci/test-retained-store-single-decode-398.php"
+				}
+			]
+		}
+	}
+}
