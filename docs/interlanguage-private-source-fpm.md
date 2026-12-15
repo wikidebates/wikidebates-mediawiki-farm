@@ -15,7 +15,13 @@ configured central MediaWiki once for the request, acquires both live pair
 leases, authenticates the challenge before observing SQL, and retains the
 leases through fastcgi_finish_request. The dependent independently retains
 its leases through its own observation and subsequent synchronous handoff.
-Source failures are not authenticated absence.
+Source failures are not authenticated absence. The source also refuses if the
+central native witness producer is unavailable or disabled in its actual
+bootstrapped configuration. This check is not a proof of uninterrupted writer
+coverage: withdraw both pair approvals, drain affected writers and readers,
+and reset/rebuild the private register through native updates before enabling
+a new writer-policy interval. Never reapprove old register rows from an
+unreviewed interval.
 
 The integration lab uses a real nginx Unix listener and static two-worker
 PHP 8.4 FPM pool as the disposable CI identity. Fixed script and configuration,
