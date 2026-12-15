@@ -1887,7 +1887,7 @@ def assert_withdrawn(lang):
 	assert pair_marker(wiki).read_text() == 'revoked\n'
 	assert pair_marker(other).read_text() == pair_config['epochs'][other] + '\n'
 	assert pair_native('fr', 'observe') is False and pair_native('en', 'observe') is False
-	assert local_marker.read_bytes() == local_marker_bytes
+	assert_local_markers()
 def rotate_pair(lang):
 	wiki = 'ill_ci_' + lang
 	epoch = secrets.token_hex(32)
@@ -1897,8 +1897,14 @@ def rotate_pair(lang):
 	assert_approved()
 
 assert pair_native('fr', 'init') is True
-local_marker = pair_root / ('.wd-file-security-' + hashlib.sha256(b'ill_ci_fr').hexdigest() + '.lock')
-local_marker_bytes = local_marker.read_bytes()
+local_markers = [pair_root / ('.wd-file-security-' + hashlib.sha256(wiki.encode()).hexdigest() + '.lock')
+	for wiki in ('ill_ci_fr', 'ill_ci_en')]
+def local_marker_snapshot():
+	return [(path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) for path in local_markers]
+local_marker_baseline = local_marker_snapshot()
+assert all(item[0] == b'd' * 64 + b'\n' for item in local_marker_baseline)
+def assert_local_markers():
+	assert local_marker_snapshot() == local_marker_baseline, 'Independent local marker changed'
 assert_approved()
 edit_disk('fr', 'WD_cache_boundary_fence_move', 'Disposable move source')
 edit_disk('en', 'WD_cache_boundary_fence_delete', 'Disposable delete target')
@@ -1957,7 +1963,16 @@ try:
 	assert native_pageid('en', 'WD_cache_boundary_fence_ordinary')
 	for wiki, epoch in pair_config['epochs'].items():
 		assert pair_marker(wiki).read_text() == epoch + '\n'
-	assert local_marker.read_bytes() == local_marker_bytes
+	# Explicit pre-configuration withdrawal cannot cross a live pair lease.
+	# Do not change either read policy when withdrawal is refused.
+	for lang in ('fr', 'en'):
+		assert pair_native(lang, 'withdraw') is False
+	assert not deny_flag.exists() and not peer_flag.exists()
+	assert pair_source(old_peer_name.replace('_', ' ')) == replacement
+	assert pair_dependent(replacement, old_peer_name.replace('_', ' ')) is not None
+	for wiki, epoch in pair_config['epochs'].items():
+		assert pair_marker(wiki).read_text() == epoch + '\n'
+	assert_local_markers()
 finally:
 	release.touch()
 	try:
@@ -1998,6 +2013,37 @@ assert pair_native('fr', 'merge') == 'committed'
 assert sql('fr', merge_query) == str(merge_destination_id)
 assert_withdrawn('fr')
 print('WD_INTERLANGUAGE_PAIR_NATIVE_MERGE=PASS', flush=True)
+rotate_pair('fr')
+
+# Configuration/ACL changes are NOT covered by the four native mutation
+# guards. Exercise the explicit withdrawal-before-change protocol in the
+# disposable runtimes, using their actual anonymous read checks. No new
+# production automation, and no claim that arbitrary ACL writers comply.
+replacement_title = old_peer_name.replace('_', ' ')
+assert pair_source(replacement_title) == replacement
+replacement_peer = pair_dependent(replacement, replacement_title)
+assert replacement_peer is not None
+for lang, flag in (('fr', deny_flag), ('en', peer_flag)):
+	assert not flag.exists()
+	assert pair_native(lang, 'withdraw') is True
+	assert_withdrawn(lang)
+	flag.touch()
+	try:
+		if lang == 'fr':
+			assert pair_source(replacement_title) is None
+		else:
+			assert pair_source(replacement_title) == replacement
+			assert pair_dependent(replacement, replacement_title) is None
+		assert_withdrawn(lang)
+	finally:
+		flag.unlink()
+	# Restoring permissions must not implicitly restore replay approval.
+	assert pair_source(replacement_title) == replacement
+	assert pair_dependent(replacement, replacement_title) == replacement_peer
+	assert_withdrawn(lang)
+	rotate_pair(lang)
+	assert_local_markers()
+print('WD_INTERLANGUAGE_PAIR_NATIVE_ACL_PROTOCOL=PASS', flush=True)
 print('WD_INTERLANGUAGE_PAIR_NATIVE_FENCE=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)

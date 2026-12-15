@@ -36,7 +36,18 @@ switch ( $action ) {
 				throw new RuntimeException( 'Disposable initialization refused' );
 			}
 		}
-		$result = Fence::rotate( $directory, $wiki, null, str_repeat( 'd', 64 ) );
+		// Model the independent local V3 marker on BOTH disposable wikis.
+		foreach ( $review['epochs'] as $name => $epoch ) {
+			if ( !Fence::rotate( $directory, $name, null, str_repeat( 'd', 64 ) ) ) {
+				throw new RuntimeException( 'Disposable local marker initialization refused' );
+			}
+		}
+		$result = true;
+		break;
+	case 'withdraw':
+		// Simulate the explicit pre-change withdrawal step, not an automatic
+		// guard for changes to PHP configuration or external ACL providers.
+		$result = Pair::onBeforeVisibilityReduction();
 		break;
 	case 'rotate':
 		$result = Fence::rotate( $directory, Pair::marker( $wiki ), 'revoked',
