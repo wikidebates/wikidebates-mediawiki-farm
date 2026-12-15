@@ -286,3 +286,32 @@ full deployment campaign is required. Native SQL execution, a real FPM
 worker, source attestation, authenticated transport, staged/installed
 hook integration, binding the predecessor witness to the common
 authorization, and narrow OPcache invalidation are still required.
+
+## Focused real SAPI acceptance fixture
+
+The existing baseline has a conditional scope-runtime step when the
+native observation or its dedicated fixture changes. It checks out
+the exact Core gitlink, uses MediaWiki's locked Composer dependencies,
+and runs only the focused FR/EN fixture, rather than a second full
+graph HTTP suite. `graph-scope-native-runtime.sh` starts MariaDB 11.8
+without network access on the disposable CI-only Unix socket.
+`testGraphScopeNativeRuntime.php` reuses Core's restricted-identity
+fixture and real native graph/index/seal installation. A single
+non-root PHP-FPM worker listens on a private 0600 Unix socket. The
+probe is copied outside the webroot to a 0700 test directory; it
+refuses all nonfixture execution. No public or production probe.
+
+The fixture changes two reviewed reader descriptors and their scope
+literals on an otherwise empty disposable wiki, audits the actual
+native seal, checks stale-contract refusal, deliberately disables
+OPcache timestamp validation to exercise real stale FPM bytecode,
+then invalidates only the exact fixture file while retaining an
+unrelated cached sentinel. It compares real CLI/FPM native observations
+and checks that physical DB identity and graph epoch remain unchanged.
+These simulated review transitions use the exact installed Core code
+and do not install actual successor software or prove the independent
+production authorization. The fixture's checkpoint, DDL and seal
+operations are limited to the empty disposable database. Do not copy
+this test probe into the live adapter or make it a production endpoint.
+The common MCP authority, real journal/claims and approved transport
+remain external prerequisites.
