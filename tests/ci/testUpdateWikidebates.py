@@ -163,6 +163,33 @@ class Admission(unittest.TestCase):
 		edit = (":100644 100644 " + sha + " " + "3" * 40 + " M\0" + path + "\0").encode()
 		self.assertEqual(check(d["changes"](edit), component=core, raw=edit), [path])
 
+	def test_native_witness_definition_only_for_exact_interlanguage_addition(self):
+		d = M["D"]
+		component = "extensions/Interlanguage"
+		path = "sql/mysql/tables-generated-native-witness.sql"
+		sha = "45e97bc0bc8fe26554d7692bf2679aa20905d88c"
+		def addition(name, blob, mode="100644"):
+			return (":000000 " + mode + " " + "0" * 40 + " " + blob + " A\0" + name + "\0").encode()
+		raw = addition(path, sha)
+		entries = d["changes"](raw)
+		check = M["migration_paths"]
+		self.assertEqual(check(entries, component=component, raw=raw), [])
+		self.assertEqual(check(entries, component=component), [path])
+		self.assertEqual(check(entries, raw=raw), [path])
+		self.assertEqual(check(entries, component=M["CORE"], raw=raw), [path])
+		self.assertEqual(check(entries, component="extensions/Other", raw=raw), [path])
+		self.assertFalse(M["static_release"]([(component, "160000", "160000")], entries, {component}))
+		with self.assertRaises(RuntimeError):
+			check([], component=component, raw=raw)
+		for invalid in (addition(path, "f" * 40), addition(path, sha[:7]),
+			addition(path, sha, "100755"), addition(path, sha, "120000"),
+			raw + addition("sql/mysql/unrelated.sql", "1" * 40),
+			(":100644 100644 " + sha + " " + "3" * 40 + " M\0" + path + "\0").encode(),
+			(":100644 000000 " + sha + " " + "0" * 40 + " D\0" + path + "\0").encode()):
+			self.assertIn(path, check(d["changes"](invalid), component=component, raw=invalid))
+		mixed = raw + addition("vendor/other.php", "2" * 40)
+		self.assertEqual(check(d["changes"](mixed), component=component, raw=mixed), ["vendor/other.php"])
+
 	def test_version(self):
 		self.assertEqual(M["version"](b"define( 'MW_VERSION', '1.43.14' );"), "1.43.14")
 		with self.assertRaises(RuntimeError):
