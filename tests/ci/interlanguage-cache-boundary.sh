@@ -11,6 +11,18 @@ test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "19773d3891cd
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
+// Test-only change of the central wiki's native anonymous read policy.
+// The dependent's mapping reader and SQL credentials stay unchanged.
+if ( PHP_SAPI === 'cli' && getenv( 'WD_CI_VISIBILITY_DENY' ) === '1' ) {
+	if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+		$wgDBname !== 'ill_ci_fr' ) {
+		throw new RuntimeException( 'Wrong disposable visibility context' );
+	}
+	$wgGroupPermissions['*']['read'] = false;
+	$wgWhitelistRead = [];
+	$wgWhitelistReadRegexp = [];
+}
 $wgDebugLogGroups['ParserCache'] = __DIR__ . '/boundary-parser.log';
 require_once "$IP/extensions/Wikidebates/src/ArgumentGraph/GraphRenderCache.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php";
@@ -221,6 +233,63 @@ echo 'WD_INSPECTION_RESULT ' . json_encode( [
 	'local_session_questions_delta' => $localDelta,
 	'central_session_questions_delta' => $centralDelta,
 	'shared_sql_session' => $sameSession,
+], JSON_THROW_ON_ERROR ) . "\n";
+PHP
+# Observe public access only within the target wiki's own MW runtime.
+# This is not a remote endpoint, an authorization token or a production reader.
+cat > "$config/visibility-fixture.php" <<'PHP'
+<?php
+use MediaWiki\MediaWikiServices;
+use MediaWiki\Permissions\PermissionManager;
+use MediaWiki\Title\Title;
+use MediaWiki\WikiMap\WikiMap;
+use Wikimedia\Rdbms\ILoadBalancer;
+
+$wiki = WikiMap::getCurrentWikiId();
+if ( PHP_SAPI !== 'cli' || getenv( 'CI' ) !== 'true' ||
+	getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+	getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+	!in_array( $wiki, [ 'ill_ci_fr', 'ill_ci_en' ], true ) ) {
+	throw new RuntimeException( 'Wrong disposable visibility probe context' );
+}
+$name = $wiki === 'ill_ci_fr' ? 'WD_cache_boundary_central' : 'WD_cache_boundary_replacement';
+$title = Title::makeTitleSafe( NS_MAIN, $name );
+$services = MediaWikiServices::getInstance();
+$db = $services->getConnectionProvider()->getPrimaryDatabase();
+if ( !$title || $title->getDBkey() !== $name ||
+	$db->getDomainID() !== $wiki || $db->getReferenceRole() !== ILoadBalancer::DB_PRIMARY ) {
+	throw new RuntimeException( 'Wrong local identity' );
+}
+$observe = static function () use ( $db, $name ): ?array {
+	$row = $db->selectRow(
+		[ 'p' => 'page', 'r' => 'revision' ],
+		[ 'p.page_id', 'p.page_latest', 'p.page_is_redirect', 'r.rev_deleted' ],
+		[ 'p.page_namespace' => NS_MAIN, 'p.page_title' => $name ],
+		__METHOD__, [],
+		[ 'r' => [ 'JOIN', 'r.rev_id = p.page_latest AND r.rev_page = p.page_id' ] ]
+	);
+	if ( !$row || (int)$row->page_id <= 0 || (int)$row->page_latest <= 0 ) {
+		return null;
+	}
+	return [ (int)$row->page_id, (int)$row->page_latest,
+		(int)$row->page_is_redirect, (int)$row->rev_deleted ];
+};
+$before = $observe();
+$permission = $services->getPermissionManager()->userCan(
+	'read', $services->getUserFactory()->newAnonymous(), $title, PermissionManager::RIGOR_SECURE
+);
+$after = $observe();
+$state = 'refused';
+if ( $before !== null && $before === $after && $before[2] === 0 &&
+	$before[3] === 0 && $permission ) {
+	$state = 'observed-public';
+}
+echo 'WD_LOCAL_VISIBILITY_RESULT ' . json_encode( [
+	'wiki' => $wiki, 'state' => $state,
+	'stable_local_identity' => $before !== null && $before === $after,
+	'pageid' => $before[0] ?? null, 'revision' => $before[1] ?? null,
+	'redirect' => $before[2] ?? null, 'revision_visibility' => $before[3] ?? null,
+	'permission' => $permission,
 ], JSON_THROW_ON_ERROR ) . "\n";
 PHP
 # Independent HTTP processes, no fabricated proof, no cache admission change.
@@ -619,5 +688,47 @@ print('WD_INTERLANGUAGE_REMAP ' + json.dumps({
 	'local_native_refresh_new_link_present': True,
 	'new_target_veto_preserved': True,
 }, separators=(',', ':')), flush=True)
+# Compare the same live mapping with independently observed native access
+# in the receiving wiki. Denying FR read access must not be inferred from
+# the EN SQL mapping; this is precisely the missing security boundary.
+def visibility(lang, deny=False):
+	result = subprocess.run(
+		['php', 'maintenance/run.php', 'eval'],
+		input="require getenv('WD_CI_VISIBILITY_FILE');\n", text=True,
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / lang / 'LocalSettings.php'),
+			WD_CI_VISIBILITY_FILE=str(root / 'visibility-fixture.php'),
+			WD_CI_VISIBILITY_DENY='1' if deny else '0'),
+		capture_output=True, check=True, timeout=30)
+	lines = [line.removeprefix('WD_LOCAL_VISIBILITY_RESULT ') for line in result.stdout.splitlines()
+		if line.startswith('WD_LOCAL_VISIBILITY_RESULT ')]
+	assert len(lines) == 1, (lang, deny, result.stdout, result.stderr)
+	facts = json.loads(lines[0])
+	assert facts['wiki'] == 'ill_ci_' + lang, facts
+	return facts
+
+mapping_before_visibility = inspect('replacement')
+assert mapping_before_visibility['state'] == 'native', mapping_before_visibility
+central_public = visibility('fr')
+dependent_public = visibility('en')
+assert central_public['state'] == dependent_public['state'] == 'observed-public', (central_public, dependent_public)
+assert central_public['pageid'] == mapping_before_visibility['central']['pageid'], central_public
+central_denied = visibility('fr', deny=True)
+assert central_denied['state'] == 'refused' and not central_denied['permission'], central_denied
+assert central_denied['stable_local_identity'], central_denied
+assert {k: v for k, v in central_denied.items() if k not in ('state', 'permission')} == {
+	k: v for k, v in central_public.items() if k not in ('state', 'permission')}, (central_public, central_denied)
+assert inspect('replacement') == mapping_before_visibility, 'SQL mapping changed during read-policy experiment'
+assert visibility('en') == dependent_public, 'Dependent local observation changed'
+assert visibility('fr') == central_public, 'Public control not restored'
+print('WD_INTERLANGUAGE_VISIBILITY_BOUNDARY ' + json.dumps({
+	'central_public_observed': True, 'dependent_public_observed': True,
+	'central_permission_denied_in_own_runtime': True,
+	'central_primary_identity_unchanged': True,
+	'dependent_sql_mapping_unchanged': True,
+	'public_control_restored': True,
+	'local_observation_only': True,
+	'cross_wiki_admission_authorized': False,
+}, separators=(',', ':')), flush=True)
+print('WD_INTERLANGUAGE_VISIBILITY_BOUNDARY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
 PY
