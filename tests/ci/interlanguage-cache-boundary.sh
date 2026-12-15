@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "fd50243bb5785cb3d7a0b77efed1d1a946e104dc"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "4f8872e17f1c1d592e5bd9803deafd2068f6b1a5"
 php -l "$root/includes/api/ApiMain.php"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
