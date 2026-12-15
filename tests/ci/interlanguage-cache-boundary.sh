@@ -2690,8 +2690,28 @@ http {{
 		http_socket, 'nginx-start.log')
 
 try:
+	# The remaining HTTP/CLI/FPM recipe uses the real production writer.
+	# Replace the source's earlier laboratory generation with a new native
+	# one; do not claim a row produced during a disabled interval is current.
+	writer_flag.touch()
+	old_token = register_row(pageid)
+	refresh_producer()
+	assert register_row(pageid)[0] == 1 and register_row(pageid)[1] != old_token[1]
+	assert pair_source(replacement_title) == replacement
 	start_private_source()
 	assert transport_case('valid', private=True) == replacement_peer, 'Actual private source FPM observation'
+	guard_token = register_row(pageid)
+	# Exercise the role/config guard independently of register contents and
+	# security epoch. No writes occur while this disposable setting is off.
+	writer_flag.unlink()
+	try:
+		assert transport_case('valid', private=True) is None, 'Disabled writer must refuse private source'
+		assert register_row(pageid) == guard_token
+		assert_approved()
+	finally:
+		writer_flag.touch()
+	assert transport_case('valid', private=True) == replacement_peer
+	print('WD_INTERLANGUAGE_PRIVATE_SOURCE_WRITER_GUARD=PASS', flush=True)
 	for case in ('wrong-title', 'wrong-key', 'stale-epoch'):
 		assert transport_case(case, private=True) is None, case
 	assert configuration_withdraw('fr') is True
@@ -3776,6 +3796,7 @@ try:
 		for flag in (serve_flag, produce_flag, durable_flag, standard_flag, profile_review):
 			flag.unlink(missing_ok=True)
 finally:
+	writer_flag.unlink(missing_ok=True)
 	# Bounded fixed diagnostic codes, never raw request/response or logs.
 	php_log = private_root / 'php.log'
 	if php_log.is_file():
