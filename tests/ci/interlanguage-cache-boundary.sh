@@ -3,7 +3,9 @@
 # Never invoke on an installed wiki or without the parent lab's configuration.
 [[ "${CI:-}" == true && "${GITHUB_ACTIONS:-}" == true ]]
 [[ "${WD_INTERLANGUAGE_CACHE_BOUNDARY:-}" == 1 ]]
-[[ "${GITHUB_HEAD_REF:-}" == test/398-interlanguage-cache-boundary ]]
+[[ ( "${GITHUB_EVENT_NAME:-}" == pull_request && "${GITHUB_HEAD_REF:-}" == test/398-interlanguage-cache-boundary ) ||
+	( ( "${GITHUB_EVENT_NAME:-}" == push || "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ) &&
+		"${GITHUB_REF:-}" == refs/heads/test/398-interlanguage-cache-boundary ) ]]
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"

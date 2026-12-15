@@ -9,7 +9,9 @@ root=$(pwd)
 config=$(mktemp -d)
 langs=(fr en de es it pt)
 if [[ "${WD_INTERLANGUAGE_CACHE_BOUNDARY:-}" == 1 ]]; then
-	[[ "${GITHUB_HEAD_REF:-}" == "test/398-interlanguage-cache-boundary" ]]
+	[[ ( "${GITHUB_EVENT_NAME:-}" == pull_request && "${GITHUB_HEAD_REF:-}" == test/398-interlanguage-cache-boundary ) ||
+		( ( "${GITHUB_EVENT_NAME:-}" == push || "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ) &&
+			"${GITHUB_REF:-}" == refs/heads/test/398-interlanguage-cache-boundary ) ]]
 	langs=(fr en)
 fi
 declare -A ports=([en]=18781 [fr]=18782 [de]=18783 [es]=18784 [it]=18785 [pt]=18786)
