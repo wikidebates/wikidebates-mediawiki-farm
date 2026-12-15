@@ -9,12 +9,12 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "e2193c6505594aea600f4c46e46caf47f9b52ab4"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "6a06be3f7fec87fed9ad3337dd19a8c249a3c6b9"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
 php -l "$root/tests/ci/interlanguage-real-graph-store.php"
-test "$(git hash-object "$root/extensions/MinervaFileCache/src/Store.php")" = "c859dd16cedf82f458a3a1b8b18c84cd079c4f6a"
+test "$(git hash-object "$root/extensions/MinervaFileCache/src/Store.php")" = "7e8cd8f7cda276379ac611c521e0858c9cb5dec4"
 php -l "$root/extensions/MinervaFileCache/src/Store.php"
 test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "15860c4f5579bf7c298b49bb2ed9b62290254c64"
 php -l "$root/ops/interlanguage/privatePairSource.php"
@@ -88,6 +88,10 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 	$wgWikidebatesNativeGraphFileReplayReview = [ 'security_epoch' => str_repeat( 'd', 64 ), 'legacy_sources' => [] ];
 	$wgWikidebatesNativeGraphIndirectFileRetention = str_repeat( 'd', 64 );
 	$wgWikidebatesInterlanguageHtmlReplay = false;
+	if ( is_file( __DIR__ . '/boundary-durable-pair' ) ) {
+		$wgWikidebatesNativeGraphIndependentFileDeadline = str_repeat( 'd', 64 );
+		$wgWikidebatesInterlanguageDurableFileReplay = str_repeat( 'd', 64 );
+	}
 	$wgWikidebatesInterlanguageHtmlPublication = is_file( __DIR__ . '/boundary-produce-pair' );
 	if ( is_file( __DIR__ . '/boundary-serve-pair' ) ) {
 		$wgWikidebatesInterlanguageHtmlReplay = [
@@ -2742,6 +2746,7 @@ try:
 	print('WD_INTERLANGUAGE_EXACT_COVERAGE_VALIDATOR_PAIR=PASS', flush=True)
 	serve_flag = root / 'en' / 'boundary-serve-pair'
 	produce_flag = root / 'en' / 'boundary-produce-pair'
+	durable_flag = root / 'en' / 'boundary-durable-pair'
 	publication_veto = root / 'en' / 'boundary-pair-publication-veto'
 	actual_candidates = {}
 	def original_pair_files():
@@ -2790,7 +2795,7 @@ try:
 	def assert_pair_recovered():
 		for skin, candidate in actual_candidates.items():
 			assert_real_hit(skin, candidate)
-	def assert_autonomous_publication(graph=None):
+	def assert_autonomous_publication(graph=None, durable=False):
 		assert not mode_path.exists() and not projection_path.exists()
 		assert not (root / 'en' / 'real-graph-candidate.json').exists()
 		produce_flag.touch()
@@ -2834,9 +2839,15 @@ try:
 					stamp = entry['reviewed_proof']['stamp']
 					assert stamp['epoch'] == (None if graph is None else graph['epoch'])
 					if graph is not None:
-						assert entry['expires'] <= stamp['valid_until'] <= graph['until']
+						deadline = entry['publication_source_expires'] if durable else entry['expires']
+						assert deadline <= stamp['valid_until'] <= graph['until'], (deadline, stamp, graph)
 						assert {parent_key, debate_key, old_peer_name}.issubset({n['title'] for n in stamp['nodes']})
-					assert entry['expires'] > time.time() and 'publication_source_expires' not in entry
+					if durable:
+						assert stamp['version'] == 3 and entry['created'] < entry['publication_source_expires'] < entry['expires']
+						assert re.fullmatch(r'[0-9a-f]{32}', entry['retained_generation'])
+					else:
+						assert 'publication_source_expires' not in entry and 'retained_generation' not in entry
+					assert entry['expires'] > time.time()
 					candidate = {'body_sha256': http['body_sha256']}
 				finally:
 					serve_flag.unlink(missing_ok=True)
@@ -2845,7 +2856,7 @@ try:
 				assert_real_hit(skin, candidate)
 				actual_candidates[skin] = candidate
 				print('WD_INTERLANGUAGE_AUTONOMOUS_PUBLICATION=' + skin + ':' +
-					('neutral' if graph is None else 'graph') + ':PASS', flush=True)
+					('durable' if durable else ('neutral' if graph is None else 'graph')) + ':PASS', flush=True)
 		finally:
 			produce_flag.unlink(missing_ok=True)
 			serve_flag.unlink(missing_ok=True)
@@ -2990,10 +3001,66 @@ try:
 		assert original_pair_files() == files
 		assert_pair_refused('source-revision')
 		assert_autonomous_publication(graph)
+		# Newly published durable originals only. Do not edit the existing
+		# cache files, MAC, source expiry, graph stamp or graph epoch.
+		short = pair_eval('en', "wdTestShortenRealGraph( '" + old_peer_name + "', " +
+			str(graph['epoch']) + ', ' + str(graph['until']) + ' )')
+		assert time.time() < short <= graph['until']
+		durable_graph = dict(graph, until=short)
+		durable_flag.touch()
+		try:
+			assert_autonomous_publication(durable_graph, durable=True)
+			files = original_pair_files()
+			entries = [json.loads(gzip.decompress(pathlib.Path(path).read_bytes())) for path in files]
+			assert len(entries) == 2 and {entry['identity']['skin'] for entry in entries} == {'vector', 'minerva'}
+			assert all(entry['publication_source_expires'] <= short for entry in entries)
+			# Temporary withdrawal of the independent approval: no serving
+			# and no overwrite even with the ordinary publisher still enabled.
+			durable_flag.unlink()
+			produce_flag.touch()
+			try:
+				assert_pair_refused('durable-approval-withdrawn')
+			finally:
+				produce_flag.unlink(missing_ok=True)
+				durable_flag.touch()
+			assert original_pair_files() == files
+			assert_pair_recovered()
+			# Natural lapse of the actual original native proof. No forged
+			# timestamps, re-signing or artificial modification of payloads.
+			delay = max(0, short - time.time() + 1)
+			assert delay <= 21, delay
+			time.sleep(delay)
+			assert all(entry['publication_source_expires'] < time.time() < entry['expires'] for entry in entries)
+			assert pair_eval('en', "\\MediaWiki\\Extension\\Wikidebates\\ArgumentGraph\\GraphReadReview::currentEpochMatches( '" +
+				entries[0]['identity']['contract'] + "', " + str(graph['epoch']) + ', ' + str(short) + ' )') is False
+			assert_pair_recovered()
+			assert original_pair_files() == files
+			print('WD_INTERLANGUAGE_DURABLE_SOURCE_DEADLINE=PASS', flush=True)
+			# Use the actual MediaWiki purge and deferred-update path; the
+			# independently approved policy makes this an indirect touch.
+			query = "SELECT CONCAT(page_latest,':',page_touched) FROM page WHERE page_namespace=0 AND page_title='" + old_peer_name + "'"
+			before_touch = sql('en', query)
+			assert pair_eval('en', "(function () { $s = \\MediaWiki\\MediaWikiServices::getInstance(); " +
+				"$p = $s->getWikiPageFactory()->newFromTitle( \\MediaWiki\\Title\\Title::makeTitle( NS_MAIN, '" + old_peer_name + "' ) ); " +
+				"$ok = $p->doPurge(); \\DeferredUpdates::doUpdates(); " +
+				"$s->getDBLoadBalancerFactory()->commitPrimaryChanges( __METHOD__ ); return $ok; })()") is True
+			after_touch = sql('en', query)
+			assert before_touch != after_touch and before_touch.split(':')[0] == after_touch.split(':')[0]
+			assert original_pair_files() == files
+			assert_pair_recovered()
+			print('WD_INTERLANGUAGE_DURABLE_NATIVE_INDIRECT_TOUCH=PASS', flush=True)
+			# A live global graph quarantine must still refuse both original
+			# graph-bearing files, even though their file deadlines are live.
+			assert pair_eval('en', 'wdTestQuarantineRealGraph()') is True
+			assert_pair_refused('durable-graph-quarantine')
+			assert original_pair_files() == files
+		finally:
+			durable_flag.unlink(missing_ok=True)
 		print('WD_INTERLANGUAGE_ORDINARY_PUBLICATION_ISOLATION=PASS', flush=True)
 	finally:
 		serve_flag.unlink(missing_ok=True)
 		produce_flag.unlink(missing_ok=True)
+		durable_flag.unlink(missing_ok=True)
 		publication_veto.unlink(missing_ok=True)
 finally:
 	# Bounded fixed diagnostic codes, never raw request/response or logs.

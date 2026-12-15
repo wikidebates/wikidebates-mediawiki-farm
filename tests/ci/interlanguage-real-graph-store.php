@@ -108,6 +108,43 @@ function wdTestPrepareRealGraph(): array {
 	} finally { $owner->release( !$success ); }
 }
 
+/**
+ * Shorten (never extend) the just-audited disposable graph lease and
+ * invalidate the subject's native parser metadata and strict file generation.
+ * A subsequent actual render must observe the short live graph proof.
+ */
+function wdTestShortenRealGraph( string $name, int $epoch, int $auditedUntil ): int {
+	wdRealGraphRoot();
+	$services = MediaWikiServices::getInstance();
+	$db = GraphStore::database();
+	$contract = GraphReadReview::configuredContract( 'en' );
+	$now = time();
+	$until = min( $auditedUntil, $now + 20 );
+	wdRealGraphCheck( PHP_SAPI === 'cli' && $db->getDBname() === 'ill_ci_en' &&
+		$until > $now + 10 && is_string( $contract ) &&
+		GraphReadReview::currentEpochMatches( $contract, $epoch, $auditedUntil ) &&
+		GraphChangeJournal::pending( $db ) === [] &&
+		GraphChangeJournal::checkpoint( $db, $epoch, $contract, $until, $now ),
+		'strictly shortened existing audited checkpoint' );
+	$services->getDBLoadBalancerFactory()->commitPrimaryChanges( __METHOD__ );
+	$page = $services->getPageStore()->getPageByName( NS_MAIN, $name,
+		\Wikimedia\Rdbms\IDBAccessObject::READ_LATEST );
+	wdRealGraphCheck( $page !== null, 'existing subject' );
+	$services->getParserCache()->deleteOptionsKey( $page );
+	wdRealGraphStore()->invalidateIndirect( $name );
+	return $until;
+}
+
+/** Actual native hard quarantine; this is the last disposable phase. */
+function wdTestQuarantineRealGraph(): bool {
+	wdRealGraphRoot();
+	$db = GraphStore::database();
+	wdRealGraphCheck( PHP_SAPI === 'cli' && $db->getDBname() === 'ill_ci_en', 'quarantine fixture' );
+	$db->doAtomicSection( __METHOD__, static fn () => GraphChangeJournal::invalidateAll( $db ) );
+	MediaWikiServices::getInstance()->getDBLoadBalancerFactory()->commitPrimaryChanges( __METHOD__ );
+	return true;
+}
+
 function wdRealGraphStore(): Store {
 	$root = wdRealGraphRoot();
 	$config = MediaWikiServices::getInstance()->getMainConfig();
