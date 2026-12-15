@@ -674,7 +674,8 @@ if ( PHP_SAPI !== 'cli' || getenv( 'CI' ) !== 'true' ||
 	throw new RuntimeException( 'Wrong disposable inspection context' );
 }
 $name = getenv( 'WD_INSPECTION_SUBJECT' );
-if ( !in_array( $name, [ 'dependent', 'fallback', 'magic', 'unlinked', 'replacement', 'unregistered', 'disk new' ], true ) ) {
+if ( !in_array( $name, [ 'dependent', 'fallback', 'magic', 'unlinked', 'replacement', 'unregistered', 'disk new',
+	'durable absent', 'durable ambiguous', 'durable group' ], true ) ) {
 	throw new RuntimeException( 'Unexpected synthetic subject' );
 }
 $title = \MediaWiki\Title\Title::newFromText( 'WD cache boundary ' . $name );
@@ -3579,6 +3580,78 @@ try:
 		fr_short_parser.unlink(missing_ok=True)
 		fr_standard.unlink(missing_ok=True)
 		fr_full.unlink(missing_ok=True)
+
+	# Exercise the exact existing dependent policies for three mapping shapes.
+	# These are neutral pages, independent of the earlier quarantined graph.
+	# No-match/ambiguity contain no foreign bytes: ordinary historical file
+	# admission is not a claim that the current mapping remains absent.
+	# A positive multi-language group is outside the direct-pair proof.
+	no_match = 'WD_cache_boundary_durable_absent'
+	ambiguous = 'WD_cache_boundary_durable_ambiguous'
+	group = 'WD_cache_boundary_durable_group'
+	group_source = 'WD_cache_boundary_durable_group_source'
+	for suffix in ('one', 'two'):
+		edit_disk('fr', 'WD_cache_boundary_durable_ambiguous_' + suffix,
+			'Central candidate [[en:WD cache boundary durable ambiguous]]')
+	edit_disk('fr', group_source,
+		'Central group [[en:WD cache boundary durable group]][[de:WD cache boundary durable group german]]')
+	for subject in (no_match, ambiguous, group):
+		edit_disk('en', subject, 'WD dependent public fixture')
+	assert inspect('durable absent') == {'state': 'no-match'}
+	assert inspect('durable ambiguous') == {'state': 'ambiguous-native'}
+	mapping = inspect('durable group')
+	assert mapping['state'] == 'native' and sorted(row['lang'] for row in mapping['links']) == ['de', 'fr'], mapping
+	group_id = int(sql('fr', "SELECT page_id FROM page WHERE page_namespace=0 AND page_title='" + group_source + "'"))
+	assert group_id > 0
+	assert pair_eval('fr', "InterlanguageDirectPairObservation::source(" + str(group_id) +
+		", 'en', '" + group + "')") is None
+	def dependent_files(subject):
+		digest = hashlib.sha256(subject.encode()).hexdigest()
+		return {str(path): (path.stat().st_ino, path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
+			for path in real_store.glob('*/' + digest[:2] + '/' + digest + '/*.reviewed.cache')}
+	for flag in (serve_flag, produce_flag, durable_flag, standard_flag, profile_review):
+		flag.touch()
+	try:
+		for subject, state in ((no_match, 'no-match'), (ambiguous, 'ambiguous-native')):
+			assert not dependent_files(subject)
+			for skin in ('vector', 'minerva'):
+				facts = observe('en', subject, skin, native_graph=True)
+				origin_state(facts, {state})
+				assert_binding(facts, {'no-match'} if state == 'no-match' else {None})
+				row, = facts['outputs']
+				assert row['capture'] and row['output_boundary'] and not row['module'], facts
+				assert not row['links'] and not facts['final_links'], facts
+				assert facts['graph_http']['diagnostic'] == 'MISS', facts['graph_http']
+			original = dependent_files(subject)
+			assert len(original) == 2, original
+			for path in original:
+				entry = json.loads(gzip.decompress(pathlib.Path(path).read_bytes()))
+				assert entry['identity']['format'] == 'WikidebatesReviewedGraphHTML-1', entry['identity']
+				assert entry['retention']['version'] == 3 and entry['expires'] > entry['publication_source_expires']
+				assert entry['reviewed_proof']['stamp']['epoch'] is None
+				assert 'interlanguage' not in entry['reviewed_proof']
+			for skin in ('vector', 'minerva'):
+				body, http = boundary_http('en', subject, skin, native_graph=True)
+				assert http['diagnostic'] == 'HIT' and b'WD dependent public fixture' in body, http
+				log = root / 'en' / 'boundary-parses.log'
+				assert not log.exists() or not any(json.loads(line)['title'] == subject
+					for line in log.read_text().splitlines()), 'Dependent ordinary HIT parsed subject'
+			assert dependent_files(subject) == original
+		print('WD_INTERLANGUAGE_DEPENDENT_EMPTY_UI_DURABLE=PASS', flush=True)
+		for skin in ('vector', 'minerva'):
+			facts = observe('en', group, skin, native_graph=True)
+			origin_state(facts, {'native'})
+			assert_binding(facts, {'native'})
+			row, = facts['outputs']
+			assert row['module'] and not row['capture'], facts
+			assert sorted(facts['final_links']) == sorted(structured_links(mapping)), facts
+			assert facts['graph_http']['diagnostic'] not in ('HIT', 'MISS', 'HIT; source=interlanguage',
+				'MISS; source=interlanguage'), facts['graph_http']
+			assert not dependent_files(group), 'Multi-group projection published outside reviewed pair scope'
+		print('WD_INTERLANGUAGE_DEPENDENT_MULTIGROUP_REFUSAL=PASS', flush=True)
+	finally:
+		for flag in (serve_flag, produce_flag, durable_flag, standard_flag, profile_review):
+			flag.unlink(missing_ok=True)
 finally:
 	# Bounded fixed diagnostic codes, never raw request/response or logs.
 	php_log = private_root / 'php.log'
