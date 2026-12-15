@@ -247,8 +247,17 @@ function wdTestPublishRealGraphStore( array $observed, array $review, array $lea
 			$entry['expires'] <= $c['source_expires'] && $entry['expires'] > time() && $entry['reviewed_proof']['stamp'] === $stamp &&
 			$entry['retention']['transclusions'] === $c['local_sources'] && $checkCurrent(),
 			'authenticated exact decoded original bytes' );
+		// Check the REAL ordinary key, not merely a request for the
+		// incompatible interlanguage format through the ordinary reader.
+		$ordinary = json_decode( $variant, true, 16, JSON_THROW_ON_ERROR );
+		$ordinary[0] = GraphHtmlCache::FORMAT;
+		$ordinary = json_encode( $ordinary, JSON_THROW_ON_ERROR );
+		$ordinaryIdentity = array_replace( $i, [ 'format' => GraphHtmlCache::FORMAT ] );
+		$ordinaryEntry = $store->readIfPresent( $page, $ordinary, $ordinaryIdentity )['entry'];
 		wdRealGraphCheck( $store->read( $page, $variant, $i )['entry'] === null &&
-			$store->readSealedCandidate( $page, $variant, true ) === null, 'ordinary reader isolation' );
+			$store->readSealedCandidate( $page, $variant, true ) === null &&
+			( $ordinaryEntry === null || $ordinaryEntry['body'] !== $data['body'] ),
+			'ordinary reader and actual key isolation' );
 		echo "WD_AUTH_PAIR_REAL_GRAPH_STORE=PASS\n";
 	} finally { FileSecurityFence::release( $local ); }
 }

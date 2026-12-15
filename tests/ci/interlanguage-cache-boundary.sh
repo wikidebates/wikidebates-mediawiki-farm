@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "09c2175ff6a22cf6aa025a1d44584ac8eec215dc"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "f99f681d91edd1243f0c4c64f2bc7f4fac7d1f88"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
@@ -820,6 +820,7 @@ done
 # Independent HTTP processes, no fabricated proof, no cache admission change.
 export WD_BOUNDARY_CONFIG="$config"
 python3 - <<'PY'
+import fcntl
 import hashlib
 import hmac
 import json
@@ -973,11 +974,14 @@ def boundary_request(lang, name, skin, native_graph=False):
 
 boundary_traces = ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log',
 	'boundary-disk-input.log', 'boundary-final-output.json')
-def boundary_http(lang, name, skin, native_graph=False):
+def boundary_http(lang, name, skin, native_graph=False, extra_headers=None):
 	directory = root / lang
 	for file in boundary_traces:
 		(directory / file).unlink(missing_ok=True)
-	with urllib.request.urlopen(boundary_request(lang, name, skin, native_graph), timeout=30) as response:
+	request = boundary_request(lang, name, skin, native_graph)
+	for name, value in (extra_headers or {}).items():
+		request.add_header(name, value)
+	with urllib.request.urlopen(request, timeout=30) as response:
 		body = response.read()
 		graph_http = {'cache_control': response.headers.get_all('Cache-Control'),
 			'diagnostic': response.headers.get('X-Wikidebates-Graph-HTML-Cache'),
@@ -2728,6 +2732,7 @@ try:
 	assert pair_eval('en', "(function () { \\MediaWiki\\Extension\\Wikidebates\\Reading\\ReviewedCacheCoverage::verifyRelease(); return true; })()") is True
 	print('WD_INTERLANGUAGE_EXACT_COVERAGE_VALIDATOR_PAIR=PASS', flush=True)
 	serve_flag = root / 'en' / 'boundary-serve-pair'
+	actual_candidates = {}
 	def original_pair_files():
 		# Compare the actual compressed payloads and immutable file facts,
 		# not an artificial body supplied by a test caller.
@@ -2755,6 +2760,25 @@ try:
 			print('WD_INTERLANGUAGE_ACTUAL_HTTP_HIT=' + skin + ':PASS', flush=True)
 		finally:
 			serve_flag.unlink(missing_ok=True)
+	def assert_pair_refused(reason, extra_headers=None):
+		assert not mode_path.exists() and not projection_path.exists()
+		files = original_pair_files()
+		assert files
+		serve_flag.touch()
+		try:
+			for skin in ('vector', 'minerva'):
+				_, http = boundary_http('en', old_peer_name, skin, native_graph=True,
+					extra_headers=extra_headers)
+				assert http['status'] == 200 and http['cache_control'] == ['private, no-store, max-age=0'], (reason, skin, http)
+				assert http['diagnostic'] != 'HIT; source=interlanguage', (reason, skin, http)
+				assert not (root / 'en' / 'real-graph-candidate.json').exists()
+				assert original_pair_files() == files, (reason, skin, 'refusal rewrote original')
+		finally:
+			serve_flag.unlink(missing_ok=True)
+		print('WD_INTERLANGUAGE_HTTP_REFUSAL=' + reason + ':PASS', flush=True)
+	def assert_pair_recovered():
+		for skin, candidate in actual_candidates.items():
+			assert_real_hit(skin, candidate)
 	def real_graph_phase(graph=None):
 		ready.unlink(missing_ok=True)
 		release.unlink(missing_ok=True)
@@ -2792,6 +2816,7 @@ try:
 					assert 'final_output' in facts, (skin, 'missing final buffer', facts['outputs'])
 					final = facts['final_output']
 					assert final['graph_capture_error'] is None, (skin, final['graph_capture_error'])
+					assert facts['graph_http']['diagnostic'] == 'BYPASS; reason=interlanguage-projection', facts['graph_http']
 					assert final['complete'] and final['scope_started'] and final['scope_composed'] and final['scope_closed'], final
 					candidate = final['scope_result']
 					assert candidate is not None and candidate['observation'] == before, (skin, final)
@@ -2816,6 +2841,7 @@ try:
 					# helper owns its own additional pair lease through writing.
 					assert transport_case('real-store', private=True) == before and holder.poll() is None
 					assert_real_hit(skin, candidate)
+					actual_candidates[skin] = candidate
 					assert holder.poll() is None
 					# Restore only the producer fixture for the next fresh skin.
 					projection_path.write_text(json.dumps(before))
@@ -2836,6 +2862,12 @@ try:
 			assert holder.returncode == 0 and 'WD_PAIR_NATIVE true' in stdout, (stdout, stderr)
 	try:
 		real_graph_phase()
+		# A generation-only invalidation while the pair and graph are still
+		# eligible must fence both candidates. Do not remove or re-seal them.
+		files = original_pair_files()
+		assert pair_eval('en', "(function () { wdRealGraphStore()->invalidateIndirect( '" + old_peer_name + "' ); return true; })()") is True
+		assert original_pair_files() == files
+		assert_pair_refused('indirect-generation')
 		# Author the same reviewed literal models and actual parent chain as
 		# Core's argumentGraphRecentDebates native lab. No graph table writes
 		# from Python, no reuse of the previous neutral HTML or its stamp.
@@ -2853,6 +2885,39 @@ try:
 		assert graph['inventory'] >= graph['sources'] >= 3 and graph['edges'] >= 2, graph
 		print('WD_INTERLANGUAGE_FULL_DISPOSABLE_GRAPH_AUDIT=PASS', flush=True)
 		real_graph_phase(graph)
+		# Actual HTTP refusal and re-admission of the very same originals:
+		# use stable kernel locks without changing any approved epoch.
+		local_marker = real_store / ('.wd-file-security-' + hashlib.sha256(b'ill_ci_en').hexdigest() + '.lock')
+		for marker, reason in ((pair_marker('ill_ci_fr'), 'source-lease-busy'),
+			(pair_marker('ill_ci_en'), 'dependent-lease-busy'), (local_marker, 'local-lease-busy')):
+			with marker.open('r+b') as held:
+				fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+				assert_pair_refused(reason)
+			assert_pair_recovered()
+		socket = private_root / 'pair.sock'
+		socket.chmod(0o666)
+		try:
+			assert_pair_refused('socket-permission')
+		finally:
+			socket.chmod(0o600)
+		assert_pair_recovered()
+		assert_pair_refused('request-veto', {'X-Requested-With': 'XMLHttpRequest'})
+		assert_pair_recovered()
+		# Ordinary source edit with unchanged positive native mapping.
+		# Both leases/epochs are still approved; it is the authenticated
+		# source revision that must reject the old original, not a local
+		# generation bump or a fabricated source failure.
+		previous = transport_case('valid', private=True)
+		assert previous is not None
+		files = original_pair_files()
+		edit_disk('fr', producer_name, 'New source revision, same direct pair [[en:WD cache boundary producer peer old]]')
+		current = transport_case('valid', private=True)
+		assert current is not None and current['source']['revision'] != previous['source']['revision']
+		assert current['pageid'] == previous['pageid'] and current['revision'] == previous['revision']
+		assert_approved()
+		assert original_pair_files() == files
+		assert_pair_refused('source-revision')
+		print('WD_INTERLANGUAGE_ORDINARY_PUBLICATION_ISOLATION=PASS', flush=True)
 	finally:
 		serve_flag.unlink(missing_ok=True)
 finally:
