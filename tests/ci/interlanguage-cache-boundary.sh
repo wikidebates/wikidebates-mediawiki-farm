@@ -27,6 +27,29 @@ if ( is_file( __DIR__ . '/boundary-read-denied' ) ) {
 $wgDebugLogGroups['ParserCache'] = __DIR__ . '/boundary-parser.log';
 require_once "$IP/extensions/Wikidebates/src/ArgumentGraph/GraphRenderCache.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php";
+// Distinguish the actual revision input from native interface parses
+// using the same Title (and sometimes the same revision ID). All traces
+// are confined to the synthetic disk subjects and contain no input text.
+$wgHooks['ParserBeforeInternalParse'][] = static function ( $parser, &$text, $stripState ) {
+	$name = $parser->getTitle()?->getDBkey() ?? '';
+	if ( !in_array( $name, [ 'WD_cache_boundary_disk_old', 'WD_cache_boundary_disk_new' ], true ) ) {
+		return true;
+	}
+	$frames = [];
+	foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 48 ) as $frame ) {
+		$frames[] = ( $frame['class'] ?? '' ) . '::' . $frame['function'];
+	}
+	file_put_contents( __DIR__ . '/boundary-disk-input.log', json_encode( [
+		'title' => $name, 'reason' => $parser->getOptions()->getRenderReason(),
+		'revision' => $parser->getRevisionId(),
+		'interface' => $parser->getOptions()->getInterfaceMessage() === true,
+		'contains_subject_body' => str_contains( $text, 'Original public fixture content for' ) ||
+			str_contains( $text, 'New public fixture revision' ),
+		'input_sha256' => hash( 'sha256', $text ),
+		'frames' => $frames,
+	], JSON_THROW_ON_ERROR ) . "\n", FILE_APPEND | LOCK_EX );
+	return true;
+};
 $wgHooks['ParserAfterParse'][] = static function ( $parser, &$text, $stripState ) {
 	$name = $parser->getTitle()?->getDBkey() ?? '';
 	if ( str_starts_with( $name, 'WD_cache_boundary_' ) ) {
@@ -601,7 +624,7 @@ print('WD_INTERLANGUAGE_NATIVE_DEBUG_OBSERVER=PASS', flush=True)
 
 def observe(lang, name, skin):
 	directory = root / lang
-	for file in ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log'):
+	for file in ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log', 'boundary-disk-input.log'):
 		(directory / file).unlink(missing_ok=True)
 	url = f'http://127.0.0.1:{ports[lang]}/index.php?' + urllib.parse.urlencode({
 		'title': name.replace('_', ' '), 'useskin': skin
@@ -620,6 +643,8 @@ def observe(lang, name, skin):
 	parses = directory / 'boundary-parses.log'
 	facts['native_hit_logged'] = log.exists() and 'ParserOutput cache found' in log.read_text()
 	records = [json.loads(line) for line in parses.read_text().splitlines()] if parses.exists() else []
+	input_log = directory / 'boundary-disk-input.log'
+	facts['disk_inputs'] = [json.loads(line) for line in input_log.read_text().splitlines()] if input_log.exists() else []
 	facts['subject_parse_reasons'] = sorted({
 		str(row['reason']) for row in records if row['title'] == name
 	})
@@ -1127,7 +1152,13 @@ disk_files = {}
 original = {}
 for name in disk_subjects:
 	for skin in skins:
-		observe('en', name, skin)
+		first = observe('en', name, skin)
+		# Positive control: the input probe must detect a real fresh
+		# parse of each subject before any retained replay is attempted.
+		if skin == skins[0]:
+			assert any(row['title'] == name and row['contains_subject_body'] and
+				row['reason'] == 'page-view' and not row['interface']
+				for row in first['disk_inputs']), first
 		warm = observe('en', name, skin)
 		assert warm['native_hit_logged'] and not warm['subject_page_view_parsed'], warm
 		capture_flag = root / 'en' / 'boundary-disk-capture'
@@ -1178,6 +1209,8 @@ try:
 			assert projection['module'] == (name == disk_subjects[1]), current
 			assert projection['module'] == ('ext.Interlanguage' in current['effective_modules']), current
 			assert not current['subject_page_view_parsed'], current
+			assert not any(row['contains_subject_body'] or row['reason'] == 'page-view'
+				for row in current['disk_inputs']), current
 			assert current['disk_capture'] is None and current['disk_replay'], current
 			receipt = current['disk_replay']
 			assert receipt['native_cache_miss'] and receipt['original_expired'], current
@@ -1197,7 +1230,7 @@ finally:
 # Keep the original file and its proof untouched; only feed test copies.
 def expect_disk_refusal(name, skin, reason):
 	directory = root / 'en'
-	for file in ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log'):
+	for file in ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log', 'boundary-disk-input.log'):
 		(directory / file).unlink(missing_ok=True)
 	url = f'http://127.0.0.1:{ports["en"]}/index.php?' + urllib.parse.urlencode({
 		'title': name.replace('_', ' '), 'useskin': skin
@@ -1216,12 +1249,32 @@ def expect_disk_refusal(name, skin, reason):
 	assert facts['disk_refusal'] == reason and facts['disk_replay'] is None, facts
 	assert facts['disk_projection'] is None and facts['outputs'] == [], facts
 	parses = directory / 'boundary-parses.log'
-	assert not parses.exists() or not any(
-		json.loads(line)['title'] == name for line in parses.read_text().splitlines()
-	), reason
+	after_records = [json.loads(line) for line in parses.read_text().splitlines()
+		if json.loads(line)['title'] == name] if parses.exists() else []
+	input_log = directory / 'boundary-disk-input.log'
+	inputs = [json.loads(line) for line in input_log.read_text().splitlines()
+		if json.loads(line)['title'] == name] if input_log.exists() else []
+	# A reason of "unknown" is NOT by itself evidence of an auxiliary
+	# parse. Require actual interface mode and an interface parsing
+	# call frame, as well as absence of the synthetic revision text.
+	# Every after-parse event must have an observed input with the
+	# same title/reason/revision; unknown non-interface paths refuse.
+	print('WD_INTERLANGUAGE_DISK_REFUSAL_PARSE ' + json.dumps({
+		'reason': reason, 'skin': skin, 'after_records': after_records,
+		'inputs': inputs,
+	}, separators=(',', ':')), flush=True)
+	for row in inputs:
+		assert not row['contains_subject_body'] and row['reason'] != 'page-view', row
+		assert row['interface'] and any(frame.endswith('::parseAsInterface') or
+			frame.endswith('::parse') and frame.startswith('Message::')
+			for frame in row['frames']), row
+	for row in after_records:
+		assert any(all(entry[k] == row[k] for k in ('title', 'reason', 'revision'))
+			for entry in inputs), (row, inputs)
 	print('WD_INTERLANGUAGE_DISK_REFUSAL ' + json.dumps({
 		'subject': name, 'skin': skin, 'reason': reason,
-		'no_replay': True, 'no_subject_parse': True, 'no_original_body': True,
+		'no_replay': True, 'no_subject_body_parse': True, 'no_original_body': True,
+		'interface_parse_count': len(after_records),
 	}, separators=(',', ':')), flush=True)
 
 disk_flag.touch()
