@@ -2836,7 +2836,7 @@ try:
 					if graph is not None:
 						assert entry['expires'] <= stamp['valid_until'] <= graph['until']
 						assert {parent_key, debate_key, old_peer_name}.issubset({n['title'] for n in stamp['nodes']})
-					assert entry['expires'] > time() and 'publication_source_expires' not in entry
+					assert entry['expires'] > time.time() and 'publication_source_expires' not in entry
 					candidate = {'body_sha256': http['body_sha256']}
 				finally:
 					serve_flag.unlink(missing_ok=True)
