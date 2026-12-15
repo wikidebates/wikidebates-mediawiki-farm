@@ -59,6 +59,9 @@ use Wikimedia\Timestamp\TimestampException;
  */
 class MergeHistory {
 
+	/** The independent interwiki visibility hook runs before the native mutation. */
+	public const WIKIDEBATES_INTERLANGUAGE_VISIBILITY_GUARD_VERSION = 1;
+
 	/** The native mutation withdraws durable-file approval before a source escapes its guard. */
 	public const WIKIDEBATES_SOURCE_HISTORY_GUARD_VERSION = 1;
 
@@ -340,6 +343,14 @@ class MergeHistory {
 				'WikidebatesBeforeSourceVisibilityReduction', [ $sourceNamespace ]
 			)
 		) {
+			return $status->fatal( 'wikidebates-file-security-fence-unavailable' );
+		}
+
+		// History ownership can change the visibility of an incorporated
+		// revision, regardless of either namespace.
+		if ( !\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
+			'WikidebatesBeforeInterlanguageVisibilityReduction', []
+		) ) {
 			return $status->fatal( 'wikidebates-file-security-fence-unavailable' );
 		}
 

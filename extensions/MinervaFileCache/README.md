@@ -650,3 +650,26 @@ there is no separate experimental Core SHA. The coordinator requires both
 public FR/EN jobs on subsequent Core and Vector candidates. The exact private
 Minerva FR/EN verification remains a separate release prerequisite. This
 validation does not itself activate any production reviewed reader or cache.
+
+
+### Isolated interlanguage HTML files (#398)
+
+The explicit `publishInterlanguageCandidate` / `readInterlanguageSnapshot`
+methods reserve `WikidebatesInterlanguageGraphHTML-1` in a distinct
+`.interlanguage.reviewed.cache` filename. Ordinary producers and readers
+cannot use it. A structural V3 seal is mandatory; the Store does not grant
+admission. Core must authenticate the original bytes and historical sources,
+observe the live pair and hold its visibility fences through the final
+nonblocking generation handoff. Strict predecessors retain their exact
+identity, generation and original source deadline. The separately approved
+new durable publication mode authenticates the retained generation and, when
+the file lifetime exceeds source expiry, both original deadlines. It permits
+indirect touches only, not a different revision, contract, skin, epoch,
+variant or hard generation. No re-signing or promotion of old strict files.
+Prune retains live bytes without rewriting them; hard invalidation removes
+the isolated format. Older binaries may prune unknown suffixes on rollback:
+review rollback and suspend incompatible cleanup before deploying. Tests use
+synthetic seals for Store structure only; they do not prove actual admission.
+The paired Core and Interlanguage runtime, private FPM installation and
+explicit configuration approvals are separate prerequisites. No setting or
+new replay path is enabled by this Farm change alone.
