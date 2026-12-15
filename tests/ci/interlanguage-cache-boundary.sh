@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "060d28d463ab85b4f89c462d86578e1bc5fecfc5"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "7c7507b0c288e26001b82fe881521c68d2f5bcc9"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
@@ -46,6 +46,7 @@ $wgDebugLogGroups['ParserCache'] = __DIR__ . '/boundary-parser.log';
 require_once "$IP/extensions/Wikidebates/src/ArgumentGraph/GraphRenderCache.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/InterlanguageFinalOutputWitness.php";
+require_once "$IP/extensions/Wikidebates/src/Reading/InterlanguageCurrentProjectionRender.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/FileSecurityFence.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/InterlanguageReplayFence.php";
 // The minimal Interlanguage lab does not load the full Core extension.
@@ -266,10 +267,23 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 		$peerUrl = str_replace( '$1', wfUrlencode( $pair['source']['title'] ), $routes['fr']['article'] );
 		$modePath = __DIR__ . '/boundary-final-output-mode';
 		$mode = is_file( $modePath ) ? trim( file_get_contents( $modePath ) ) : 'valid';
-		if ( !in_array( $mode, [ 'valid', 'late-html', 'late-metadata' ], true ) ) {
+		if ( !in_array( $mode, [ 'valid', 'late-html', 'late-metadata', 'fresh', 'fresh-late-html' ], true ) ) {
 			throw new RuntimeException( 'Unexpected final-output fixture mode' );
 		}
-		$finalState = (object)[ 'complete' => false, 'partial' => false, 'mode' => $mode ];
+		$scope = null;
+		$staleRefused = null;
+		if ( str_starts_with( $mode, 'fresh' ) ) {
+			$render = \MediaWiki\Extension\Wikidebates\Reading\InterlanguageCurrentProjectionRender::class;
+			// A mismatched foreign revision passes the original UI classifier,
+			// but must fail actual current-pair observation before composition.
+			$stale = $render::begin( $out, $foreignRevision );
+			$staleRefused = $stale === null;
+			if ( $stale !== null ) { $stale->close(); }
+			$scope = $render::begin( $out, $pair );
+			if ( $scope !== null ) { $scope->observe( $po ); }
+		}
+		$finalState = (object)[ 'complete' => false, 'partial' => false, 'mode' => $mode,
+			'scope' => $scope, 'scope_composed' => false, 'stale_refused' => $staleRefused ];
 		$out->setProperty( 'wd-ci-final-state', $finalState );
 		if ( !ob_start( static function ( $html, $phase ) use (
 			$final, $mixedFinal, $finalState, $canonical, $peerUrl
@@ -280,9 +294,26 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 			}
 			$complete = $finalState->complete && !$finalState->partial && !( $phase & PHP_OUTPUT_HANDLER_CLEAN );
 			$witness = $complete ? $final->finish( $html, $canonical, $peerUrl ) : null;
+			$scopeResult = null;
+			$scopeClosed = null;
+			if ( $finalState->scope !== null ) {
+				try {
+					if ( $complete ) {
+						$scopeResult = $finalState->scope->finish( $html, $canonical, $peerUrl );
+					}
+				} finally {
+					$finalState->scope->close();
+				}
+				$scopeClosed = $finalState->scope->finish( $html, $canonical, $peerUrl ) === null &&
+					!$finalState->scope->compose();
+			}
 			file_put_contents( __DIR__ . '/boundary-final-output.json', json_encode( [
 				'complete' => $complete, 'mode' => $finalState->mode,
 				'body_sha256' => hash( 'sha256', $html ), 'witness' => $witness,
+				'scope_started' => $finalState->scope !== null,
+				'scope_composed' => $finalState->scope_composed,
+				'scope_result' => $scopeResult, 'scope_closed' => $scopeClosed,
+				'stale_refused' => $finalState->stale_refused,
 				'mixed_refused' => $complete && $mixedFinal->finish( $html, $canonical, $peerUrl ) === null,
 				'single_use' => $complete && $final->finish( $html, $canonical, $peerUrl ) === null,
 			], JSON_THROW_ON_ERROR ) );
@@ -343,6 +374,13 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 		$row['output_boundary'] = $witness::matchesOutputBoundary( $out, $row['links'] );
 	}
 	unset( $row );
+	$finalState = $out->getProperty( 'wd-ci-final-state' );
+	if ( $finalState !== null && $finalState->scope !== null ) {
+		// Native BeforePageDisplay precedes skin and WikiSEO head generation.
+		// Only the matching exact metadata is re-emitted; no original PO
+		// or content body is changed.
+		$finalState->scope_composed = $finalState->scope->compose();
+	}
 	$composition = null;
 	if ( is_file( __DIR__ . '/boundary-compose' ) ) {
 		// Isolated experiment, not a production hook or a source witness.
@@ -434,7 +472,7 @@ $wgHooks['AfterFinalPageOutput'][] = static function ( $out ): void {
 		!is_file( __DIR__ . '/boundary-original-direct-pair.json' ) ) {
 		throw new RuntimeException( 'Wrong disposable final-output context' );
 	}
-	if ( $state->mode === 'late-html' ) {
+	if ( in_array( $state->mode, [ 'late-html', 'fresh-late-html' ], true ) ) {
 		// A genuine native final-output hook adds a conflicting language link.
 		// The witness must see these altered bytes, not BeforePageDisplay.
 		$html = ob_get_clean();
@@ -2314,6 +2352,71 @@ try:
 		finally:
 			mode_path.unlink(missing_ok=True)
 		print('WD_INTERLANGUAGE_FINAL_OUTPUT_WITNESS=PASS', flush=True)
+		# Unlike the preceding correspondence-only test, retain a real pair
+		# lease across authenticated observations BEFORE and AFTER the HTTP
+		# render. The HTTP scope itself owns an additional real lease.
+		# Private disposable CLI fixture only; not a per-request transport.
+		ready.unlink(missing_ok=True)
+		release.unlink(missing_ok=True)
+		holder = subprocess.Popen(['php', 'maintenance/run.php', 'eval'],
+			env=pair_env('en', 'hold'), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+			stderr=subprocess.PIPE, text=True)
+		try:
+			holder.stdin.write("require getenv('WD_CI_PAIR_NATIVE_FILE');\n")
+			holder.stdin.close()
+			holder.stdin = None
+			deadline = time.monotonic() + 15
+			while not ready.is_file():
+				assert holder.poll() is None and time.monotonic() < deadline, 'Fresh render holder did not acquire'
+				time.sleep(0.02)
+			assert configuration_withdraw('fr') is False
+			assert configuration_withdraw('en') is False
+			for skin, mode in (('vector', 'fresh'), ('minerva', 'fresh'), ('vector', 'fresh-late-html')):
+				assert holder.poll() is None
+				before = transport_case('valid')
+				assert before == replacement_peer
+				mode_path.write_text(mode)
+				facts = observe('en', old_peer_name, skin)
+				after = transport_case('valid')
+				assert after == before and holder.poll() is None
+				final = facts['final_output']
+				assert final['complete'] and final['scope_started'] and final['scope_composed'], (skin, mode, final)
+				assert final['scope_closed'] and final['stale_refused'], final
+				assert all(facts['outputs'][0]['pair_projection'].values()), facts
+				if mode == 'fresh':
+					assert final['scope_result'] == {
+						'body_sha256': final['body_sha256'], 'local_sources': captured_local_sources,
+						'observation': before,
+					}, (skin, final)
+					assert facts['hreflang'] == ['en', 'fr'], facts
+				else:
+					assert final['scope_result'] is None and facts['hreflang'] == ['de', 'en', 'fr'], final
+			assert_approved()
+		finally:
+			mode_path.unlink(missing_ok=True)
+			release.touch()
+			try:
+				stdout, stderr = holder.communicate(timeout=10)
+			except subprocess.TimeoutExpired:
+				holder.kill()
+				stdout, stderr = holder.communicate()
+				raise
+			assert holder.returncode == 0 and 'WD_PAIR_NATIVE true' in stdout, (stdout, stderr)
+		# After real revocation, even an identical original output may not
+		# start a fresh projection. Do not repair or rotate it in the reader.
+		assert configuration_withdraw('fr') is True
+		try:
+			mode_path.write_text('fresh')
+			facts = observe('en', old_peer_name, 'vector')
+			final = facts['final_output']
+			assert final['complete'] and final['witness'] is not None, final
+			assert not final['scope_started'] and not final['scope_composed'] and final['scope_result'] is None, final
+			assert transport_case('valid') is None
+		finally:
+			mode_path.unlink(missing_ok=True)
+		assert_withdrawn('fr')
+		rotate_pair('fr')
+		print('WD_INTERLANGUAGE_CURRENT_PROJECTION_RENDER=PASS', flush=True)
 	finally:
 		projection_path.unlink()
 	# Check the actual original local manifest, not a reconstruction from a
