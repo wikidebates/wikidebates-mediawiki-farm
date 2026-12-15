@@ -6,8 +6,6 @@ expected reviewed release manifest digest and shared lock ownership. Read as
 the campaign owner, not as root executing a writable Git checkout.
 """
 from dataclasses import dataclass, field
-import os
-
 import GraphReleaseTransition as transition
 from graphScopeContinuity import LANGUAGES, Refused, pair, require, valid_hex
 from graphScopeEvidence import (
@@ -50,7 +48,7 @@ def validate_accepted(receipt, manifest):
 	try:
 		require(type(receipt) is dict and set(receipt) == {"version", "manifest", "progress"} and
 			type(receipt["version"]) is int and receipt["version"] == 1 and
-			receipt["manifest"] == manifest, "HANDOFF_RECEIPT")
+			transition.digest(receipt["manifest"]) == transition.digest(manifest), "HANDOFF_RECEIPT")
 		progress = transition.validate_progress(receipt["progress"], manifest)
 		require(progress["phase"] == "accepted", "HANDOFF_RECEIPT")
 	except Refused:
@@ -78,7 +76,7 @@ def checked_configuration(manifest, old, new, active, evidence):
 				for row in (old[lang], new[lang], active[lang])) and
 				transition.digest(old[lang]) == manifest["old"][lang] and
 				transition.digest(new[lang]) == manifest["next"][lang] and
-				active[lang] == new[lang], "HANDOFF_REVIEWS")
+				transition.digest(active[lang]) == manifest["next"][lang], "HANDOFF_REVIEWS")
 			reviews = evidence["reviews"][lang]
 			require(type(reviews) is dict and set(reviews) == {"maintenance", "web", "reader"},
 				"HANDOFF_REVIEW_EVIDENCE")
@@ -89,8 +87,8 @@ def checked_configuration(manifest, old, new, active, evidence):
 					row.get("from") == manifest["from"] and row.get("to") == manifest["to"] and
 					row.get("old") == manifest["old"][lang] and
 					row.get("configuration") == configuration and
-					row.get("candidate") == evidence["target"][lang] and
-					"prepared_vendor" in row and row["prepared_vendor"] == evidence["prepared_vendor"] and
+					transition.digest(row.get("candidate")) == transition.digest(evidence["target"][lang]) and
+					"prepared_vendor" in row and transition.digest(row["prepared_vendor"]) == transition.digest(evidence["prepared_vendor"]) and
 					transition.digest(row) == new[lang][key], "HANDOFF_REVIEW_EVIDENCE")
 			require(reviews["web"] == (reviews["maintenance"] | {"kind": "web"}) and
 				reviews["reader"] == (reviews["maintenance"] | {"kind": "reader",

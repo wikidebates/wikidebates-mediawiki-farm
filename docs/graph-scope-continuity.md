@@ -145,3 +145,43 @@ interruption windows, exhaustive phase/receipt/byte combinations and
 actual temporary receipt/configuration file readback. The journal
 projection, authorization, seal and SAPI inputs are fixtures, not a
 real host recovery or approval. No production entry point is added.
+
+## Binding to the actual accepted Farm handoff
+
+The read-only `graphScopeHandoff.py` bridge consumes the current
+updater's existing frozen release.json, previous and next descriptor
+files, evidence.json and completed-deployment-releases receipt. It
+requires the expected manifest digest from the existing trusted
+delivery plan, both exact local Git histories and installed HEADs,
+absence of pending updater, native handoff or deployment hold, and
+both current active descriptor digests. It reuses the release manifest
+and progress validators from GraphReleaseTransition. The original
+per-language configuration hash must be bound by all three review
+evidence digests already present in the accepted reader descriptor.
+A revocation-only predecessor is not enough to prove an active opt-in.
+A runtime-neutral release needs no new literal. No native review or
+completed receipt is created by this module.
+
+The finite operation payload digest binds the accepted release manifest,
+language, old and new exact reviewed descriptors and reader contracts,
+before/after configuration hashes and prior lineage count. It is not
+a consent token or a new operation envelope. The shared authority and
+journal must both independently bind this payload; the recovery bridge
+rejects a different plan even if the two outer operation IDs agree.
+The pre-handoff adapter still needs to authenticate the exact old SAPI
+observation, independently derive the next contract from the staged
+reviewed runtime and construct/approve the payload before allowing
+replacement. The bridge cannot derive an opt-in from a completed
+release alone. Configuration changes after deployment are not accepted
+as the original approved predecessor; the recovery logic handles only
+the exact approved before/after bytes for each language.
+
+All root paths, lock ownership, tracked-tree checks, native descriptor
+validation, actual SAPI observations, trusted activation lineage and
+authorization are supplied by the existing authorized adapter. The
+read-only local loader must run as the private campaign owner, not root
+executing a writable checkout. The fixture tests generate the real
+completed-receipt format using the existing transition.finish() and
+read actual temporary files and Git repositories; native MediaWiki
+review observations and independent authority are still fixtures. The
+live updater, reader and MCP journal are not modified or connected.
