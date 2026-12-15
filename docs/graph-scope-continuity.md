@@ -232,3 +232,12 @@ remain to be integrated. Tests exercise actual temporary file I/O,
 rename, fsync and receipt readback; authorization, journal claims,
 PHP checking and SAPI inputs are fixtures. The module is not invoked
 by any production entry point.
+
+Recovery also fsyncs the existing receipt files and their directories
+before acknowledging preparation or completion. Before committing a
+recovered replacement, fsync the exact live config and its directory
+again, then re-observe the operation and runtime. A failure at either
+durability boundary prevents the corresponding receipt/acknowledgement.
+The journal adapter must not acknowledge an error or retry a claimed
+replacement; the tests include a response lost after the real rename
+and a failure to sync the live file/directory before receipt publication.

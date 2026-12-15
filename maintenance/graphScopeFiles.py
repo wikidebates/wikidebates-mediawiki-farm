@@ -14,7 +14,7 @@ import stat
 import subprocess
 
 from graphScopeContinuity import MAX_CONFIG, Refused, Rotation, digest, require
-from graphScopeEvidence import canonical, identity, unchanged, git, load_target_receipt
+from graphScopeEvidence import MAX_JSON, canonical, identity, unchanged, git, load_target_receipt
 from graphScopeHandoff import CONFIGS, CompletedHandoff, bound_recovery
 from graphScopeRecovery import Observation, RecoveryDecision
 
@@ -202,6 +202,41 @@ def create_file(fd, name, data, *, mode=0o600, gid=None):
 	return info
 
 
+def sync_file(fd, name, maximum, *, private=False, expected=None):
+	handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+		dir_fd=fd)
+	with os.fdopen(handle, "rb") as stream:
+		info = os.fstat(stream.fileno())
+		require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and
+			info.st_nlink == 1 and 0 < info.st_size <= maximum and
+			stat.S_IMODE(info.st_mode) in ((0o600,) if private else MODES) and
+			not os.listxattr(stream.fileno()), "SCOPE_SYNC_METADATA")
+		unchanged(stream.fileno(), name, fd, info)
+		if expected is not None:
+			require(identity(info) == identity(expected.info) and
+				stream.read(maximum + 1) == expected.data, "SCOPE_CONFIG_CHANGED")
+		os.fsync(stream.fileno())
+		unchanged(stream.fileno(), name, fd, info)
+
+
+def sync_existing(private, name, receipt):
+	# A prior process may have stopped before its final directory fsync.
+	# Establish durability again before the common journal acknowledges it.
+	with owned_directory(name, private, private=True) as journal:
+		sync_file(journal, "original.php", MAX_CONFIG, private=True)
+		sync_file(journal, "prepared.json", MAX_JSON, private=True)
+		if receipt.committed is not None:
+			sync_file(journal, "committed.json", MAX_JSON, private=True)
+		os.fsync(journal)
+	os.fsync(private)
+
+
+def sync_live(root, target, actual):
+	sync_file(root, target, MAX_CONFIG, expected=actual[target])
+	os.fsync(root)
+	verify_same_set(root, actual)
+
+
 def json_bytes(record):
 	return (json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
 
@@ -268,13 +303,29 @@ def apply_file_step(*, farm, state, observe, claim_attempt):
 				with owned_directory(name, private, private=True) as journal:
 					prepare(journal, plan, actual[target])
 				return RecoveryDecision("receipt-prepared")
-			if decision.action == "commit-receipt":
+			if decision.action in ("acknowledge-prepared", "acknowledge-committed",
+					"commit-receipt", "begin-replacement"):
+				require(receipt is not None, "SCOPE_RECEIPT_MISSING")
+				sync_existing(private, name, receipt)
+				if decision.action in ("acknowledge-committed", "commit-receipt"):
+					sync_live(root, target, actual)
+				require(load_target_receipt(state, plan.language, plan.successor) == receipt,
+					"SCOPE_RECEIPT_CHANGED")
 				verify_same_set(root, actual)
+			if decision.action == "commit-receipt":
+				fresh = observe()
+				require(same_operation(binding, fresh) and fresh.phase == binding.phase,
+					"SCOPE_OBSERVATION_CHANGED")
+				ready, fresh_receipt, current = inspect(fresh, farm, state, root)
+				require(ready == decision and fresh_receipt == receipt and
+					all(same_snapshot(actual[k], current[k]) for k in CONFIGS),
+					"SCOPE_OBSERVATION_CHANGED")
 				with owned_directory(name, private, private=True) as journal:
 					create_file(journal, "committed.json", json_bytes({
 						"language": plan.language, "scope_enabled": True,
 						"cli_fpm": True, "both_seals_current": True,
 					}))
+				os.fsync(private)
 				return RecoveryDecision("receipt-committed")
 			if decision.action != "begin-replacement":
 				return decision

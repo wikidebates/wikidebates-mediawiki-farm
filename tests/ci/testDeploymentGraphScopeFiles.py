@@ -6,7 +6,6 @@ No production path, privilege escalation, or real configuration execution.
 from dataclasses import replace
 import os
 from pathlib import Path
-import stat
 import subprocess
 import sys
 import tempfile
@@ -274,6 +273,50 @@ class FileStepTests(unittest.TestCase):
 		self.authorized = False
 		self.assertEqual(self.step().state, "reconciliation-required")
 		self.assertIsNone(self.receipt().committed)
+
+	def test_post_rename_sync_failure_cannot_create_committed_receipt(self):
+		self.prepare()
+		self.assertEqual(self.step().state, "replacement-written")
+		self.sapi["fr"] = self.plans["fr"].reviewed_contract
+		with patch.object(files, "sync_live", side_effect=OSError("directory sync failed")):
+			self.reject("SCOPE_FILE_OPERATION_UNCERTAIN")
+		self.assertIsNone(self.receipt().committed)
+		self.finish()
+		self.assertEqual(self.claims, ["fr"])
+
+	def test_recovered_rename_is_synced_before_receipt_publication(self):
+		self.prepare()
+		rename = os.replace
+		def interrupted(*args, **kwargs):
+			rename(*args, **kwargs)
+			raise OSError("lost response")
+		with patch.object(files.os, "replace", side_effect=interrupted):
+			self.reject("SCOPE_FILE_OPERATION_UNCERTAIN")
+		self.sapi["fr"] = self.plans["fr"].reviewed_contract
+		events = []
+		sync = files.sync_live
+		create = files.create_file
+		def sync_checked(*args, **kwargs):
+			result = sync(*args, **kwargs)
+			events.append("live-synced")
+			return result
+		def create_checked(fd, name, data, **kwargs):
+			if name == "committed.json":
+				self.assertEqual(events, ["live-synced"])
+				events.append("receipt")
+			return create(fd, name, data, **kwargs)
+		with patch.object(files, "sync_live", side_effect=sync_checked), \
+				patch.object(files, "create_file", side_effect=create_checked):
+			self.assertEqual(self.step().state, "receipt-committed")
+		self.assertEqual(events, ["live-synced", "receipt"])
+		self.assertEqual(self.claims, ["fr"])
+
+	def test_prepared_ack_requires_receipt_durability(self):
+		self.assertEqual(self.step().state, "receipt-prepared")
+		with patch.object(files, "sync_existing", side_effect=OSError("receipt sync failed")):
+			self.reject("SCOPE_FILE_OPERATION_UNCERTAIN")
+		self.assertEqual(self.step().action, "acknowledge-prepared")
+		self.assertEqual(self.claims, [])
 
 	def test_en_after_fr_uses_exact_committed_peer_and_preserves_fr_inode(self):
 		self.rotate()
