@@ -50,6 +50,9 @@ use WikiPage;
  * @since 1.37
  */
 class DeletePage {
+
+	/** The independent interwiki visibility hook runs before the native mutation. */
+	public const WIKIDEBATES_INTERLANGUAGE_VISIBILITY_GUARD_VERSION = 1;
 	/**
 	 * @internal For use by PageCommandFactory
 	 */
@@ -511,6 +514,14 @@ class DeletePage {
 				'WikidebatesBeforeSourceVisibilityReduction', [ $title->getNamespace() ]
 			)
 		) {
+			return Status::newFatal( 'wikidebates-file-security-fence-unavailable' );
+		}
+
+		// Deletion can change either end of a pair or a historical
+		// dependency. Withdraw the independent opt-in before any mutation.
+		if ( !\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
+			'WikidebatesBeforeInterlanguageVisibilityReduction', []
+		) ) {
 			return Status::newFatal( 'wikidebates-file-security-fence-unavailable' );
 		}
 

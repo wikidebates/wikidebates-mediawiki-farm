@@ -8,6 +8,12 @@ fi
 root=$(pwd)
 config=$(mktemp -d)
 langs=(fr en de es it pt)
+if [[ "${WD_INTERLANGUAGE_CACHE_BOUNDARY:-}" == 1 ]]; then
+	[[ ( "${GITHUB_EVENT_NAME:-}" == pull_request && "${GITHUB_HEAD_REF:-}" == test/398-interlanguage-cache-boundary ) ||
+		( ( "${GITHUB_EVENT_NAME:-}" == push || "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ) &&
+			"${GITHUB_REF:-}" == refs/heads/test/398-interlanguage-cache-boundary ) ]]
+	langs=(fr en)
+fi
 declare -A ports=([en]=18781 [fr]=18782 [de]=18783 [es]=18784 [it]=18785 [pt]=18786)
 pids=()
 cleanup() {
@@ -121,7 +127,8 @@ cat >> "$config/fr/LocalSettings.php" <<'PHP'
 require_once "$IP/extensions/Interlanguage/InterlanguageCentral.php";
 wfLoadExtension( 'Interlanguage' );
 PHP
-for lang in en de es it pt; do
+for lang in "${langs[@]}"; do
+	if [[ "$lang" == fr ]]; then continue; fi
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 require_once "$IP/extensions/Interlanguage/Interlanguage.php";
 $wgInterlanguageExtensionDB = 'ill_ci_fr';
@@ -162,7 +169,7 @@ php -r '
 		$data = json_decode( file_get_contents( $file ), true, 512, JSON_THROW_ON_ERROR );
 		$rules[$data["language"]] = $data["titleRules"];
 	}
-	if ( count( $rules ) !== 6 || $rules["en"]["namespaceAliases"]["ILLalias"] !== "Template" ||
+	if ( count( $rules ) !== ( getenv( "WD_INTERLANGUAGE_CACHE_BOUNDARY" ) === "1" ? 2 : 6 ) || $rules["en"]["namespaceAliases"]["ILLalias"] !== "Template" ||
 		$rules["en"]["namespaceAliases"]["ILLproject"] !== "Wikidebates" ||
 		$rules["en"]["namespaceCase"][""] !== "first-letter" ) {
 		throw new RuntimeException( "Unexpected exported title rules" );
@@ -185,6 +192,12 @@ edit_page() {
 	printf '%s\n' "$content" | MW_CONFIG_FILE="$config/$lang/LocalSettings.php" \
 		php maintenance/run.php edit --user Admin --summary 'Disposable integration fixture' "$title"
 }
+if [[ "${WD_INTERLANGUAGE_CACHE_BOUNDARY:-}" == 1 ]]; then
+	# Reuse this guarded, permission-separated installation; no second lab.
+	source "$root/tests/ci/interlanguage-cache-boundary.sh"
+	exit 0
+fi
+
 # Simulate a common noncanonical spelling in a historical native mapping.
 # All raw rows must remain unchanged; no dictionary or backfill.
 edit_page fr 'Legacy spelling central' 'Legacy link [[en:Template:Legacy spelling]]'

@@ -3,7 +3,8 @@
 	"on": {
 		"push": {
 			"branches": [
-				"main"
+				"main",
+				"test/398-interlanguage-cache-boundary"
 			],
 			"paths": [
 				"extensions/Interlanguage",
@@ -17,7 +18,9 @@
 				"skins/MinervaNeue",
 				"ops/interlanguage/**",
 				"includes/Defines.php",
-				"tests/ci/prepareMediaWikiRelease.py"
+				"tests/ci/prepareMediaWikiRelease.py",
+				"tests/ci/interlanguage-cache-boundary.sh",
+				"tests/ci/interlanguage-*.php"
 			]
 		},
 		"pull_request": {
@@ -33,7 +36,9 @@
 				"skins/MinervaNeue",
 				"ops/interlanguage/**",
 				"includes/Defines.php",
-				"tests/ci/prepareMediaWikiRelease.py"
+				"tests/ci/prepareMediaWikiRelease.py",
+				"tests/ci/interlanguage-cache-boundary.sh",
+				"tests/ci/interlanguage-*.php"
 			]
 		},
 		"workflow_dispatch": null
@@ -67,16 +72,21 @@
 				},
 				{
 					"name": "Initialize only the pinned public dependencies",
-					"run": "set -euo pipefail\nfor path in extensions/Interlanguage extensions/WikiSEO skins/Vector; do\n\texpected=$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\n\ttest -n \"$expected\"\n\tgit -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- \"$path\"\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$expected\"\n\ttest -z \"$(git -C \"$path\" status --porcelain)\"\ndone\ngit -c 'url.https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git.insteadOf=https://gerrit.wikimedia.org/r/mediawiki/extensions/MobileFrontend' submodule update --init --depth 1 -- extensions/MobileFrontend\ntest \"$(git -C extensions/MobileFrontend rev-parse HEAD)\" = \"$(git ls-files --stage -- extensions/MobileFrontend | awk '$1 == \"160000\" {print $2}')\"\n# The production Minerva fork is private. Use an explicitly pinned public\n# upstream REL1_43 checkout in this disposable runner, not a new gitlink.\ntest ! -e skins/MinervaNeue/.git\ngit init -q skins/MinervaNeue\ngit -C skins/MinervaNeue remote add origin https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git\ngit -C skins/MinervaNeue fetch --depth 1 origin 67ea6ed0d74cb069a2369262f3044d142f58b155\ngit -C skins/MinervaNeue checkout -q --detach FETCH_HEAD\ntest \"$(git -C skins/MinervaNeue rev-parse HEAD)\" = 67ea6ed0d74cb069a2369262f3044d142f58b155\necho 'Testing pinned public upstream Minerva; private production fork not checked out.'"
+					"run": "set -euo pipefail\nfor path in extensions/Interlanguage extensions/WikiSEO skins/Vector; do\n\texpected=$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\n\ttest -n \"$expected\"\n\tgit -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- \"$path\"\n\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$expected\"\n\ttest -z \"$(git -C \"$path\" status --porcelain)\"\ndone\ngit -c 'url.https://github.com/wikimedia/mediawiki-extensions-MobileFrontend.git.insteadOf=https://gerrit.wikimedia.org/r/mediawiki/extensions/MobileFrontend' submodule update --init --depth 1 -- extensions/MobileFrontend\ntest \"$(git -C extensions/MobileFrontend rev-parse HEAD)\" = \"$(git ls-files --stage -- extensions/MobileFrontend | awk '$1 == \"160000\" {print $2}')\"\nif [[ \"${WD_INTERLANGUAGE_CACHE_BOUNDARY:-}\" == 1 ]]; then\n\tfor path in extensions/Wikidebates skins/MinervaNeue; do\n\t\tcase \"$path\" in\n\t\t\textensions/Wikidebates) url=https://github.com/wikidebates/wikidebates-core.git ;;\n\t\t\tskins/MinervaNeue) url=https://github.com/wikidebates/MinervaNeue.git ;;\n\t\tesac\n\t\texpected=$(git ls-files --stage -- \"$path\" | awk '$1 == \"160000\" {print $2}')\n\t\t[[ \"$expected\" =~ ^[0-9a-f]{40}$ ]]\n\t\tgit init -q \"$path\"\n\t\tgit -C \"$path\" fetch --no-tags --depth=1 \"$url\" \"$expected\"\n\t\tgit -C \"$path\" checkout -q --detach FETCH_HEAD\n\t\ttest \"$(git -C \"$path\" rev-parse HEAD)\" = \"$expected\"\n\tdone\nelse\n# The production Minerva fork is private. Use an explicitly pinned public\n# upstream REL1_43 checkout in this disposable runner, not a new gitlink.\ntest ! -e skins/MinervaNeue/.git\ngit init -q skins/MinervaNeue\ngit -C skins/MinervaNeue remote add origin https://github.com/wikimedia/mediawiki-skins-MinervaNeue.git\ngit -C skins/MinervaNeue fetch --depth 1 origin 67ea6ed0d74cb069a2369262f3044d142f58b155\ngit -C skins/MinervaNeue checkout -q --detach FETCH_HEAD\ntest \"$(git -C skins/MinervaNeue rev-parse HEAD)\" = 67ea6ed0d74cb069a2369262f3044d142f58b155\necho 'Testing pinned public upstream Minerva; private production fork not checked out.'\nfi"
 				},
 				{
 					"uses": "shivammathur/setup-php@v2",
 					"with": {
 						"php-version": "8.4",
 						"coverage": "none",
-						"extensions": "mysqli, intl, mbstring",
+						"extensions": "mysqli, intl, mbstring, curl",
 						"tools": "composer:v2"
 					}
+				},
+				{
+					"name": "Verify setup-php FPM and provision disposable Unix HTTP gateway",
+					"if": "env.WD_INTERLANGUAGE_CACHE_BOUNDARY == '1'",
+					"run": "set -euo pipefail\n# setup-php's PHP builder includes FPM. The newer PHP package need\n# not exist in Ubuntu's apt catalog. Never replace the reviewed PHP\n# runtime with the distro's older PHP version.\nfpm=/usr/sbin/php-fpm8.4\nif [[ ! -x \"$fpm\" ]]; then\n\tfpm=/usr/sbin/php-fpm\nfi\ntest -x \"$fpm\"\n\"$fpm\" -v | tee /tmp/wd-ci-fpm-version\ngrep -Eq '^PHP 8\\.4\\.[0-9]+ \\(fpm-fcgi\\)' /tmp/wd-ci-fpm-version\n# Require matching CLI/FPM versions, not just the same major version.\ntest \"$(php -r 'echo PHP_VERSION;')\" = \"$(awk '/^PHP / {print $2; exit}' /tmp/wd-ci-fpm-version)\"\n# Check the actual FPM module set; CLI extensions alone are not proof.\n\"$fpm\" -m > /tmp/wd-ci-fpm-modules\nfor module in mysqli intl mbstring curl dom json; do\n\tgrep -Fxi \"$module\" /tmp/wd-ci-fpm-modules\ndone\nif [[ ! -x /usr/sbin/nginx ]]; then\n\tsudo apt-get update -qq\n\tsudo apt-get install -y --no-install-recommends nginx\nfi\n/usr/sbin/nginx -v\nprintf 'WD_CI_PRIVATE_FPM=%s\\n' \"$fpm\" >> \"$GITHUB_ENV\""
 				},
 				{
 					"name": "Install the farm's pinned Composer dependencies",
@@ -84,7 +94,7 @@
 				},
 				{
 					"name": "Check integration shell and maintenance PHP syntax",
-					"run": "bash -n tests/ci/interlanguage-integration.sh\nphp -l ops/interlanguage/cleanupMappings.php\nphp -l ops/interlanguage/configureApiRoutes.php"
+					"run": "bash -n tests/ci/interlanguage-integration.sh\nphp -l ops/interlanguage/cleanupMappings.php\nphp -l ops/interlanguage/configureApiRoutes.php\nbash -n tests/ci/interlanguage-cache-boundary.sh"
 				},
 				{
 					"name": "Verify Interlanguage and hreflang on six disposable editions",
@@ -93,7 +103,10 @@
 					},
 					"run": "bash tests/ci/interlanguage-integration.sh"
 				}
-			]
+			],
+			"env": {
+				"WD_INTERLANGUAGE_CACHE_BOUNDARY": "${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/398-interlanguage-cache-boundary') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/test/398-interlanguage-cache-boundary')) && '1' || '0' }}"
+			}
 		}
 	},
 	"concurrency": {
