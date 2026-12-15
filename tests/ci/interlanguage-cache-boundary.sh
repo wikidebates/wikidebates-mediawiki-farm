@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "c2ba226bfc3fe7d2cd44c96887f782f11bceb7c6"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "8893f1ecd4b4e2874dd869e9e066692a520a0cda"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "f8eaad980fa63136c95edb33ea91e143997b0bda"
 for lang in fr en; do
@@ -1876,6 +1876,20 @@ def pair_native(lang, action, **values):
 		if line.startswith('WD_PAIR_NATIVE ')]
 	assert len(lines) == 1, (action, result.stdout, result.stderr)
 	return json.loads(lines[0])
+def configuration_withdraw(lang, expected_wiki=None, expected_epoch=None):
+	wiki = 'ill_ci_' + lang
+	return pair_native(lang, 'withdraw',
+		WD_CI_PAIR_EXPECTED_WIKI=wiki if expected_wiki is None else expected_wiki,
+		WD_CI_PAIR_EXPECTED_EPOCH=pair_config['epochs'][wiki] if expected_epoch is None else expected_epoch)
+def restrict_read(lang, flag, expected_wiki=None, expected_epoch=None):
+	# Actual test configuration writer: failure must prevent the change.
+	# This is intentionally NOT an automatic guard for production writers.
+	assert flag == (deny_flag if lang == 'fr' else peer_flag)
+	assert not flag.exists()
+	if configuration_withdraw(lang, expected_wiki, expected_epoch) is not True:
+		return False
+	flag.touch()
+	return True
 def pair_marker(wiki):
 	key = 'interlanguage-replay-v1:' + wiki
 	return pair_root / ('.wd-file-security-' + hashlib.sha256(key.encode()).hexdigest() + '.lock')
@@ -1908,6 +1922,15 @@ assert all(item[0] == b'd' * 64 + b'\n' for item in local_marker_baseline)
 def assert_local_markers():
 	assert local_marker_snapshot() == local_marker_baseline, 'Independent local marker changed'
 assert_approved()
+# Wrong runtime, epoch or missing expected parameters cannot mutate ACL.
+for lang, flag in (('fr', deny_flag), ('en', peer_flag)):
+	other = 'ill_ci_en' if lang == 'fr' else 'ill_ci_fr'
+	assert restrict_read(lang, flag, expected_wiki=other) is False
+	assert restrict_read(lang, flag, expected_epoch=pair_config['epochs'][other]) is False
+	assert restrict_read(lang, flag, expected_epoch='') is False
+	assert not flag.exists()
+	assert_approved()
+	assert_local_markers()
 edit_disk('fr', 'WD_cache_boundary_fence_move', 'Disposable move source')
 edit_disk('en', 'WD_cache_boundary_fence_delete', 'Disposable delete target')
 edit_disk('fr', 'WD_cache_boundary_fence_merge_source', 'Disposable earlier history')
@@ -1967,8 +1990,8 @@ try:
 		assert pair_marker(wiki).read_text() == epoch + '\n'
 	# Explicit pre-configuration withdrawal cannot cross a live pair lease.
 	# Do not change either read policy when withdrawal is refused.
-	for lang in ('fr', 'en'):
-		assert pair_native(lang, 'withdraw') is False
+	for lang, flag in (('fr', deny_flag), ('en', peer_flag)):
+		assert restrict_read(lang, flag) is False
 	assert not deny_flag.exists() and not peer_flag.exists()
 	assert pair_source(old_peer_name.replace('_', ' ')) == replacement
 	assert pair_dependent(replacement, old_peer_name.replace('_', ' ')) is not None
@@ -2027,10 +2050,10 @@ replacement_peer = pair_dependent(replacement, replacement_title)
 assert replacement_peer is not None
 for lang, flag in (('fr', deny_flag), ('en', peer_flag)):
 	assert not flag.exists()
-	assert pair_native(lang, 'withdraw') is True
-	assert_withdrawn(lang)
-	flag.touch()
+	old_epoch = pair_config['epochs']['ill_ci_' + lang]
+	assert restrict_read(lang, flag) is True
 	try:
+		assert_withdrawn(lang)
 		if lang == 'fr':
 			assert pair_source(replacement_title) is None
 		else:
@@ -2044,7 +2067,11 @@ for lang, flag in (('fr', deny_flag), ('en', peer_flag)):
 	assert pair_dependent(replacement, replacement_title) == replacement_peer
 	assert_withdrawn(lang)
 	rotate_pair(lang)
+	assert restrict_read(lang, flag, expected_epoch=old_epoch) is False
+	assert not flag.exists()
+	assert_approved()
 	assert_local_markers()
+print('WD_INTERLANGUAGE_PAIR_NATIVE_STRICT_CONFIG_WITHDRAWAL=PASS', flush=True)
 print('WD_INTERLANGUAGE_PAIR_NATIVE_ACL_PROTOCOL=PASS', flush=True)
 print('WD_INTERLANGUAGE_PAIR_NATIVE_FENCE=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)

@@ -45,9 +45,12 @@ switch ( $action ) {
 		$result = true;
 		break;
 	case 'withdraw':
-		// Simulate the explicit pre-change withdrawal step, not an automatic
-		// guard for changes to PHP configuration or external ACL providers.
-		$result = Pair::onBeforeVisibilityReduction();
+		// Exercise the exact strict CLI-only primitive in the real wiki
+		// runtime. This minimal lab does not register the full Core
+		// extension, so it does not exercise the maintenance wrapper.
+		$result = Pair::withdrawForConfigurationChange( $config,
+			(string)getenv( 'WD_CI_PAIR_EXPECTED_WIKI' ),
+			(string)getenv( 'WD_CI_PAIR_EXPECTED_EPOCH' ) );
 		break;
 	case 'rotate':
 		$result = Fence::rotate( $directory, Pair::marker( $wiki ), 'revoked',
