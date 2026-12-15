@@ -1152,13 +1152,11 @@ disk_files = {}
 original = {}
 for name in disk_subjects:
 	for skin in skins:
-		first = observe('en', name, skin)
-		# Positive control: the input probe must detect a real fresh
-		# parse of each subject before any retained replay is attempted.
-		if skin == skins[0]:
-			assert any(row['title'] == name and row['contains_subject_body'] and
-				row['reason'] == 'page-view' and not row['interface']
-				for row in first['disk_inputs']), first
+		# edit.php may have already populated the native ParserCache
+		# (render reason edit-page). Do not require a cold HTTP parse here.
+		# The mandatory positive control below is the genuinely cold HTTP
+		# render AFTER the captured entry's natural expiry and disk tests.
+		observe('en', name, skin)
 		warm = observe('en', name, skin)
 		assert warm['native_hit_logged'] and not warm['subject_page_view_parsed'], warm
 		capture_flag = root / 'en' / 'boundary-disk-capture'
@@ -1337,6 +1335,19 @@ for name in disk_subjects:
 		fresh = observe('en', name, skin)
 		assert fresh['disk_replay'] is None and fresh['disk_capture'] is None
 		assert not same_render(current, fresh), (current, fresh)
+		if skin == skins[0]:
+			# The original cache missed during replay, and the negative
+			# controls were forbidden to parse/publish the subject. This
+			# first ordinary post-expiry request must really parse it.
+			revision = fresh['outputs'][0]['revision']
+			assert fresh['subject_page_view_parsed'], fresh
+			assert any(row['title'] == name and row['contains_subject_body'] and
+				row['reason'] == 'page-view' and not row['interface'] and
+				row['revision'] == revision for row in fresh['disk_inputs']), fresh
+			print('WD_INTERLANGUAGE_DISK_INPUT_POSITIVE ' + json.dumps({
+				'subject': name, 'skin': skin, 'revision_input_detected': True,
+				'page_view_parse': True, 'after_natural_expiry': True,
+			}, separators=(',', ':')), flush=True)
 		for field in ('final_links', 'alternate_urls', 'disk_anchors'):
 			assert current[field] == fresh[field], (field, current, fresh)
 		for field in ('effective_modules', 'effective_styles'):
