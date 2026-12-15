@@ -2789,7 +2789,7 @@ finally:
 		with php_log.open('rb') as diagnostic:
 			diagnostic.seek(max(0, php_log.stat().st_size - 32768))
 			tail = diagnostic.read(32768).decode('utf-8', errors='replace')
-		for code in re.findall(r'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=(?:bootstrap|configuration|lease|observation|response)|WD_PRIVATE_PAIR_CI_ENV ci=[01] actions=[01] boundary=[01]|WD_PRIVATE_PAIR_CI_EXCEPTION (?:(?:(?:includes|extensions|skins|vendor)/[A-Za-z0-9_./-]{1,200}\.php|fixture-settings):[0-9]{1,6} [A-Za-z_][A-Za-z0-9_\\]{0,180}|other)', tail)[-12:]:
+		for code in re.findall(r'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=(?:bootstrap|configuration|lease|observation|response)|WD_PRIVATE_PAIR_CI_ENV ci=[01] actions=[01] boundary=[01]|WD_PRIVATE_PAIR_CI_EXCEPTION (?:[A-Za-z0-9_./-]{1,220}\.php|private-entrypoint|fixture-settings|other):[0-9]{1,6} [A-Za-z_][A-Za-z0-9_.]{0,180}', tail)[-12:]:
 			print(code, flush=True)
 	for proc in reversed(private_processes):
 		if proc.poll() is None:

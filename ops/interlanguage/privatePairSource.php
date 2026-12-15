@@ -124,6 +124,9 @@ unset( $GLOBALS['wdPrivatePairInvocation'] );
 $wdPairLease = null;
 $wdPairPhase = 'bootstrap';
 try {
+	// Mirror the normal installation-root entrypoint's working directory.
+	// This is an independently provisioned canonical path, never a request value.
+	if ( !chdir( MW_INSTALL_PATH ) ) { throw new RuntimeException( 'working directory' ); }
 	require MW_INSTALL_PATH . '/includes/WebStart.php';
 	$wdPairPhase = 'configuration';
 	$wdPairConfig = MediaWikiServices::getInstance()->getMainConfig();
@@ -179,15 +182,19 @@ try {
 			$file = $error->getFile();
 			$prefix = MW_INSTALL_PATH . '/';
 			$site = str_starts_with( $file, $prefix ) ? substr( $file, strlen( $prefix ) ) : '';
-			$type = get_class( $error );
-			if ( preg_match( '~\A(?:includes|extensions|skins|vendor)/[A-Za-z0-9_./-]{1,200}\.php\z~D', $site ) &&
-				preg_match( '~\A[A-Za-z_][A-Za-z0-9_\\\\]{0,180}\z~D', $type ) ) {
-				error_log( 'WD_PRIVATE_PAIR_CI_EXCEPTION ' . $site . ':' . $error->getLine() . ' ' . $type );
-			} elseif ( $file === MW_CONFIG_FILE && preg_match( '~\A[A-Za-z_][A-Za-z0-9_\\\\]{0,180}\z~D', $type ) ) {
-				error_log( 'WD_PRIVATE_PAIR_CI_EXCEPTION fixture-settings:' . $error->getLine() . ' ' . $type );
-			} else {
-				error_log( 'WD_PRIVATE_PAIR_CI_EXCEPTION other' );
+			if ( $file === __FILE__ ) {
+				$site = 'private-entrypoint';
+			} elseif ( $file === MW_CONFIG_FILE ) {
+				$site = 'fixture-settings';
+			} elseif ( !preg_match( '~\A(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.php\z~D', $site ) ||
+				strlen( $site ) > 220 ) {
+				$site = 'other';
 			}
+			$type = str_replace( '\\', '.', get_class( $error ) );
+			if ( !preg_match( '~\A[A-Za-z_][A-Za-z0-9_.]{0,180}\z~D', $type ) ) { $type = 'unknown'; }
+			// Class and line remain visible even for a non-installation file.
+			// Do not log paths to local/private files or exception text.
+			error_log( 'WD_PRIVATE_PAIR_CI_EXCEPTION ' . $site . ':' . $error->getLine() . ' ' . $type );
 		}
 	}
 	wdPrivatePairRefuse( 503 );
