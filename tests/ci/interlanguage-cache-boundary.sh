@@ -7,7 +7,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "7478856c97f3a12e79a1735c9fc9a6cab84d50a5"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "f8eaad980fa63136c95edb33ea91e143997b0bda"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -1712,6 +1712,25 @@ def pair_dependent(source, subject=peer_title):
 		"InterlanguageDirectPairObservation::dependent( json_decode( getenv( 'WD_CI_PAIR_SOURCE' ), true, 16, JSON_THROW_ON_ERROR ), \\MediaWiki\\Title\\Title::newFromText( getenv( 'WD_CI_PAIR_SUBJECT' ) ) )",
 		WD_CI_PAIR_SOURCE=json.dumps(source, separators=(',', ':')), WD_CI_PAIR_SUBJECT=subject)
 
+# Assert the real distinct bootstraps before testing the observer.
+# In particular, never inject fake central interwiki settings or
+# require the dependent classes manually in order to pass this test.
+for lang in ('fr', 'en'):
+	bootstrap = pair_eval(lang,
+		"[ 'registered_central' => \\MediaWiki\\Registration\\ExtensionRegistry::getInstance()->isLoaded( 'Interlanguage' ), "
+		"'shared_observer' => class_exists( InterlanguageDirectPairObservation::class ), "
+		"'shared_witness' => class_exists( InterlanguageNativeMappingWitness::class ), "
+		"'private_store' => class_exists( InterlanguageNativeWitnessStore::class ), "
+		"'has_foreign_database' => !empty( $GLOBALS['wgInterlanguageExtensionDB'] ), "
+		"'has_dependent_prefix' => !empty( $GLOBALS['wgInterlanguageExtensionInterwiki'] ) ]")
+	assert bootstrap == {
+		'registered_central': lang == 'fr', 'shared_observer': True,
+		'shared_witness': True, 'private_store': lang == 'fr',
+		'has_foreign_database': lang == 'en', 'has_dependent_prefix': lang == 'en',
+	}, (lang, bootstrap)
+	print('WD_INTERLANGUAGE_DIRECT_PAIR_BOOTSTRAP ' + json.dumps({
+		'wiki': lang, **bootstrap,
+	}, separators=(',', ':')), flush=True)
 source_observation = pair_source()
 assert source_observation == {
 	'version': 1, 'wiki': 'ill_ci_fr', 'language': 'fr',
