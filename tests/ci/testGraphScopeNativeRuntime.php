@@ -117,12 +117,14 @@ try {
 	$pool = "[global]\nerror_log=$state/fpm.log\npid=$state/fpm.pid\ndaemonize=no\n" .
 		"[scope-fixture]\nlisten=$state/fpm.sock\nlisten.mode=0600\npm=static\npm.max_children=1\n" .
 		"clear_env=yes\ncatch_workers_output=yes\n" .
-		"env[CI]=true\nenv[GITHUB_ACTIONS]=true\nenv[WD_TEST_DISPOSABLE_MARIADB]=1\n" .
+		"env[CI]=\"true\"\nenv[GITHUB_ACTIONS]=\"true\"\nenv[WD_TEST_DISPOSABLE_MARIADB]=\"1\"\n" .
 		"env[WD_SCOPE_NATIVE_LAB]=$state\n" .
 		"php_admin_flag[opcache.enable]=on\nphp_admin_flag[opcache.validate_timestamps]=off\n" .
 		"php_admin_value[opcache.file_update_protection]=0\nphp_admin_flag[display_errors]=off\n";
 	file_put_contents( $state . '/fpm.conf', $pool );
-	$fpm = proc_open( [ '/usr/sbin/php-fpm8.4', '-F', '-y', $state . '/fpm.conf' ],
+	$fpm = proc_open( [ '/usr/sbin/php-fpm8.4', '-F', '-y', $state . '/fpm.conf',
+		'-d', 'opcache.enable=1', '-d', 'opcache.validate_timestamps=0',
+		'-d', 'opcache.file_update_protection=0' ],
 		[ [ 'file', '/dev/null', 'r' ], [ 'file', $state . '/fpm.log', 'a' ],
 			[ 'file', $state . '/fpm.log', 'a' ] ], $pipes, null, [ 'PATH' => '/usr/bin:/bin' ] );
 	check( is_resource( $fpm ), 'Actual PHP-FPM process' );

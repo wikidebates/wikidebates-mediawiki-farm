@@ -8,11 +8,13 @@
 $state = getenv( 'WD_SCOPE_NATIVE_LAB', true );
 if ( getenv( 'CI', true ) !== 'true' || getenv( 'GITHUB_ACTIONS', true ) !== 'true' ||
 	getenv( 'WD_TEST_DISPOSABLE_MARIADB', true ) !== '1' ||
-	!in_array( PHP_SAPI, [ 'cli', 'fpm-fcgi' ], true ) ||
-	!is_string( $state ) || !preg_match( '~^/tmp/wikidebates-[0-9a-f]{16}/scope-native$~D', $state ) ||
+	!in_array( PHP_SAPI, [ 'cli', 'fpm-fcgi' ], true ) ) {
+	throw new RuntimeException( 'SCOPE_FIXTURE_ENVIRONMENT' );
+}
+if ( !is_string( $state ) || !preg_match( '~^/tmp/wikidebates-[0-9a-f]{16}/scope-native$~D', $state ) ||
 	realpath( $state ) !== $state || __DIR__ !== $state ||
 	(fileperms( $state ) & 0777) !== 0700 || (fileperms( dirname( $state ) ) & 0777) !== 0700 ) {
-	throw new RuntimeException( 'Disposable private scope fixture only' );
+	throw new RuntimeException( 'SCOPE_FIXTURE_PRIVATE_DIRECTORY' );
 }
 $cfg = json_decode( file_get_contents( $state . '/fixture.json' ), true, 16, JSON_THROW_ON_ERROR );
 if ( !is_array( $cfg ) || !preg_match( '/^wd_isolated_[0-9a-f]{16}$/D', $cfg['database'] ?? '' ) ||
@@ -52,6 +54,7 @@ if ( $sentinel !== 'scope-fixture-sentinel' ) {
 }
 define( 'MEDIAWIKI', true );
 define( 'MW_ENTRY_POINT', PHP_SAPI === 'cli' ? 'cli' : 'index' );
+define( 'MW_NO_SESSION', true );
 define( 'MW_INSTALL_PATH', $cfg['install'] );
 define( 'MW_CONFIG_CALLBACK', 'wdScopeNativeFixtureSettings' );
 function wdScopeNativeFixtureSettings( $settings ): void {
