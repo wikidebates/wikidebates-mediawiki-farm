@@ -9,6 +9,7 @@
  */
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Parser\ParserOutput;
+use MediaWiki\Permissions\PermissionManager;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Title\Title;
 use MediaWiki\WikiMap\WikiMap;
@@ -19,6 +20,9 @@ if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
 	!in_array( PHP_SAPI, [ 'cli', 'cli-server' ], true ) ||
 	$wgDBname !== 'ill_ci_en' ) {
 	throw new RuntimeException( 'Wrong disposable disk replay context' );
+}
+
+final class InterlanguageDiskReplayRefusal extends RuntimeException {
 }
 
 final class InterlanguageDiskReplayFixture {
@@ -71,7 +75,13 @@ final class InterlanguageDiskReplayFixture {
 		);
 		if ( !$row || (int)$row->page_id <= 0 || (int)$row->page_latest <= 0 ||
 			(int)$row->page_is_redirect !== 0 || (int)$row->rev_deleted !== 0 ) {
-			throw new RuntimeException( 'Not a public plain-text fixture subject' );
+			throw new InterlanguageDiskReplayRefusal( 'local-subject-not-public' );
+		}
+		$services = MediaWikiServices::getInstance();
+		if ( !$services->getPermissionManager()->userCan(
+			'read', $services->getUserFactory()->newAnonymous(), $title, PermissionManager::RIGOR_SECURE
+		) ) {
+			throw new InterlanguageDiskReplayRefusal( 'local-read-denied' );
 		}
 		return [ (int)$row->page_id, (int)$row->page_latest, (string)$row->page_touched ];
 	}
@@ -233,7 +243,33 @@ final class InterlanguageDiskReplayFixture {
 			return;
 		}
 		$out = $article->getContext()->getOutput();
+		if ( $outputDone || $out->getProperty( 'wd-ci-disk-replay' ) !== null ) {
+			throw new RuntimeException( 'Output already processed before disposable replay' );
+		}
+		try {
+			self::replayCandidate( $article, $outputDone, $out );
+		} catch ( InterlanguageDiskReplayRefusal $error ) {
+			// A diagnostic refusal is explicit. Never fall through to a parse,
+			// publish or reuse an earlier partial output in this test path.
+			// This is a fixture response, NOT the production fallback policy.
+			if ( $outputDone || $out->getProperty( 'wd-ci-disk-original' ) !== null ||
+				$out->getProperty( 'wd-ci-disk-ui-projection' ) !== null ) {
+				throw new RuntimeException( 'Disposable refusal after output mutation' );
+			}
+			$out->forcePrivateCacheResponse();
+			$out->setStatusCode( 409 );
+			$out->clearHTML();
+			$out->setProperty( 'wd-ci-disk-refusal', $error->getMessage() );
+			$out->addHTML( '<p>WD_DISK_REPLAY_REFUSED</p>' );
+			$outputDone = true;
+		}
+	}
+
+	private static function replayCandidate( $article, &$outputDone, $out ): void {
 		[ $path, $skin ] = self::context( $out );
+		// Negative controls always use a separate disposable copy, never
+		// replace or modify the original captured file.
+		$path .= is_file( self::root() . '/boundary-disk-negative' ) ? '.negative.json' : '.json';
 		$title = $article->getTitle();
 		$identity = self::identity( $title );
 		$revision = $article->fetchRevisionRecord();
@@ -241,33 +277,40 @@ final class InterlanguageDiskReplayFixture {
 			!$revision || $revision->getId() !== $identity[1] ||
 			$revision->getVisibility() !== 0 ||
 			!$revision->userCan( RevisionRecord::DELETED_TEXT, $article->getContext()->getAuthority() ) ||
-			!is_file( $path . '.json' ) || is_link( $path . '.json' ) ) {
-			throw new RuntimeException( 'Unexpected disposable disk replay identity' );
+			!is_file( $path ) || is_link( $path ) ) {
+			throw new InterlanguageDiskReplayRefusal( 'subject-or-file-unavailable' );
 		}
-		$wire = file_get_contents( $path . '.json', false, null, 0, self::LIMIT + 1 );
+		$wire = file_get_contents( $path, false, null, 0, self::LIMIT + 1 );
 		if ( !is_string( $wire ) || strlen( $wire ) > self::LIMIT ) {
-			throw new RuntimeException( 'Unavailable disposable disk file' );
+			throw new InterlanguageDiskReplayRefusal( 'file-unavailable' );
 		}
-		$envelope = json_decode( $wire, true, 16, JSON_THROW_ON_ERROR );
+		try {
+			$envelope = json_decode( $wire, true, 16, JSON_THROW_ON_ERROR );
+		} catch ( JsonException $error ) {
+			throw new InterlanguageDiskReplayRefusal( 'invalid-envelope' );
+		}
+		if ( !is_array( $envelope ) ) {
+			throw new InterlanguageDiskReplayRefusal( 'invalid-envelope' );
+		}
 		$payload = $envelope['payload'] ?? null;
 		$mac = $envelope['mac'] ?? null;
 		// Authenticate before any class-aware JSON deserialization.
 		if ( !is_string( $payload ) || !is_string( $mac ) ||
 			!hash_equals( hash_hmac( 'sha256', $payload, self::key() ), $mac ) ) {
-			throw new RuntimeException( 'Disposable disk authentication failed' );
+			throw new InterlanguageDiskReplayRefusal( 'authentication-failed' );
 		}
 		$data = json_decode( $payload, true, 16, JSON_THROW_ON_ERROR );
 		if ( $data['identity'] !== $identity || $data['title'] !== $title->getDBkey() ||
 			$data['skin'] !== $skin || time() <= $data['source_deadline'] ||
 			!hash_equals( $data['content_sha256'], hash( 'sha256', $data['content'] ) ) ) {
-			throw new RuntimeException( 'Disposable disk replay not post-expiry or identity changed' );
+			throw new InterlanguageDiskReplayRefusal( 'identity-content-or-deadline' );
 		}
 		$services = MediaWikiServices::getInstance();
 		$native = $services->getParserOutputAccess()->getCachedParserOutput(
 			$article->getPage(), $article->getParserOptions()
 		);
 		if ( $native ) {
-			throw new RuntimeException( 'Native ParserCache still available' );
+			throw new InterlanguageDiskReplayRefusal( 'native-cache-available' );
 		}
 		$po = $services->getJsonCodec()->deserialize( $data['metadata'], ParserOutput::class );
 		if ( !$po instanceof ParserOutput || $po->getCacheRevisionId() !== $identity[1] ||
@@ -277,7 +320,11 @@ final class InterlanguageDiskReplayFixture {
 			!hash_equals( $data['raw_sha256'], hash( 'sha256', $po->getRawText() ) ) ||
 			InterlanguageExtension::inspectOriginalAutomaticOutput( $po, $title ) !== $data['state'] ||
 			self::identity( $title ) !== $identity ) {
-			throw new RuntimeException( 'Disposable native metadata mismatch' );
+			throw new InterlanguageDiskReplayRefusal( 'original-metadata-mismatch' );
+		}
+		[ $projected, $projection ] = self::projectUi( $po, $title );
+		if ( self::identity( $title ) !== $identity ) {
+			throw new InterlanguageDiskReplayRefusal( 'local-identity-changed' );
 		}
 		// ArticleViewHeader is deliberately used ONLY in this fixture.
 		// Keep the native Article metadata/footer path, without re-running
@@ -287,7 +334,6 @@ final class InterlanguageDiskReplayFixture {
 		$out->setRevisionIsCurrent( true );
 		$out->setRevisionTimestamp( $revision->getTimestamp() );
 		$article->getPage()->setTimestamp( $revision->getTimestamp() );
-		[ $projected, $projection ] = self::projectUi( $po, $title );
 		// Keep the evidence of the original separate from the metadata
 		// actually supplied to OutputPage. The lab records both.
 		$out->setProperty( 'wd-ci-disk-original', $po );

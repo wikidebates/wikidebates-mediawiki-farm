@@ -255,6 +255,7 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 		'composition' => $composition,
 		'disk_capture' => $out->getProperty( 'wd-ci-disk-capture' ),
 		'disk_replay' => $out->getProperty( 'wd-ci-disk-replay' ),
+		'disk_refusal' => $out->getProperty( 'wd-ci-disk-refusal' ),
 		'disk_projection' => $out->getProperty( 'wd-ci-disk-ui-projection' ),
 		'disk_projection_observed' => $out->getProperty( 'wd-ci-disk-projection-observed' ) === true,
 		'effective_modules' => array_values( array_unique( $out->getModules() ) ),
@@ -480,6 +481,7 @@ printf '\n$wgGroupPermissions["sysop"]["deleterevision"] = true;\n' >> "$config/
 export WD_BOUNDARY_CONFIG="$config"
 python3 - <<'PY'
 import hashlib
+import hmac
 import json
 import os
 import pathlib
@@ -487,6 +489,7 @@ import re
 import subprocess
 import secrets
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -1190,6 +1193,79 @@ try:
 finally:
 	flag.unlink()
 	disk_flag.unlink()
+# Refusal experiments happen before any fresh parse of the subjects.
+# Keep the original file and its proof untouched; only feed test copies.
+def expect_disk_refusal(name, skin, reason):
+	directory = root / 'en'
+	for file in ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log'):
+		(directory / file).unlink(missing_ok=True)
+	url = f'http://127.0.0.1:{ports["en"]}/index.php?' + urllib.parse.urlencode({
+		'title': name.replace('_', ' '), 'useskin': skin
+	})
+	try:
+		with urllib.request.urlopen(url, timeout=30):
+			raise AssertionError('Refused disk replay unexpectedly succeeded')
+	except urllib.error.HTTPError as error:
+		html = error.read().decode()
+		assert error.code == 409, (reason, error.code, html[:2000])
+		assert 'WD_DISK_REPLAY_REFUSED' in html, reason
+		assert 'Original public fixture content for' not in html, reason
+		assert 'WD_UNAUTHENTICATED_PAYLOAD_SENTINEL' not in html, reason
+	facts = json.loads((directory / 'boundary-output.json').read_text())
+	assert facts['title'] == name and facts['skin'] == skin, facts
+	assert facts['disk_refusal'] == reason and facts['disk_replay'] is None, facts
+	assert facts['disk_projection'] is None and facts['outputs'] == [], facts
+	parses = directory / 'boundary-parses.log'
+	assert not parses.exists() or not any(
+		json.loads(line)['title'] == name for line in parses.read_text().splitlines()
+	), reason
+	print('WD_INTERLANGUAGE_DISK_REFUSAL ' + json.dumps({
+		'subject': name, 'skin': skin, 'reason': reason,
+		'no_replay': True, 'no_subject_parse': True, 'no_original_body': True,
+	}, separators=(',', ':')), flush=True)
+
+disk_flag.touch()
+negative_flag = root / 'en' / 'boundary-disk-negative'
+negative_flag.touch()
+try:
+	for skin in skins:
+		name = disk_subjects[0]
+		path, digest = disk_files[name, skin]
+		wire = path.read_bytes()
+		copy = path.with_suffix('.negative.json')
+		envelope = json.loads(wire)
+		data = json.loads(envelope['payload'])
+		changed = dict(data, content='WD_UNAUTHENTICATED_PAYLOAD_SENTINEL')
+		invalid_mac = dict(envelope, payload=json.dumps(changed, separators=(',', ':')))
+		# A valid MAC is insufficient for the wrong subject/skin or
+		# inconsistent source metadata. Simulate producer bugs with the
+		# disposable key, never manufacture a production proof.
+		bad_source = dict(data, raw_sha256='0'*64)
+		payload = json.dumps(bad_source, separators=(',', ':'))
+		bad_metadata = json.dumps({
+			'payload': payload,
+			'mac': hmac.new(key.read_bytes(), payload.encode(), hashlib.sha256).hexdigest(),
+		}).encode()
+		other_skin = next(s for s in skins if s != skin)
+		controls = [
+			(b'{', 'invalid-envelope'),
+			(json.dumps(invalid_mac).encode(), 'authentication-failed'),
+			(disk_files[disk_subjects[1], skin][0].read_bytes(), 'identity-content-or-deadline'),
+			(disk_files[name, other_skin][0].read_bytes(), 'identity-content-or-deadline'),
+			(bad_metadata, 'original-metadata-mismatch'),
+		]
+		for raw, reason in controls:
+			with copy.open('xb') as out:
+				os.chmod(copy, 0o600)
+				out.write(raw)
+			try:
+				expect_disk_refusal(name, skin, reason)
+			finally:
+				copy.unlink()
+			assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+finally:
+	negative_flag.unlink()
+	disk_flag.unlink()
 for name in disk_subjects:
 	for skin in skins:
 		current = replayed[name, skin]
@@ -1220,6 +1296,22 @@ for name in disk_subjects:
 			'metadata_bytes': current['disk_replay']['metadata_bytes'],
 			'fixture_only': True, 'v3_admission_authorized': False,
 		}, separators=(',', ':')), flush=True)
+# A genuine new revision must invalidate the old authenticated subject.
+# Test after the positive comparisons; no old file is modified.
+edit_disk('en', disk_subjects[0], 'New public fixture revision')
+disk_flag.touch()
+try:
+	for skin in skins:
+		expect_disk_refusal(disk_subjects[0], skin, 'identity-content-or-deadline')
+finally:
+	disk_flag.unlink()
+for (name, skin), (path, digest) in disk_files.items():
+	assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+for skin in skins:
+	fresh = observe('en', disk_subjects[0], skin)
+	assert any('New public fixture revision' in block for block in fresh['content_blocks']), fresh
+	assert fresh['disk_replay'] is None and fresh['disk_refusal'] is None
+print('WD_INTERLANGUAGE_DISK_LOCAL_REFUSAL=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
