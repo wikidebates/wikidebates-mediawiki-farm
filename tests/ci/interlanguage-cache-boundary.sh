@@ -2427,9 +2427,10 @@ pm.max_requests = 100
 request_terminate_timeout = 2s
 clear_env = yes
 env[WD_INTERLANGUAGE_SOURCE_CONFIG] = {descriptor}
-env[CI] = true
-env[GITHUB_ACTIONS] = true
-env[WD_INTERLANGUAGE_CACHE_BOUNDARY] = 1
+env[CI] = "true"
+env[GITHUB_ACTIONS] = "true"
+env[WD_INTERLANGUAGE_CACHE_BOUNDARY] = "1"
+env[WD_CI_PAIR_SOURCE_TEST] = "fixture-v1"
 php_admin_value[output_buffering] = 0
 php_admin_flag[display_errors] = off
 php_admin_flag[log_errors] = on
@@ -2788,7 +2789,7 @@ finally:
 		with php_log.open('rb') as diagnostic:
 			diagnostic.seek(max(0, php_log.stat().st_size - 32768))
 			tail = diagnostic.read(32768).decode('utf-8', errors='replace')
-		for code in re.findall(r'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=(?:bootstrap|configuration|lease|observation|response)|WD_PRIVATE_PAIR_CI_EXCEPTION (?:(?:includes|extensions|skins|vendor)/[A-Za-z0-9_./-]{1,200}\.php:[0-9]{1,6} [A-Za-z_][A-Za-z0-9_\\]{0,180}|other)', tail)[-12:]:
+		for code in re.findall(r'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=(?:bootstrap|configuration|lease|observation|response)|WD_PRIVATE_PAIR_CI_ENV ci=[01] actions=[01] boundary=[01]|WD_PRIVATE_PAIR_CI_EXCEPTION (?:(?:(?:includes|extensions|skins|vendor)/[A-Za-z0-9_./-]{1,200}\.php|fixture-settings):[0-9]{1,6} [A-Za-z_][A-Za-z0-9_\\]{0,180}|other)', tail)[-12:]:
 			print(code, flush=True)
 	for proc in reversed(private_processes):
 		if proc.poll() is None:

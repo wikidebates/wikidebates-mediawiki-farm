@@ -169,8 +169,13 @@ try {
 		error_log( 'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=' . $wdPairPhase );
 		// In the disposable CI only, record the exact public tracked
 		// source location and exception class, never messages or traces.
-		if ( getenv( 'CI', true ) === 'true' && getenv( 'GITHUB_ACTIONS', true ) === 'true' &&
-			getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY', true ) === '1' ) {
+		if ( getenv( 'WD_CI_PAIR_SOURCE_TEST', true ) === 'fixture-v1' &&
+			$wdPairLocal['source_wiki'] === 'ill_ci_fr' && $wdPairLocal['dependent_wiki'] === 'ill_ci_en' ) {
+			// FPM's INI parser can coerce bare boolean words. Check
+			// exact synthetic guard values without exposing environment.
+			error_log( 'WD_PRIVATE_PAIR_CI_ENV ci=' . (int)( getenv( 'CI' ) === 'true' ) .
+				' actions=' . (int)( getenv( 'GITHUB_ACTIONS' ) === 'true' ) .
+				' boundary=' . (int)( getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) === '1' ) );
 			$file = $error->getFile();
 			$prefix = MW_INSTALL_PATH . '/';
 			$site = str_starts_with( $file, $prefix ) ? substr( $file, strlen( $prefix ) ) : '';
@@ -178,6 +183,8 @@ try {
 			if ( preg_match( '~\A(?:includes|extensions|skins|vendor)/[A-Za-z0-9_./-]{1,200}\.php\z~D', $site ) &&
 				preg_match( '~\A[A-Za-z_][A-Za-z0-9_\\\\]{0,180}\z~D', $type ) ) {
 				error_log( 'WD_PRIVATE_PAIR_CI_EXCEPTION ' . $site . ':' . $error->getLine() . ' ' . $type );
+			} elseif ( $file === MW_CONFIG_FILE && preg_match( '~\A[A-Za-z_][A-Za-z0-9_\\\\]{0,180}\z~D', $type ) ) {
+				error_log( 'WD_PRIVATE_PAIR_CI_EXCEPTION fixture-settings:' . $error->getLine() . ' ' . $type );
 			} else {
 				error_log( 'WD_PRIVATE_PAIR_CI_EXCEPTION other' );
 			}
