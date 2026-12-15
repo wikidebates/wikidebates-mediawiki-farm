@@ -13,9 +13,10 @@ for lang in fr en; do
 $wgParserCacheType = CACHE_DB;
 // Test-only change of the central wiki's native anonymous read policy.
 // The dependent's mapping reader and SQL credentials stay unchanged.
-if ( PHP_SAPI === 'cli' && getenv( 'WD_CI_VISIBILITY_DENY' ) === '1' ) {
+if ( is_file( __DIR__ . '/boundary-read-denied' ) ) {
 	if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
 		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+		!in_array( PHP_SAPI, [ 'cli', 'cli-server' ], true ) ||
 		$wgDBname !== 'ill_ci_fr' ) {
 		throw new RuntimeException( 'Wrong disposable visibility context' );
 	}
@@ -691,17 +692,16 @@ print('WD_INTERLANGUAGE_REMAP ' + json.dumps({
 # Compare the same live mapping with independently observed native access
 # in the receiving wiki. Denying FR read access must not be inferred from
 # the EN SQL mapping; this is precisely the missing security boundary.
-def visibility(lang, deny=False):
+def visibility(lang):
 	result = subprocess.run(
 		['php', 'maintenance/run.php', 'eval'],
 		input="require getenv('WD_CI_VISIBILITY_FILE');\n", text=True,
 		env=dict(os.environ, MW_CONFIG_FILE=str(root / lang / 'LocalSettings.php'),
-			WD_CI_VISIBILITY_FILE=str(root / 'visibility-fixture.php'),
-			WD_CI_VISIBILITY_DENY='1' if deny else '0'),
+			WD_CI_VISIBILITY_FILE=str(root / 'visibility-fixture.php')),
 		capture_output=True, check=True, timeout=30)
 	lines = [line.removeprefix('WD_LOCAL_VISIBILITY_RESULT ') for line in result.stdout.splitlines()
 		if line.startswith('WD_LOCAL_VISIBILITY_RESULT ')]
-	assert len(lines) == 1, (lang, deny, result.stdout, result.stderr)
+	assert len(lines) == 1, (lang, result.stdout, result.stderr)
 	facts = json.loads(lines[0])
 	assert facts['wiki'] == 'ill_ci_' + lang, facts
 	return facts
@@ -712,13 +712,22 @@ central_public = visibility('fr')
 dependent_public = visibility('en')
 assert central_public['state'] == dependent_public['state'] == 'observed-public', (central_public, dependent_public)
 assert central_public['pageid'] == mapping_before_visibility['central']['pageid'], central_public
-central_denied = visibility('fr', deny=True)
-assert central_denied['state'] == 'refused' and not central_denied['permission'], central_denied
-assert central_denied['stable_local_identity'], central_denied
-assert {k: v for k, v in central_denied.items() if k not in ('state', 'permission')} == {
-	k: v for k, v in central_public.items() if k not in ('state', 'permission')}, (central_public, central_denied)
-assert inspect('replacement') == mapping_before_visibility, 'SQL mapping changed during read-policy experiment'
-assert visibility('en') == dependent_public, 'Dependent local observation changed'
+# Keep FR's restriction active across independent CLI and HTTP requests.
+# Do not request EN composition while FR is private: it has no admission
+# gate yet. Observe only its internal read-only SQL resolver.
+deny_flag = root / 'fr' / 'boundary-read-denied'
+deny_flag.touch()
+try:
+	central_denied = visibility('fr')
+	assert central_denied['state'] == 'refused' and not central_denied['permission'], central_denied
+	assert central_denied['stable_local_identity'], central_denied
+	assert {k: v for k, v in central_denied.items() if k not in ('state', 'permission')} == {
+		k: v for k, v in central_public.items() if k not in ('state', 'permission')}, (central_public, central_denied)
+	assert inspect('replacement') == mapping_before_visibility, 'SQL mapping changed during read-policy experiment'
+	assert visibility('en') == dependent_public, 'Dependent local observation changed'
+	assert visibility('fr') == central_denied, 'FR denial not stable during EN observation'
+finally:
+	deny_flag.unlink()
 assert visibility('fr') == central_public, 'Public control not restored'
 print('WD_INTERLANGUAGE_VISIBILITY_BOUNDARY ' + json.dumps({
 	'central_public_observed': True, 'dependent_public_observed': True,
