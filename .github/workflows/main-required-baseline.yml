@@ -61,7 +61,7 @@
 				},
 				{
 					"name": "Verify reviewed graph deployment policy",
-					"run": "python3 tests/ci/testDeployCompatibleGraphRelease.py\npython3 tests/ci/testGraphReleaseTransition.py\npython3 tests/ci/testInspectGraphRelease.py\npython3 -B tests/ci/testDeploymentGraphScopeContinuity.py\npython3 -B tests/ci/testDeploymentGraphScopeEvidence.py\npython3 -B tests/ci/testDeploymentGraphScopeRecovery.py\npython3 -B tests/ci/testDeploymentGraphScopeHandoff.py"
+					"run": "python3 tests/ci/testDeployCompatibleGraphRelease.py\npython3 tests/ci/testGraphReleaseTransition.py\npython3 tests/ci/testInspectGraphRelease.py\npython3 -B tests/ci/testDeploymentGraphScopeContinuity.py\npython3 -B tests/ci/testDeploymentGraphScopeEvidence.py\npython3 -B tests/ci/testDeploymentGraphScopeRecovery.py\npython3 -B tests/ci/testDeploymentGraphScopeHandoff.py\npython3 -B tests/ci/testDeploymentGraphScopeFiles.py"
 				},
 				{
 					"name": "Verify reusable update and vendor recovery",

@@ -168,12 +168,15 @@ def inspect(binding, farm, state, root, *, phase=None):
 
 def validate_php(data):
 	try:
-		result = subprocess.run(["/usr/bin/php", "-n", "-r", PHP_CHECK], input=data,
-			stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
-			env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
+		# Debian PHP ships tokenizer as a shared extension. -n alone
+		# disables it. Load just that system extension, with no user ini.
+		for args in (["-n", "-d", "extension=tokenizer", "-r", PHP_CHECK], ["-n", "-l"]):
+			result = subprocess.run(["/usr/bin/php", *args], input=data,
+				stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+				env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
+			require(result.returncode == 0, "SCOPE_PHP_CHECK")
 	except (OSError, subprocess.SubprocessError):
 		raise Refused("SCOPE_PHP_CHECK") from None
-	require(result.returncode == 0, "SCOPE_PHP_CHECK")
 
 
 def create_file(fd, name, data, *, mode=0o600, gid=None):
@@ -252,6 +255,13 @@ def apply_file_step(*, farm, state, observe, claim_attempt):
 			if decision.action == "prepare-receipt":
 				validate_php(actual[target].data)
 				validate_php(plan.candidate)
+				fresh = observe()
+				require(same_operation(binding, fresh) and fresh.phase == binding.phase,
+					"SCOPE_OBSERVATION_CHANGED")
+				ready, fresh_receipt, current = inspect(fresh, farm, state, root)
+				require(ready == decision and fresh_receipt is None and
+					all(same_snapshot(actual[k], current[k]) for k in CONFIGS),
+					"SCOPE_OBSERVATION_CHANGED")
 				verify_same_set(root, actual)
 				os.mkdir(name, mode=0o700, dir_fd=private)
 				os.fsync(private)

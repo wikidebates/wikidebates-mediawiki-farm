@@ -185,3 +185,50 @@ completed-receipt format using the existing transition.finish() and
 read actual temporary files and Git repositories; native MediaWiki
 review observations and independent authority are still fixtures. The
 live updater, reader and MCP journal are not modified or connected.
+
+## Finite file operations (not an installed adapter)
+
+`graphScopeFiles.py` implements actual owner-only file preparation,
+one claimed atomic configuration replacement, and committed receipt
+publication. It is not a command, transport, permission grant or
+journal. It refuses root and uses only the fixed per-language config
+and exact successor receipt names beneath independently authenticated
+roots. The existing trusted adapter supplies the locks, a fresh
+authenticated Binding and a claim_attempt callback which atomically
+persists the exclusive prepared -> attempted transition in the common
+journal. No Boolean acknowledgement or retry after restart is enough.
+
+All eight updater configuration files are independently read using
+no-follow file descriptors, bounded sizes, actual UID, regular file,
+single link, safe mode, no extended metadata and stable inode/stat
+and bytes. The target must not be tracked. Non-target hashes must
+match the approved handoff; EN may also accept FR's exact candidate
+only with a currently verified committed FR binding and receipt.
+The caller still schedules the languages and independently verifies
+disabled/unchanged scopes. This conservatively refuses extended
+metadata or unsafe modes on any of the eight files.
+
+The private receipt is created exclusively, with original bytes and
+prepared record fsynced before any replacement claim. PHP 8.4 token
+shape and syntax are checked via stdin, without executing the private
+configuration. After the durable claim, the same binding, receipt,
+full configuration identities and bytes are checked again. The
+candidate is created exclusively inside the private receipt directory
+outside the webroot, on the same filesystem; preserve exact owner,
+group and mode, fsync, replace atomically and fsync both directories.
+No config is restored or replaced again automatically on failure.
+A partial receipt or staging remnant is a refusal, not replay consent.
+The adapter must serialize authorization/revocation with this finite
+action and keep the existing locks held throughout; the callback
+contract is not itself an implemented shared authority.
+
+The result replacement-written is deliberately not success: only
+fresh real CLI/FPM agreement on the new reader and scope, both seals
+and the exact candidate bytes permits creation of committed.json.
+Narrow OPcache invalidation, the actual journal and durable claim
+provider, pre-handoff proof acquisition, explicit safe rollback or
+reconciliation after ambiguous failure, and the real host adapter
+remain to be integrated. Tests exercise actual temporary file I/O,
+rename, fsync and receipt readback; authorization, journal claims,
+PHP checking and SAPI inputs are fixtures. The module is not invoked
+by any production entry point.
