@@ -298,3 +298,28 @@ function wdTestPublishRealGraphStore( array $observed, array $review, array $lea
 		echo "WD_AUTH_PAIR_REAL_GRAPH_STORE=PASS\n";
 	} finally { FileSecurityFence::release( $local ); }
 }
+
+
+/** Call the existing bounded coverage observer, not a second candidate validator. */
+function wdTestObservePairCoverage( bool $sample = false ): array {
+	wdRealGraphRoot();
+	wdRealGraphCheck( PHP_SAPI === 'cli', 'CLI coverage only' );
+	$class = \MediaWiki\Extension\Wikidebates\Reading\ReviewedCacheCoverage::class;
+	$class::verifyRelease();
+	$title = Title::newFromText( 'WD cache boundary producer peer old' );
+	$page = AnonymousCacheSafety::forTitle( $title );
+	wdRealGraphCheck( $page !== null, 'canonical public coverage subject' );
+	$durability = [];
+	$method = new ReflectionMethod( $class, 'observe' );
+	$states = $method->invokeArgs( null, [ $title, $page, true, &$durability ] );
+	$result = [
+		'states' => $states,
+		'durability' => $durability,
+		'joint' => $class::jointState( $states, true, true ),
+		'durable_joint' => $class::durableJoint( $states, $durability, true, true ),
+	];
+	if ( $sample ) {
+		$result['sample'] = $class::sampleHtml( 'disposable-pair-coverage', 60 );
+	}
+	return $result;
+}

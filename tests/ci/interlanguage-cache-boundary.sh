@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "746bf6e37ddfb4a8fe18aa85f1c4991816c03a23"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "7794da2c80331388e41a51e9a7b17515c7544198"
 php -l "$root/includes/api/ApiMain.php"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
@@ -3264,6 +3264,42 @@ try:
 				cli_flag.unlink(missing_ok=True)
 			assert reading_facts() == reading_original
 			print('WD_INTERLANGUAGE_READING_CLI_PREWARM=PASS', flush=True)
+			# Passive measurement must agree with the actual native readers,
+			# count only joint admission, and never prepare missing files.
+			def coverage_probe(sample=False):
+				for trace in boundary_traces:
+					(root / 'en' / trace).unlink(missing_ok=True)
+				serve_flag.touch()
+				produce_flag.touch()
+				try:
+					result = pair_eval('en', 'wdTestObservePairCoverage(' + ('true' if sample else 'false') + ')')
+					assert original_pair_files() == files and reading_facts() == reading_original
+					parse_log = root / 'en' / 'boundary-parses.log'
+					assert not parse_log.exists() or not parse_log.read_text(), 'Passive coverage parsed a page'
+					return result
+				finally:
+					produce_flag.unlink(missing_ok=True)
+					serve_flag.unlink(missing_ok=True)
+			def assert_joint_coverage(result):
+				assert result['states'] == dict.fromkeys(('vector', 'minerva', 'reading'), 'admitted'), result
+				assert result['durability'] == {'vector': 'independent-elapsed', 'minerva': 'independent-elapsed',
+					'reading': 'derived-after-source'}, result
+				assert result['joint'] == 'all-admitted' and result['durable_joint'] == {
+					'all-durable': True, 'all-durable-source-elapsed': True}, result
+			coverage = coverage_probe(sample=True)
+			assert_joint_coverage(coverage)
+			assert coverage['sample']['complete'] and coverage['sample']['mobile_profile'] == 'standard', coverage
+			group = coverage['sample']['groups']['arguments']
+			assert group['durable_joint']['all-durable-source-elapsed'] >= 1, coverage
+			# A held Reading generation lock is uncertain, not a durable HIT.
+			reading_path = pathlib.Path(next(iter(reading_original)))
+			with (reading_path.parent / 'page.lock').open('rb') as held:
+				fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+				blocked = coverage_probe()
+				assert blocked['states']['reading'] == 'unavailable' and blocked['joint'] == 'uncertain', blocked
+				assert not blocked['durable_joint']['all-durable'], blocked
+			assert_joint_coverage(coverage_probe())
+			print('WD_INTERLANGUAGE_PASSIVE_JOINT_COVERAGE=PASS', flush=True)
 			# Use the actual MediaWiki purge and deferred-update path; the
 			# independently approved policy makes this an indirect touch.
 			query = "SELECT CONCAT(page_latest,':',page_touched) FROM page WHERE page_namespace=0 AND page_title='" + old_peer_name + "'"
@@ -3305,9 +3341,11 @@ try:
 			assert reading_facts() == reading_original
 			assert reading_http('HIT; source=interlanguage')['html'] == reading_first['html']
 			print('WD_INTERLANGUAGE_READING_NATIVE_DURABILITY=PASS', flush=True)
+			assert_joint_coverage(coverage_probe())
 			socket.chmod(0o666)
 			try:
 				assert_maintenance_hits(False)
+				assert not coverage_probe()['durable_joint']['all-durable']
 			finally:
 				socket.chmod(0o600)
 			assert_maintenance_hits(True)
@@ -3320,6 +3358,8 @@ try:
 			assert_maintenance_hits(False)
 			reading_http()
 			assert reading_facts() == reading_original
+			assert not coverage_probe()['durable_joint']['all-durable']
+			print('WD_INTERLANGUAGE_PASSIVE_COVERAGE_REFUSALS=PASS', flush=True)
 			print('WD_INTERLANGUAGE_READING_NATIVE_QUARANTINE=PASS', flush=True)
 			standard_flag.unlink()
 			assert_pair_refused('durable-graph-quarantine')
