@@ -639,6 +639,20 @@ from html.parser import HTMLParser
 root = pathlib.Path(os.environ['WD_BOUNDARY_CONFIG'])
 ports = {'fr': 18782, 'en': 18781}
 
+# MW 1.43 CacheTime::expired rejects cache_time <= CacheEpoch; native
+# SetupDynamicConfig raises the epoch to the LocalSettings.php mtime.
+# The RevDel fixture appends settings after starting the HTTP servers.
+# Cross that exact second boundary before the first measured render.
+# Do not change the epoch, bypass invalidation, retry a failed HIT or
+# change any of the original warm-render assertions.
+settings_second = max((root / lang / 'LocalSettings.php').stat().st_mtime_ns // 1_000_000_000
+	for lang in ('fr', 'en'))
+clock_deadline = time.monotonic() + 5
+while time.time_ns() // 1_000_000_000 <= settings_second:
+	assert time.monotonic() < clock_deadline, 'Fixture clock did not cross the native CacheEpoch'
+	time.sleep(0.05)
+print('WD_INTERLANGUAGE_NATIVE_EPOCH_BOUNDARY=PASS', flush=True)
+
 class Head(HTMLParser):
 	def __init__(self, html):
 		super().__init__()
