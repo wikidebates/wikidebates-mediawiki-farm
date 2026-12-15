@@ -175,7 +175,10 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 			$GLOBALS['wgInterlanguageExtensionDB'] !== 'ill_ci_fr' ) {
 			throw new RuntimeException( 'Wrong disposable composition context' );
 		}
-		if ( in_array( $name, [ 'WD_cache_boundary_dependent', 'WD_cache_boundary_replacement' ], true ) ) {
+		if ( in_array( $name, [
+			'WD_cache_boundary_dependent', 'WD_cache_boundary_replacement',
+			'WD_cache_boundary_disk_old', 'WD_cache_boundary_disk_new',
+		], true ) ) {
 			if ( count( $rows ) !== 1 || !$rows[0]['cacheable'] ||
 				$rows[0]['revision'] !== $out->getRevisionId() ||
 				!$out->isRevisionCurrent() || !$out->isArticle() ||
@@ -200,9 +203,11 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 			$resolveUs = (int)round( ( hrtime( true ) - $start ) / 1000 );
 			$links = [];
 			$pages = [];
+			$centralName = str_starts_with( $name, 'WD_cache_boundary_disk_' )
+				? 'WD_cache_boundary_disk_central' : 'WD_cache_boundary_central';
 			if ( $resolved['state'] === 'native' &&
 				$resolved['central']['namespace'] === NS_MAIN &&
-				$resolved['central']['title'] === 'WD_cache_boundary_central' &&
+				$resolved['central']['title'] === $centralName &&
 				count( $resolved['links'] ) === 1 &&
 				$resolved['links'][0]['lang'] === 'fr' ) {
 				$links[] = 'fr:' . $resolved['links'][0]['*'];
@@ -228,12 +233,17 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 		'title' => $name, 'skin' => $skin->getSkinName(),
 		'outputs' => $rows, 'final_links' => $witness::languageLinks( $out ),
 		'composition' => $composition,
+		'disk_capture' => $out->getProperty( 'wd-ci-disk-capture' ),
+		'disk_replay' => $out->getProperty( 'wd-ci-disk-replay' ),
 		'debug_suffixes' => $out->getProperty( 'wd-ci-debug-suffixes' ) ?? []
 	], JSON_THROW_ON_ERROR ) );
 	return true;
 };
 PHP
 done
+php -l "$root/tests/ci/interlanguage-disk-replay.php"
+export WD_BOUNDARY_CONFIG="$config"
+printf '\nrequire_once "$IP/tests/ci/interlanguage-disk-replay.php";\n' >> "$config/en/LocalSettings.php"
 
 # Native edit paths on both sides; do not manufacture ParserOutput metadata.
 edit_page fr 'WD cache boundary central' 'French source [[en:WD cache boundary dependent]]'
@@ -451,6 +461,8 @@ import os
 import pathlib
 import re
 import subprocess
+import secrets
+import time
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -469,6 +481,7 @@ class Head(HTMLParser):
 		self.alternates = []
 		self.alternate_urls = []
 		self.central_anchors = []
+		self.disk_anchors = []
 		self.content_hashes = []
 		self.content_blocks = []
 		self.div_depth = 0
@@ -489,6 +502,9 @@ class Head(HTMLParser):
 			params = urllib.parse.parse_qs(url.query)
 			if url.netloc == '127.0.0.1:18782' and params.get('title', [''])[0].replace('_', ' ') == 'WD cache boundary central':
 				self.central_anchors.append(params.get('action', ['view'])[0])
+			target = params.get('title', [''])[0].replace('_', ' ')
+			if url.netloc == '127.0.0.1:18782' and target.startswith('WD cache boundary disk '):
+				self.disk_anchors.append((target, params.get('action', ['view'])[0]))
 		if tag == 'div':
 			if self.div_depth:
 				self.div_depth += 1
@@ -588,6 +604,7 @@ def observe(lang, name, skin):
 	facts['hreflang'] = sorted(x for x in head.alternates if x)
 	facts['alternate_urls'] = sorted(head.alternate_urls)
 	facts['central_anchors'] = sorted(head.central_anchors)
+	facts['disk_anchors'] = sorted(head.disk_anchors)
 	facts['content_hashes'] = head.content_hashes
 	facts['content_blocks'] = head.content_blocks
 	return facts
@@ -1060,5 +1077,103 @@ assert sql('fr', 'SELECT COUNT(*) FROM page WHERE page_id=' + str(live_public['p
 assert inspect('replacement') == {'state': 'no-match'}
 assert visibility('en') == dependent_public
 print('WD_INTERLANGUAGE_SOURCE_LIFECYCLE=PASS', flush=True)
+
+# Separate test: native metadata + exact already-transformed body on disk.
+# No production cache reader, old file migration, or V3 admission.
+def edit_disk(lang, name, text):
+	subprocess.run([
+		'php', 'maintenance/run.php', 'edit', '--user', 'Admin',
+		'--summary', 'Disposable disk composition fixture', name.replace('_', ' ')
+	], input=text+'\n', text=True,
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / lang / 'LocalSettings.php')), check=True)
+
+disk_subjects = ('WD_cache_boundary_disk_old', 'WD_cache_boundary_disk_new')
+disk_central = 'WD_cache_boundary_disk_central'
+edit_disk('fr', disk_central, 'French disk source [[en:WD cache boundary disk old]]')
+for name in disk_subjects:
+	edit_disk('en', name, 'Original public fixture content for ' + name)
+key = root / 'en' / 'disk-fixture-key'
+with key.open('x') as out:
+	os.chmod(key, 0o600)
+	out.write(secrets.token_hex(32))
+disk_files = {}
+original = {}
+for name in disk_subjects:
+	for skin in skins:
+		observe('en', name, skin)
+		warm = observe('en', name, skin)
+		assert warm['native_hit_logged'] and not warm['subject_page_view_parsed'], warm
+		capture_flag = root / 'en' / 'boundary-disk-capture'
+		capture_flag.touch()
+		try:
+			saved = observe('en', name, skin)
+		finally:
+			capture_flag.unlink()
+		assert same_render(warm, saved) and saved['native_hit_logged'], (warm, saved)
+		assert saved['content_blocks'] == warm['content_blocks'], (warm, saved)
+		info = saved['disk_capture']
+		assert info and saved['disk_replay'] is None, saved
+		assert_binding(saved, {'native'} if name == disk_subjects[0] else {'no-match'})
+		path = root / 'en' / f'disk-{name}-{skin}.json'
+		digest = hashlib.sha256(path.read_bytes()).hexdigest()
+		assert info['file_sha256'] == digest
+		disk_files[name, skin] = (path, digest)
+		original[name, skin] = saved
+edit_disk('fr', disk_central, 'French disk remap [[en:WD cache boundary disk new]]')
+# No purge: wait for the real, original native TTL to pass.
+deadline = max(facts['disk_capture']['source_deadline'] for facts in original.values())
+delay = max(0, deadline - time.time() + 2)
+assert delay <= 32, delay
+time.sleep(delay)
+replayed = {}
+disk_flag = root / 'en' / 'boundary-disk-replay'
+disk_flag.touch()
+flag.touch()
+try:
+	for name in disk_subjects:
+		for skin in skins:
+			old = original[name, skin]
+			current = observe('en', name, skin)
+			assert same_render(old, current), (old, current)
+			assert old['content_blocks'] == current['content_blocks'], (old, current)
+			assert old['content_hashes'] == current['content_hashes'], (old, current)
+			assert not current['subject_page_view_parsed'], current
+			assert current['disk_capture'] is None and current['disk_replay'], current
+			receipt = current['disk_replay']
+			assert receipt['native_cache_miss'] and receipt['original_expired'], current
+			assert receipt['replayed_at'] > receipt['source_deadline'], current
+			assert receipt['file_sha256'] == old['disk_capture']['file_sha256'], current
+			assert receipt['content_sha256'] == old['disk_capture']['content_sha256'], current
+			assert current['composition']['body_unchanged'], current
+			if name == disk_subjects[0]:
+				assert current['final_links'] == [] and 'fr' not in current['hreflang'], current
+			else:
+				assert current['final_links'] == ['fr:' + disk_central] and 'fr' in current['hreflang'], current
+			replayed[name, skin] = current
+finally:
+	flag.unlink()
+	disk_flag.unlink()
+for name in disk_subjects:
+	for skin in skins:
+		current = replayed[name, skin]
+		path, digest = disk_files[name, skin]
+		assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+		# Normal native rendering without the disk experiment. Compare
+		# language UI and SEO independently of diagnostic/cache comments.
+		fresh = observe('en', name, skin)
+		assert fresh['disk_replay'] is None and fresh['disk_capture'] is None
+		assert not same_render(current, fresh), (current, fresh)
+		for field in ('final_links', 'alternate_urls', 'disk_anchors'):
+			assert current[field] == fresh[field], (field, current, fresh)
+		print('WD_INTERLANGUAGE_DISK_REPLAY ' + json.dumps({
+			'subject': 'old' if name == disk_subjects[0] else 'new', 'skin': skin,
+			'original_file_unchanged': True, 'native_parser_cache_expired': True,
+			'body_bytes_exact': True, 'original_render_id_retained': True,
+			'no_subject_parse': True, 'no_transform_pipeline_replay': True,
+			'fresh_links_and_seo_match': True,
+			'original_module_matches_fresh': current['outputs'][0]['module'] == fresh['outputs'][0]['module'],
+			'fixture_only': True, 'v3_admission_authorized': False,
+		}, separators=(',', ':')), flush=True)
+print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
 PY

@@ -1,0 +1,237 @@
+<?php
+/**
+ * Disposable experiment: retain original transformed content and native
+ * ParserOutput metadata in an authenticated, skin-specific test file.
+ *
+ * Not a production cache reader, format or authorization mechanism. The
+ * fixture's preselected public plain-text subjects have no hidden content
+ * or remote security dependencies. No GraphHtmlCache or V3 admission.
+ */
+use MediaWiki\MediaWikiServices;
+use MediaWiki\Parser\ParserOutput;
+use MediaWiki\Revision\RevisionRecord;
+use MediaWiki\Title\Title;
+use MediaWiki\WikiMap\WikiMap;
+use Wikimedia\Rdbms\ILoadBalancer;
+
+if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+	getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+	!in_array( PHP_SAPI, [ 'cli', 'cli-server' ], true ) ||
+	$wgDBname !== 'ill_ci_en' ) {
+	throw new RuntimeException( 'Wrong disposable disk replay context' );
+}
+
+final class InterlanguageDiskReplayFixture {
+	private const SUBJECTS = [ 'WD_cache_boundary_disk_old', 'WD_cache_boundary_disk_new' ];
+	private const LIMIT = 2097152;
+
+	public static function subject( ?Title $title ): bool {
+		return $title !== null && $title->getNamespace() === NS_MAIN &&
+			in_array( $title->getDBkey(), self::SUBJECTS, true );
+	}
+
+	private static function root(): string {
+		$root = getenv( 'WD_BOUNDARY_CONFIG' );
+		if ( !is_string( $root ) || $root === '' ||
+			WikiMap::getCurrentWikiId() !== 'ill_ci_en' ||
+			!is_dir( $root . '/en' ) ||
+			PHP_SAPI !== 'cli-server' ) {
+			throw new RuntimeException( 'Wrong disposable HTTP replay context' );
+		}
+		return $root . '/en';
+	}
+
+	private static function context( $out ): array {
+		$title = $out->getTitle();
+		$skin = $out->getSkin()->getSkinName();
+		$request = $out->getRequest();
+		if ( !self::subject( $title ) || !in_array( $skin, [ 'vector', 'minerva' ], true ) ||
+			!$out->getContext()->getUser()->isAnon() ||
+			$out->getContext()->getActionName() !== 'view' ||
+			$request->getMethod() !== 'GET' ||
+			array_diff( array_keys( $request->getValues() ), [ 'title', 'useskin' ] ) ||
+			$request->getHeader( 'Cookie' ) || $request->getHeader( 'Authorization' ) ) {
+			throw new RuntimeException( 'Unexpected disposable replay request' );
+		}
+		return [ self::root() . '/disk-' . $title->getDBkey() . '-' . $skin, $skin ];
+	}
+
+	private static function identity( Title $title ): array {
+		$db = MediaWikiServices::getInstance()->getConnectionProvider()->getPrimaryDatabase();
+		if ( $db->getDomainID() !== 'ill_ci_en' ||
+			$db->getReferenceRole() !== ILoadBalancer::DB_PRIMARY ) {
+			throw new RuntimeException( 'Wrong disposable primary identity' );
+		}
+		$row = $db->selectRow(
+			[ 'p' => 'page', 'r' => 'revision' ],
+			[ 'p.page_id', 'p.page_latest', 'p.page_touched', 'p.page_is_redirect', 'r.rev_deleted' ],
+			[ 'p.page_namespace' => NS_MAIN, 'p.page_title' => $title->getDBkey() ],
+			__METHOD__, [],
+			[ 'r' => [ 'JOIN', 'r.rev_id = p.page_latest AND r.rev_page = p.page_id' ] ]
+		);
+		if ( !$row || (int)$row->page_id <= 0 || (int)$row->page_latest <= 0 ||
+			(int)$row->page_is_redirect !== 0 || (int)$row->rev_deleted !== 0 ) {
+			throw new RuntimeException( 'Not a public plain-text fixture subject' );
+		}
+		return [ (int)$row->page_id, (int)$row->page_latest, (string)$row->page_touched ];
+	}
+
+	private static function key(): string {
+		$key = file_get_contents( self::root() . '/disk-fixture-key', false, null, 0, 65 );
+		if ( !is_string( $key ) || !preg_match( '/\A[a-f0-9]{64}\z/D', $key ) ) {
+			throw new RuntimeException( 'Missing disposable MAC key' );
+		}
+		return $key;
+	}
+
+	public static function observeOutput( $out, ParserOutput $po ): void {
+		if ( !self::subject( $out->getTitle() ) ||
+			!is_file( self::root() . '/boundary-disk-capture' ) ) {
+			return;
+		}
+		[ $path, $skin ] = self::context( $out );
+		$identity = self::identity( $out->getTitle() );
+		$state = InterlanguageExtension::inspectOriginalAutomaticOutput( $po, $out->getTitle() );
+		$deadline = (int)wfTimestamp( TS_UNIX, $po->getCacheTime() ) + $po->getCacheExpiry();
+		if ( $out->getProperty( 'wd-ci-disk-candidate' ) !== null ||
+			!$po->isCacheable() || $po->getCacheRevisionId() !== $identity[1] ||
+			!$po->getRenderId() || $deadline <= time() ||
+			!in_array( $state, [ 'native', 'no-match' ], true ) ) {
+			throw new RuntimeException( 'Unexpected original disk capture' );
+		}
+		$out->setProperty( 'wd-ci-disk-candidate', [
+			'title' => $out->getTitle()->getDBkey(), 'skin' => $skin,
+			'identity' => $identity, 'render_id' => $po->getRenderId(),
+			'cache_time' => $po->getCacheTime(), 'source_deadline' => $deadline,
+			'raw_sha256' => hash( 'sha256', $po->getRawText() ), 'state' => $state,
+			'metadata' => MediaWikiServices::getInstance()->getJsonCodec()->serialize( $po ),
+		] );
+	}
+
+	public static function captureText( $out, string $text ): void {
+		if ( !self::subject( $out->getTitle() ) ||
+			!is_file( self::root() . '/boundary-disk-capture' ) ) {
+			return;
+		}
+		[ $path, $skin ] = self::context( $out );
+		$data = $out->getProperty( 'wd-ci-disk-candidate' );
+		if ( !is_array( $data ) || $out->getProperty( 'wd-ci-disk-capture' ) !== null ||
+			$data['skin'] !== $skin || $data['identity'] !== self::identity( $out->getTitle() ) ||
+			!str_contains( $text, 'mw-parser-output' ) ) {
+			throw new RuntimeException( 'Unexpected transformed disk capture' );
+		}
+		$data['content'] = $text;
+		$data['content_sha256'] = hash( 'sha256', $text );
+		$payload = json_encode( $data, JSON_THROW_ON_ERROR );
+		$wire = json_encode( [
+			'payload' => $payload, 'mac' => hash_hmac( 'sha256', $payload, self::key() ),
+		], JSON_THROW_ON_ERROR );
+		if ( strlen( $wire ) > self::LIMIT ) {
+			throw new RuntimeException( 'Oversized disposable disk capture' );
+		}
+		$handle = fopen( $path . '.json', 'xb' );
+		if ( !$handle ) {
+			throw new RuntimeException( 'Disposable capture must be original' );
+		}
+		try {
+			if ( !chmod( $path . '.json', 0600 ) || fwrite( $handle, $wire ) !== strlen( $wire ) ||
+				!fflush( $handle ) || !fsync( $handle ) ) {
+				throw new RuntimeException( 'Disposable capture incomplete' );
+			}
+		} finally {
+			fclose( $handle );
+		}
+		$out->setProperty( 'wd-ci-disk-capture', [
+			'file_sha256' => hash( 'sha256', $wire ),
+			'content_sha256' => $data['content_sha256'],
+			'source_deadline' => $data['source_deadline'],
+		] );
+	}
+
+	public static function replay( $article, &$outputDone ): void {
+		if ( !self::subject( $article->getTitle() ) ||
+			!is_file( self::root() . '/boundary-disk-replay' ) ) {
+			return;
+		}
+		$out = $article->getContext()->getOutput();
+		[ $path, $skin ] = self::context( $out );
+		$title = $article->getTitle();
+		$identity = self::identity( $title );
+		$revision = $article->fetchRevisionRecord();
+		if ( $outputDone || $article->getOldID() !== 0 ||
+			!$revision || $revision->getId() !== $identity[1] ||
+			$revision->getVisibility() !== 0 ||
+			!$revision->userCan( RevisionRecord::DELETED_TEXT, $article->getContext()->getAuthority() ) ||
+			!is_file( $path . '.json' ) || is_link( $path . '.json' ) ) {
+			throw new RuntimeException( 'Unexpected disposable disk replay identity' );
+		}
+		$wire = file_get_contents( $path . '.json', false, null, 0, self::LIMIT + 1 );
+		if ( !is_string( $wire ) || strlen( $wire ) > self::LIMIT ) {
+			throw new RuntimeException( 'Unavailable disposable disk file' );
+		}
+		$envelope = json_decode( $wire, true, 16, JSON_THROW_ON_ERROR );
+		$payload = $envelope['payload'] ?? null;
+		$mac = $envelope['mac'] ?? null;
+		// Authenticate before any class-aware JSON deserialization.
+		if ( !is_string( $payload ) || !is_string( $mac ) ||
+			!hash_equals( hash_hmac( 'sha256', $payload, self::key() ), $mac ) ) {
+			throw new RuntimeException( 'Disposable disk authentication failed' );
+		}
+		$data = json_decode( $payload, true, 16, JSON_THROW_ON_ERROR );
+		if ( $data['identity'] !== $identity || $data['title'] !== $title->getDBkey() ||
+			$data['skin'] !== $skin || time() <= $data['source_deadline'] ||
+			!hash_equals( $data['content_sha256'], hash( 'sha256', $data['content'] ) ) ) {
+			throw new RuntimeException( 'Disposable disk replay not post-expiry or identity changed' );
+		}
+		$services = MediaWikiServices::getInstance();
+		$native = $services->getParserOutputAccess()->getCachedParserOutput(
+			$article->getPage(), $article->getParserOptions()
+		);
+		if ( $native ) {
+			throw new RuntimeException( 'Native ParserCache still available' );
+		}
+		$po = $services->getJsonCodec()->deserialize( $data['metadata'], ParserOutput::class );
+		if ( !$po instanceof ParserOutput || $po->getCacheRevisionId() !== $identity[1] ||
+			$po->getRenderId() !== $data['render_id'] ||
+			$po->getCacheTime() !== $data['cache_time'] ||
+			!$po->expired( $identity[2] ) ||
+			!hash_equals( $data['raw_sha256'], hash( 'sha256', $po->getRawText() ) ) ||
+			InterlanguageExtension::inspectOriginalAutomaticOutput( $po, $title ) !== $data['state'] ||
+			self::identity( $title ) !== $identity ) {
+			throw new RuntimeException( 'Disposable native metadata mismatch' );
+		}
+		// ArticleViewHeader is deliberately used ONLY in this fixture.
+		// Keep the native Article metadata/footer path, without re-running
+		// the output-transform pipeline or writing the ParserCache.
+		$out->forcePrivateCacheResponse();
+		$out->setRevisionId( $identity[1] );
+		$out->setRevisionIsCurrent( true );
+		$out->setRevisionTimestamp( $revision->getTimestamp() );
+		$article->getPage()->setTimestamp( $revision->getTimestamp() );
+		$out->addParserOutputMetadata( $po );
+		$out->addParserOutputText( $data['content'] );
+		$outputDone = $po;
+		$out->setProperty( 'wd-ci-disk-replay', [
+			'file_sha256' => hash( 'sha256', $wire ),
+			'content_sha256' => $data['content_sha256'],
+			'source_deadline' => $data['source_deadline'],
+			'native_cache_miss' => true, 'original_expired' => true,
+			'replayed_at' => time(),
+		] );
+	}
+}
+
+$wgHooks['ParserAfterParse'][] = static function ( $parser, &$text, $stripState ) {
+	if ( InterlanguageDiskReplayFixture::subject( $parser->getTitle() ) ) {
+		$parser->getOutput()->updateCacheExpiry( 30 );
+	}
+};
+$wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
+	InterlanguageDiskReplayFixture::observeOutput( $out, $po );
+};
+$wgHooks['OutputPageBeforeHTML'][] = static function ( $out, &$text ) {
+	InterlanguageDiskReplayFixture::captureText( $out, $text );
+};
+$wgHooks['ArticleViewHeader'][] = static function ( $article, &$outputDone, &$pcache ) {
+	InterlanguageDiskReplayFixture::replay( $article, $outputDone );
+};
