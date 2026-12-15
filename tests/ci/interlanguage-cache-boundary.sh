@@ -823,12 +823,14 @@ if ( WikiMap::getCurrentWikiId() === 'ill_ci_en' ) {
 	}
 	$title = Title::makeTitleSafe( NS_TEMPLATE, 'WD_cache_boundary_peer_template' );
 } else {
-	if ( $dependency !== false && $dependency !== '1' ) {
+	if ( !in_array( $dependency, [ false, '1', '3' ], true ) ) {
 		throw new RuntimeException( 'Unexpected disposable dependency selector' );
 	}
-	$title = $dependency === '1'
-		? Title::makeTitleSafe( NS_TEMPLATE, 'WD_cache_boundary_producer_template' )
-		: Title::makeTitleSafe( NS_MAIN, 'WD_cache_boundary_central' );
+	$title = match ( $dependency ) {
+		'1' => Title::makeTitleSafe( NS_TEMPLATE, 'WD_cache_boundary_producer_template' ),
+		'3' => Title::makeTitleSafe( NS_TEMPLATE, 'WD_cache_boundary_live_visibility_template' ),
+		default => Title::makeTitleSafe( NS_MAIN, 'WD_cache_boundary_central' ),
+	};
 }
 $services = MediaWikiServices::getInstance();
 $db = $services->getConnectionProvider()->getPrimaryDatabase();
@@ -2424,9 +2426,17 @@ for lang, flag in (('fr', deny_flag), ('en', peer_flag)):
 	assert_local_markers()
 edit_disk('fr', 'WD_cache_boundary_fence_move', 'Disposable move source')
 edit_disk('en', 'WD_cache_boundary_fence_delete', 'Disposable delete target')
-edit_disk('fr', 'WD_cache_boundary_fence_merge_source', 'Disposable earlier history')
+# The two history-merge fixtures now use the production writer, not the
+# delayed callback fixture. Keep that writer enabled through the merge.
+writer_flag.touch()
+assert pair_eval('fr', 'InterlanguageNativeWitnessProducer::enabled()') is True
+merge_peer_source = 'WD cache boundary merge peer source'
+merge_peer_destination = 'WD cache boundary merge peer destination'
+edit_disk('en', merge_peer_source, 'Disposable source peer')
+edit_disk('en', merge_peer_destination, 'Disposable destination peer')
+edit_disk('fr', 'WD_cache_boundary_fence_merge_source', 'Disposable earlier history [[en:' + merge_peer_source + ']]')
 time.sleep(1.1)
-edit_disk('fr', 'WD_cache_boundary_fence_merge_destination', 'Disposable later history')
+edit_disk('fr', 'WD_cache_boundary_fence_merge_destination', 'Disposable later history [[en:' + merge_peer_destination + ']]')
 
 def native_pageid(lang, name):
 	raw = sql(lang, "SELECT page_id FROM page WHERE page_namespace=0 AND page_title='" + name + "'")
@@ -2439,6 +2449,25 @@ merge_destination_id = native_pageid('fr', 'WD_cache_boundary_fence_merge_destin
 assert all((move_id, delete_id, merge_source_id, merge_destination_id))
 merge_revision = sql('fr', 'SELECT page_latest FROM page WHERE page_id=' + str(merge_source_id))
 merge_query = 'SELECT rev_page FROM revision WHERE rev_id=' + merge_revision
+merge_source_witness = register_call(merge_source_id)
+merge_destination_witness = register_call(merge_destination_id)
+assert merge_source_witness is not None and merge_destination_witness is not None
+assert merge_source_witness['revision'] == int(merge_revision)
+assert merge_source_witness['sources'] == [] and merge_destination_witness['sources'] == []
+merge_source_generation = register_row(merge_source_id)
+merge_destination_generation = register_row(merge_destination_id)
+
+def observe_live(page, peer):
+	return pair_eval('fr',
+		"InterlanguageDirectPairObservation::source( (int)getenv( 'WD_CI_PAIR_PAGE' ), 'en', getenv( 'WD_CI_PAIR_TARGET' ) )",
+		WD_CI_PAIR_PAGE=str(page), WD_CI_PAIR_TARGET=peer)
+assert observe_live(merge_source_id, merge_peer_source) is not None
+assert observe_live(merge_destination_id, merge_peer_destination) is not None
+
+def refresh_live(page):
+	subprocess.run([
+		'php', 'maintenance/run.php', 'refreshLinks', '--namespace=0', '--e='+str(page), str(page)
+	], env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True, timeout=30)
 
 def guarded_revdel(action, refused=False):
 	env = dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php'),
@@ -2473,6 +2502,10 @@ try:
 	assert native_pageid('fr', 'WD_cache_boundary_fence_moved') is None
 	assert native_pageid('en', 'WD_cache_boundary_fence_delete') == delete_id
 	assert sql('fr', merge_query) == str(merge_source_id)
+	assert register_row(merge_source_id) == merge_source_generation
+	assert register_row(merge_destination_id) == merge_destination_generation
+	assert register_call(merge_source_id) == merge_source_witness
+	assert register_call(merge_destination_id) == merge_destination_witness
 	# Ordinary edits are NOT visibility-reduction events; they remain
 	# available while the pair is held and do not withdraw its approvals.
 	edit_disk('en', 'WD_cache_boundary_fence_ordinary', 'Ordinary edit while pair held')
@@ -2528,8 +2561,80 @@ rotate_pair('en')
 assert pair_native('fr', 'merge') == 'committed'
 assert sql('fr', merge_query) == str(merge_destination_id)
 assert_withdrawn('fr')
+assert not producer_current(merge_source_witness)
+assert register_call(merge_source_id) is None
+assert observe_live(merge_source_id, merge_peer_source) is None
+# The old source token cannot publish against the moved revision.
+assert register_call(merge_source_id, merge_source_generation[1]) is False
+refresh_live(merge_destination_id)
+merge_new_witness = register_call(merge_destination_id)
+assert merge_new_witness is not None and merge_new_witness['revision'] == merge_destination_witness['revision']
+assert register_row(merge_destination_id)[1] != merge_destination_generation[1]
+assert observe_live(merge_destination_id, merge_peer_destination) is not None
+assert_withdrawn('fr')
+print('WD_INTERLANGUAGE_PRODUCTION_WRITER_MERGE=PASS', flush=True)
 print('WD_INTERLANGUAGE_PAIR_NATIVE_MERGE=PASS', flush=True)
 rotate_pair('fr')
+
+# A historical transclusion produced by the real writer must not become
+# readable while hidden, even if the native mapping is unchanged.
+try:
+	visibility_template = 'WD_cache_boundary_live_visibility_template'
+	visibility_source = 'WD_cache_boundary_live_visibility_source'
+	visibility_peer = 'WD cache boundary live visibility peer'
+	edit_disk('en', visibility_peer, 'Public peer of real writer visibility fixture')
+	edit_disk('fr', 'Template:' + visibility_template,
+		'<includeonly>[[en:' + visibility_peer + ']]</includeonly>')
+	template_row = sql('fr', "SELECT CONCAT(page_id,':',page_latest) FROM page WHERE page_namespace=10 AND page_title='" + visibility_template + "'")
+	assert re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', template_row), template_row
+	visibility_template_id, visibility_revision = map(int, template_row.split(':'))
+	edit_disk('fr', visibility_source, 'Source with {{WD cache boundary live visibility template}}')
+	visibility_page = native_pageid('fr', visibility_source)
+	original = register_call(visibility_page)
+	assert original is not None and original['sources'] == [{
+		'pageid': visibility_template_id, 'revision': visibility_revision,
+		'namespace': 10, 'title': visibility_template,
+	}], original
+	original_generation = register_row(visibility_page)
+	assert observe_live(visibility_page, visibility_peer) is not None
+	edit_disk('fr', 'Template:' + visibility_template,
+		'<includeonly>Revised public source [[en:' + visibility_peer + ']]</includeonly>')
+	assert register_call(visibility_page) == original
+	assert register_row(visibility_page) == original_generation
+	assert_approved()
+	def live_revdel(action):
+		result = subprocess.run(['php', 'maintenance/run.php', 'eval'],
+			input="require getenv('WD_CI_REVDEL_FILE');\n", text=True,
+			env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php'),
+				WD_CI_REVDEL_FILE=str(root / 'fr' / 'revdel-fixture.php'),
+				WD_CI_REVDEL_ACTION=action, WD_CI_REVDEL_ID=str(visibility_revision),
+				WD_CI_REVDEL_DEPENDENCY='3'), capture_output=True, timeout=30)
+		assert result.returncode == 0 and 'WD_NATIVE_REVDEL=PASS' in result.stdout, (action, result.stdout, result.stderr)
+	visibility_query = 'SELECT rev_deleted FROM revision WHERE rev_page=' + str(visibility_template_id) + ' AND rev_id=' + str(visibility_revision)
+	live_revdel('hide')
+	try:
+		assert sql('fr', visibility_query) == '1'
+		assert not producer_current(original)
+		assert register_call(visibility_page) is None
+		assert observe_live(visibility_page, visibility_peer) is None
+		assert_withdrawn('fr')
+	finally:
+		live_revdel('show')
+	assert sql('fr', visibility_query) == '0'
+	assert_withdrawn('fr')
+	refresh_live(visibility_page)
+	fresh = register_call(visibility_page)
+	assert fresh is not None and fresh['revision'] == original['revision']
+	assert len(fresh['sources']) == 1 and fresh['sources'][0]['revision'] != visibility_revision
+	assert register_row(visibility_page)[1] != original_generation[1]
+	assert observe_live(visibility_page, visibility_peer) is not None
+	assert_withdrawn('fr')
+	print('WD_INTERLANGUAGE_PRODUCTION_WRITER_VISIBILITY=PASS', flush=True)
+	# Reapproval here is ONLY the explicit disposable fixture rotation.
+	rotate_pair('fr')
+finally:
+	writer_flag.unlink()
+assert pair_eval('fr', 'InterlanguageNativeWitnessProducer::enabled()') is False
 
 # Configuration/ACL changes are NOT covered by the four native mutation
 # guards. Exercise the explicit withdrawal-before-change protocol in the
