@@ -7,7 +7,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "19773d3891cd48b7937c0c0b3ecf41df508dc217"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "4f0ba0f81f10903b03bb837935de60ac8ddf2080"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -41,7 +41,19 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 	if ( !str_starts_with( $name, 'WD_cache_boundary_' ) ) { return true; }
 	$witness = \MediaWiki\Extension\Wikidebates\Reading\FileTransclusionWitness::class;
 	$rows = $out->getProperty( 'wd-ci-boundary-rows' ) ?? [];
+	// Observe the producer metadata from the actual ParserOutput, including
+	// cache hits. Null is distinct from a recorded automatic no-match.
+	$origin = $po->getExtensionData( 'interlanguage-producer-origin-v1' );
+	if ( $origin !== null ) {
+		if ( !is_array( $origin ) || !$origin ||
+			in_array( false, array_map( static fn ( $v ) => $v === true, $origin ), true ) ) {
+			throw new RuntimeException( 'Unexpected native producer origin union' );
+		}
+		$origin = array_keys( $origin );
+		sort( $origin, SORT_STRING );
+	}
 	$rows[] = [
+		'origin' => $origin,
 		'revision' => $po->getCacheRevisionId(),
 		'cacheable' => $po->isCacheable(),
 		'module' => in_array( 'ext.Interlanguage', $po->getModules(), true ),
@@ -160,6 +172,8 @@ edit_page fr 'WD cache boundary fallback' 'French fallback'
 edit_page en 'WD cache boundary fallback' 'English fallback'
 edit_page en 'WD cache boundary unlinked' 'No central mapping'
 edit_page en 'WD cache boundary magic' '{{interlanguage:WD cache boundary central}}'
+edit_page fr 'WD cache boundary mixed source' 'Mixed French source [[en:WD cache boundary mixed]]'
+edit_page en 'WD cache boundary mixed' '{{interlanguage:WD cache boundary central}}'
 edit_page en 'WD cache boundary replacement' 'Replacement peer'
 edit_page en 'WD cache boundary unregistered' 'Local page before central creation'
 edit_page fr 'WD cache boundary unregistered' 'Central page after local creation'
@@ -543,6 +557,26 @@ def structured_links(observation):
 unregistered = inspect('unregistered')
 assert unregistered == {'state': 'same-title-unregistered'}, unregistered
 
+# The origin is a producer observation, not an admission witness.
+# Validate the actual shape exposed after native serialization, never
+# reconstruct it from current mappings or classify a missing key as absence.
+def origin_state(facts, allowed, magic=False):
+	row, = facts['outputs']
+	origin = row['origin']
+	assert isinstance(origin, list) and len(origin) == len(set(origin)), facts
+	assert ('magic' in origin) == magic, facts
+	automatic = [re.fullmatch(r'automatic:([a-z-]+):([0-9a-f]{64})', token)
+		for token in origin if token != 'magic']
+	assert len(automatic) == 1 and automatic[0] and automatic[0][1] in allowed, facts
+	return origin
+
+def assert_origin_retained(first, warm):
+	a, = first['outputs']
+	b, = warm['outputs']
+	assert a['origin'] == b['origin'], (first, warm)
+	assert a['render_id'] and a['render_id'] == b['render_id'] and a['revision'] == b['revision'], (first, warm)
+	assert warm['native_hit_logged'] and not warm['subject_page_view_parsed'], warm
+
 cases = [
 	('en', 'dependent', 'automatic'),
 	('en', 'fallback', 'automatic'),
@@ -556,6 +590,20 @@ for lang, subject, kind in cases:
 		name = 'WD_cache_boundary_' + subject
 		first = observe(lang, name, skin)
 		warm = observe(lang, name, skin)
+		if lang == 'en':
+			allowed = {'dependent': {'native'}, 'fallback': {'same-title', 'supplemental'},
+				'magic': {'no-match'}, 'unlinked': {'no-match'}}[subject]
+			origin_state(first, allowed, kind == 'magic')
+			origin_state(warm, allowed, kind == 'magic')
+		else:
+			assert all(row['origin'] is None for facts in (first, warm) for row in facts['outputs']), (first, warm)
+		assert_origin_retained(first, warm)
+		print('WD_INTERLANGUAGE_ORIGIN_CACHE ' + json.dumps({
+			'wiki': lang, 'subject': subject, 'skin': skin,
+			'origin_persisted': True, 'same_render': True,
+			'marker_present': warm['outputs'][0]['origin'] is not None,
+			'magic': kind == 'magic',
+		}, separators=(',', ':')), flush=True)
 		# Distinguish a real native hit from a second successful parse.
 		for label, facts in (('first', first), ('warm', warm)):
 			rows = facts['outputs']
@@ -587,6 +635,19 @@ for lang, subject, kind in cases:
 				assert structured_links(current) == warm['final_links'], (current, warm)
 			else:
 				assert current == {'state': 'no-match'}, current
+# One real ParserOutput may contain both magic and automatic mapping
+# observations. The latter must not overwrite the former.
+for skin in ('vector', 'minerva'):
+	first = observe('en', 'WD_cache_boundary_mixed', skin)
+	warm = observe('en', 'WD_cache_boundary_mixed', skin)
+	origin_state(first, {'native'}, True)
+	origin_state(warm, {'native'}, True)
+	assert_origin_retained(first, warm)
+	assert all(row['module'] and not row['capture'] for row in warm['outputs']), warm
+	print('WD_INTERLANGUAGE_ORIGIN_MIXED ' + json.dumps({
+		'skin': skin, 'automatic_and_magic_retained': True,
+		'native_render_reused': True, 'existing_veto_preserved': True,
+	}, separators=(',', ':')), flush=True)
 # Change only the central mapping through a real native edit. The
 # existing fixture keeps JobRunRate=0 and does not drain remote purge jobs.
 # Observe rather than presume what the dependent ParserCache/HTML retains.
@@ -622,6 +683,11 @@ def same_render(left, right):
 
 same_source = same_render(before, after)
 same_new_source = same_render(new_before, new_after)
+assert same_source and same_new_source, (before, after, new_before, new_after)
+origin_state(before, {'native'})
+origin_state(after, {'native'})
+origin_state(new_before, {'no-match'})
+origin_state(new_after, {'no-match'})
 unchanged_identity = before_identity == sql('en', identity_query)
 assert unchanged_identity, 'Dependent subject changed before any local refresh'
 print('WD_INTERLANGUAGE_REMAP_BEFORE_PURGE ' + json.dumps({
@@ -703,6 +769,10 @@ assert not any(link.startswith('fr:') for link in old_refreshed['final_links']),
 assert any(row['module'] and not row['capture'] and not row['output_boundary'] for row in new_refreshed['outputs']), new_refreshed
 assert any(link.startswith('fr:') for link in new_refreshed['final_links']), new_refreshed
 assert not same_render(new_before, new_refreshed), new_refreshed
+# Only a genuine new parse records the new producer observation.
+assert origin_state(old_refreshed, {'no-match'}) != origin_state(before, {'native'})
+assert origin_state(new_refreshed, {'native'}) != origin_state(new_before, {'no-match'})
+print('WD_INTERLANGUAGE_ORIGIN_NATIVE_CACHE=PASS', flush=True)
 assert structured_links(new_current) == new_refreshed['final_links'], (new_current, new_refreshed)
 assert structured_links(old_current) == old_refreshed['final_links'], (old_current, old_refreshed)
 # Compare actual skin anchors and actual SEO URLs to a normally refreshed
