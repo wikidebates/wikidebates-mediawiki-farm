@@ -7,6 +7,10 @@ The shared operation journal must commit a replacement claim before a
 configuration write. A returned action is never an authorization.
 """
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+	from graphScopeObservation import ScopeWitness
 
 from graphScopeContinuity import (
 	LANGUAGES, MAX_HISTORY, Receipt, Rotation, checked_receipt, config_bytes,
@@ -44,6 +48,9 @@ class Observation:
 	cli_scope: str | bool = field(repr=False)
 	fpm_scope: str | bool = field(repr=False)
 	live_configuration: bytes = field(repr=False)
+	# The pure reducer can be exercised independently; the authenticated
+	# handoff/file adapter requires the exact historical witness.
+	predecessor_witness: "ScopeWitness | None" = field(default=None, repr=False)
 
 
 def checked_plan(plan):

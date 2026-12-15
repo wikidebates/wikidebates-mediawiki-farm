@@ -169,6 +169,7 @@ class ObservationTests(unittest.TestCase):
 		self.assertTrue(result.both_seals_current)
 		self.assertEqual(result.cli_scope, CONTRACTS[0])
 		self.assertEqual(result.fpm_reader, CONTRACTS[1])
+		self.assertEqual(result.predecessor_witness, self.old)
 		bad = dict(self.seals)
 		bad["en"] = bracket(sapi("en"), native_status() | {"ready": False})
 		self.assertFalse(self.recover(seals=bad).both_seals_current)
@@ -188,7 +189,7 @@ class ObservationTests(unittest.TestCase):
 		for old in (replace(self.old, physical_sha256="3" * 64),
 				replace(self.old, instance_sha256="3" * 64),
 				replace(self.old, scope_enabled=False),
-				replace(self.old, scope_value=False)):
+				replace(self.old, scope_value=False), replace(self.old, observed_at=NOW + 1)):
 			with self.assertRaisesRegex(scope.Refused, "^SCOPE_RUNTIME_BINDING$"):
 				self.recover(predecessor_witness=old)
 		with self.assertRaisesRegex(scope.Refused, "^SCOPE_RUNTIME_BINDING$"):

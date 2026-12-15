@@ -17,6 +17,7 @@ import graphScopeContinuity as scope
 import graphScopeEvidence as evidence
 import graphScopeFiles as files
 import graphScopeHandoff as handoff
+from graphScopeObservation import ScopeWitness
 import graphScopeRecovery as recovery
 from testDeploymentGraphScopeContinuity import A, B, CONTRACTS, BASE
 from testDeploymentGraphScopeEvidence import git, write_private
@@ -49,6 +50,9 @@ class FileStepTests(unittest.TestCase):
 			(("fr", "b" * 64), ("en", "c" * 64)),
 			(("fr", "d" * 64), ("en", "e" * 64)),
 			tuple((k, scope.digest(v)) for k, v in sorted(self.original.items())))
+		self.witnesses = {lang: ScopeWitness(lang, dict(self.handoff.previous_reviews)[lang],
+			plan.previous_contract, plan.previous_contract, True, 42,
+			"a" * 64, "b" * 64, "c" * 64, 1000) for lang, plan in self.plans.items()}
 		self.phases = {lang: "approved" for lang in scope.LANGUAGES}
 		self.sapi = {lang: plan.previous_contract for lang, plan in self.plans.items()}
 		self.authorized = True
@@ -73,8 +77,8 @@ class FileStepTests(unittest.TestCase):
 		observation = recovery.Observation(B, ("1" if lang == "fr" else "2") * 64,
 			("1" if lang == "fr" else "2") * 64, self.authorized, True, self.sealed,
 			plan.reviewed_contract, plan.reviewed_contract, value, value,
-			self.target(lang).read_bytes())
-		payload = handoff.rotation_payload_digest(self.handoff, plan)
+			self.target(lang).read_bytes(), self.witnesses[lang])
+		payload = handoff.rotation_payload_digest(self.handoff, plan, self.witnesses[lang])
 		fr = self.observe("fr") if lang == "en" and peer and self.phases["fr"] == "committed" else None
 		return files.Binding(self.handoff, plan, self.phases[lang], observation, payload, payload, fr)
 
@@ -316,6 +320,18 @@ class FileStepTests(unittest.TestCase):
 		with patch.object(files, "sync_existing", side_effect=OSError("receipt sync failed")):
 			self.reject("SCOPE_FILE_OPERATION_UNCERTAIN")
 		self.assertEqual(self.step().action, "acknowledge-prepared")
+		self.assertEqual(self.claims, [])
+
+	def test_substituted_historical_witness_blocks_actual_file_step(self):
+		self.prepare()
+		original = self.target().read_bytes()
+		def substituted():
+			binding = self.observe()
+			witness = replace(binding.observation.predecessor_witness, epoch=43)
+			return replace(binding, observation=replace(binding.observation,
+				predecessor_witness=witness))
+		self.reject("HANDOFF_PAYLOAD_MISMATCH", observe=substituted)
+		self.assertEqual(self.target().read_bytes(), original)
 		self.assertEqual(self.claims, [])
 
 	def test_en_after_fr_uses_exact_committed_peer_and_preserves_fr_inode(self):

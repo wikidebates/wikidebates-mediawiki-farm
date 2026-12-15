@@ -259,6 +259,7 @@ def same_operation(old, new):
 	return (isinstance(new, Binding) and old.handoff == new.handoff and old.plan == new.plan and
 		old.approved_payload_sha256 == new.approved_payload_sha256 and
 		old.journal_payload_sha256 == new.journal_payload_sha256 and
+		old.observation.predecessor_witness == new.observation.predecessor_witness and
 		old.observation.operation_digest == new.observation.operation_digest and
 		old.observation.journal_operation_digest == new.observation.journal_operation_digest)
 

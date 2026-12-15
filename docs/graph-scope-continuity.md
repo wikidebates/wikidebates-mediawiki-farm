@@ -315,3 +315,23 @@ operations are limited to the empty disposable database. Do not copy
 this test probe into the live adapter or make it a production endpoint.
 The common MCP authority, real journal/claims and approved transport
 remain external prerequisites.
+
+## Historical predecessor commitment (payload v2)
+
+Before handoff, the existing independent authority must bind the exact
+fresh authenticated enabled predecessor witness, not merely the reader
+contract or operation ID. The v2 rotation payload commits to its canonical
+language, old descriptor, contract/literal, enabled flag, epoch, identity
+review, physical identity digest, instance digest and observation time.
+The recovery projection carries that same private historical witness;
+the handoff/file boundary recomputes the payload and requires equality
+with both the authenticated approval and journal. Missing, disabled,
+wrong-review or substituted witnesses refuse before any file action.
+Historical evidence is not required to remain fresh after handoff; the
+original capture/approval must establish freshness, and live SAPI/seal
+observations remain independently fresh. No v1 payload compatibility is
+provided: this draft has no installed consumers, and a legacy digest must
+not authorize the stronger operation. This is a commitment, not an
+attestation, grant, journal or capture mechanism. The common worker must
+still authenticate the witness at capture, persist it privately alongside
+the exact approved plan, and enforce consent and durable claims.

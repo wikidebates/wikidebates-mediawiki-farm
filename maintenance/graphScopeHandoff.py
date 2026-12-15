@@ -11,7 +11,8 @@ from graphScopeContinuity import LANGUAGES, Refused, pair, require, valid_hex
 from graphScopeEvidence import (
 	GitHistory, canonical, directory, git, json_record, names, MAX_STATE_ENTRIES,
 )
-from graphScopeRecovery import checked_plan, recovery_decision
+from graphScopeRecovery import Observation, checked_plan, recovery_decision
+from graphScopeObservation import predecessor_witness_digest
 
 CONFIGS = ("LocalSettings.php", "LocalSettingsHooks.php") + tuple(
 	"LocalSettings_" + lang + ".php" for lang in ("fr", "en", "de", "es", "it", "pt"))
@@ -146,7 +147,7 @@ def load_completed_handoff(*, state, updates, active, farm, predecessor, success
 		raise Refused("HANDOFF_EVIDENCE_UNAVAILABLE") from None
 
 
-def rotation_payload_digest(handoff, plan):
+def rotation_payload_digest(handoff, plan, predecessor_witness):
 	"""Digest the finite operation payload, NOT the authority envelope.
 
 	The common approval/journal binds this payload digest together with its
@@ -160,8 +161,11 @@ def rotation_payload_digest(handoff, plan):
 	require((plan.predecessor, plan.successor) == (handoff.predecessor, handoff.successor) and
 		dict(handoff.configuration).get("LocalSettings_" + plan.language + ".php") ==
 			plan.before_sha256, "HANDOFF_BINDING")
+	witness_sha256 = predecessor_witness_digest(plan, predecessor_witness,
+		dict(handoff.previous_reviews)[plan.language])
 	return transition.digest({
-		"type": "wikidebates-graph-scope-continuity-payload-v1",
+		"type": "wikidebates-graph-scope-continuity-payload-v2",
+		"predecessor_witness_sha256": witness_sha256,
 		"handoff": handoff.approval,
 		"from": list(plan.predecessor),
 		"to": list(plan.successor),
@@ -184,7 +188,8 @@ def bound_recovery(handoff, plan, phase, receipt, observation, *,
 	authority and journal, not caller-provided grants. They must match the
 	actual plan, unlike comparing two opaque operation IDs alone.
 	"""
-	expected = rotation_payload_digest(handoff, plan)
+	require(isinstance(observation, Observation), "HANDOFF_BINDING")
+	expected = rotation_payload_digest(handoff, plan, observation.predecessor_witness)
 	require(approved_payload_sha256 == expected == journal_payload_sha256,
 		"HANDOFF_PAYLOAD_MISMATCH")
 	return recovery_decision(plan, phase, receipt, observation)

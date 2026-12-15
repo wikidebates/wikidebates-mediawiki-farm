@@ -5,8 +5,9 @@ trusted adapter supplies the actual authenticated CLI and FPM results,
 staged derivation and native dependency status; these are not MCP input.
 """
 from dataclasses import dataclass, field, replace
+import json
 
-from graphScopeContinuity import LANGUAGES, require, valid_hex
+from graphScopeContinuity import LANGUAGES, digest, require, valid_hex
 from graphScopeRecovery import Observation
 
 OBSERVATION_FIELDS = {
@@ -32,6 +33,37 @@ class ScopeWitness:
 	physical_sha256: str = field(repr=False)
 	instance_sha256: str = field(repr=False)
 	observed_at: int
+
+
+def predecessor_witness_digest(plan, witness, expected_previous_review):
+	"""Canonical commitment to the exact authenticated pre-handoff witness.
+
+	No freshness claim is made during recovery. The caller must capture
+	the witness while fresh and authorize this commitment before handoff.
+	Re-observing a different predecessor after approval cannot replace it.
+	"""
+	require(type(witness) is ScopeWitness and witness.language == plan.language and
+		valid_hex(expected_previous_review) and
+		witness.descriptor_sha256 == expected_previous_review and
+		witness.contract == plan.previous_contract and valid_hex(witness.contract) and
+		witness.scope_value == witness.contract and witness.scope_enabled is True and
+		type(witness.epoch) is int and witness.epoch > 0 and
+		type(witness.observed_at) is int and witness.observed_at > 0 and
+		all(valid_hex(value) for value in (witness.identity_review,
+			witness.physical_sha256, witness.instance_sha256)), "SCOPE_PREDECESSOR_BINDING")
+	return digest(json.dumps({
+		"type": "wikidebates-graph-scope-predecessor-witness-v1",
+		"language": witness.language,
+		"descriptor_sha256": witness.descriptor_sha256,
+		"contract": witness.contract,
+		"scope_value": witness.scope_value,
+		"scope_enabled": witness.scope_enabled,
+		"epoch": witness.epoch,
+		"identity_review": witness.identity_review,
+		"physical_sha256": witness.physical_sha256,
+		"instance_sha256": witness.instance_sha256,
+		"observed_at": witness.observed_at,
+	}, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii"))
 
 
 def derived_contract(result, lang, expected_descriptor):
@@ -161,6 +193,8 @@ def recovery_observation(*, plan, installed, operation_digest, journal_operation
 		witness.contract == plan.reviewed_contract and
 		predecessor_witness.contract == plan.previous_contract and predecessor_witness.scope_enabled is True and
 		predecessor_witness.scope_value == plan.previous_contract and
+		type(predecessor_witness.observed_at) is int and
+		0 < predecessor_witness.observed_at <= witness.observed_at and
 		(witness.identity_review, witness.physical_sha256, witness.instance_sha256) ==
 		(predecessor_witness.identity_review, predecessor_witness.physical_sha256,
 			predecessor_witness.instance_sha256), "SCOPE_RUNTIME_BINDING")
@@ -176,4 +210,4 @@ def recovery_observation(*, plan, installed, operation_digest, journal_operation
 	return Observation(installed, operation_digest, journal_operation_digest, authorized,
 		review_matches, all(seals[lang].current is True for lang in LANGUAGES),
 		witness.contract, witness.contract, witness.scope_value, witness.scope_value,
-		live_configuration)
+		live_configuration, predecessor_witness)

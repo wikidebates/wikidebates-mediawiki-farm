@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "maintenance"))
 import GraphReleaseTransition as transition
 import graphScopeContinuity as scope
 import graphScopeHandoff as handoff
+from graphScopeObservation import ScopeWitness
 import graphScopeRecovery as recovery
 from testDeploymentGraphScopeContinuity import BASE, CONTRACTS, receipt
 from testDeploymentGraphScopeEvidence import git, write_private
@@ -79,6 +80,8 @@ class HandoffTests(unittest.TestCase):
 		record(self.evidence_file, self.evidence)
 		record(self.folder / "release.json", self.manifest)
 		self.approval = transition.digest(self.manifest)
+		self.witness = ScopeWitness("fr", self.manifest["old"]["fr"], CONTRACTS[0],
+			CONTRACTS[0], True, 42, "a" * 64, "b" * 64, "c" * 64, 1000)
 		progress = {"version": 1, "approval": self.approval, "hold_id": "3" * 32, "phase": "accepted"}
 		save(self.state / transition.PROGRESS, progress)
 		save(self.state / transition.HOLD, {"version": 1, "id": progress["hold_id"]})
@@ -199,23 +202,23 @@ class HandoffTests(unittest.TestCase):
 
 	def test_operation_payload_binds_exact_configuration_and_release(self):
 		result = self.observed()
-		payload = handoff.rotation_payload_digest(result, self.plan)
+		payload = handoff.rotation_payload_digest(result, self.plan, self.witness)
 		self.assertTrue(scope.valid_hex(payload))
-		self.assertEqual(payload, handoff.rotation_payload_digest(self.observed(), self.plan))
+		self.assertEqual(payload, handoff.rotation_payload_digest(self.observed(), self.plan, self.witness))
 		changed_after = scope.replacement(self.before, CONTRACTS[0], CONTRACTS[2])
 		changed = replace(self.plan, reviewed_contract=CONTRACTS[2], candidate=changed_after,
 			after_sha256=scope.digest(changed_after))
-		self.assertNotEqual(payload, handoff.rotation_payload_digest(result, changed))
+		self.assertNotEqual(payload, handoff.rotation_payload_digest(result, changed, self.witness))
 		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_BINDING$"):
-			handoff.rotation_payload_digest(result, replace(self.plan, language="en"))
+			handoff.rotation_payload_digest(result, replace(self.plan, language="en"), self.witness)
 		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_BINDING$"):
-			handoff.rotation_payload_digest(result, replace(self.plan, predecessor=("7" * 40, self.a[1])))
+			handoff.rotation_payload_digest(result, replace(self.plan, predecessor=("7" * 40, self.a[1])), self.witness)
 
 	def test_recovery_requires_payload_not_merely_matching_outer_ids(self):
 		result = self.observed()
-		payload = handoff.rotation_payload_digest(result, self.plan)
+		payload = handoff.rotation_payload_digest(result, self.plan, self.witness)
 		observation = recovery.Observation(self.b, "f" * 64, "f" * 64, True, True, True,
-			CONTRACTS[1], CONTRACTS[1], CONTRACTS[0], CONTRACTS[0], self.before)
+			CONTRACTS[1], CONTRACTS[1], CONTRACTS[0], CONTRACTS[0], self.before, self.witness)
 		prepared = replace(receipt(self.before, old=CONTRACTS[0], new=CONTRACTS[1],
 			release=self.b), committed=None)
 		def run(plan=self.plan, approved=payload, journal=payload, obs=observation):
@@ -228,6 +231,39 @@ class HandoffTests(unittest.TestCase):
 		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_PAYLOAD_MISMATCH$"):
 			run(plan=replace(self.plan, prior_rebinds=1))
 		self.assertEqual(run(obs=replace(observation, authorized=False)).state, "authorization-refused")
+
+
+	def test_payload_requires_enabled_predecessor_of_exact_review_and_language(self):
+		result = self.observed()
+		for bad in (None, replace(self.witness, language="en"),
+				replace(self.witness, descriptor_sha256=self.manifest["next"]["fr"]),
+				replace(self.witness, scope_enabled=False),
+				replace(self.witness, scope_value=False),
+				replace(self.witness, epoch=True), replace(self.witness, observed_at=0)):
+			with self.assertRaisesRegex(scope.Refused, "^SCOPE_PREDECESSOR_BINDING$"):
+				handoff.rotation_payload_digest(result, self.plan, bad)
+
+	def test_recovery_rejects_substituted_historical_witness_even_with_matching_ids(self):
+		result = self.observed()
+		payload = handoff.rotation_payload_digest(result, self.plan, self.witness)
+		obs = recovery.Observation(self.b, "f" * 64, "f" * 64, True, True, True,
+			CONTRACTS[1], CONTRACTS[1], CONTRACTS[0], CONTRACTS[0], self.before, self.witness)
+		prepared = replace(receipt(self.before, old=CONTRACTS[0], new=CONTRACTS[1],
+			release=self.b), committed=None)
+		for bad in (replace(self.witness, epoch=43),
+				replace(self.witness, observed_at=1001),
+				replace(self.witness, identity_review="d" * 64),
+				replace(self.witness, physical_sha256="e" * 64),
+				replace(self.witness, instance_sha256="f" * 64)):
+			self.assertNotEqual(payload, handoff.rotation_payload_digest(result, self.plan, bad))
+			with self.assertRaisesRegex(scope.Refused, "^HANDOFF_PAYLOAD_MISMATCH$"):
+				handoff.bound_recovery(result, self.plan, "prepared", prepared,
+					replace(obs, predecessor_witness=bad), approved_payload_sha256=payload,
+					journal_payload_sha256=payload)
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_PREDECESSOR_BINDING$"):
+			handoff.bound_recovery(result, self.plan, "prepared", prepared,
+				replace(obs, predecessor_witness=None), approved_payload_sha256=payload,
+				journal_payload_sha256=payload)
 
 
 def read_from(value):
