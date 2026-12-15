@@ -59,7 +59,8 @@ function wdTestRealGraphStoreStart( $title, $unused, $out, $user, $request ): vo
 	$root = wdRealGraphRoot();
 	$mode = $root . '/en/boundary-final-output-mode';
 	if ( $title->getDBkey() !== 'WD_cache_boundary_producer_peer_old' ||
-		!is_file( $mode ) || trim( file_get_contents( $mode ) ) !== 'fresh-graph' ) { return; }
+		!is_file( $mode ) || !in_array( trim( file_get_contents( $mode ) ),
+			[ 'fresh-graph', 'fresh-graph-veto' ], true ) ) { return; }
 	wdRealGraphCheck( PHP_SAPI === 'cli-server' && $title->getNamespace() === NS_MAIN &&
 		$user->isAnon() && $request->getMethod() === 'GET' &&
 		!$request->getHeader( 'Cookie' ) && !$request->getHeader( 'Authorization' ) &&
@@ -74,7 +75,8 @@ function wdTestRealGraphStoreStart( $title, $unused, $out, $user, $request ): vo
 		'identity' => $identity, 'variant' => $variant, 'generation' => $shot['generation'],
 		'initialize' => $shot['fresh'],
 	] );
-	$out->forcePrivateCacheResponse();
+	// Do not manufacture transport eligibility here. The real reviewed
+	// Article/CacheView path must register its candidate and private headers.
 }
 
 /** Transfer real final bytes only to a private fixture file, never to stdout. */
@@ -92,6 +94,7 @@ function wdTestRealGraphStoreCapture( $out, string $html, array $candidate, mixe
 	wdRealGraphCheck( hash( 'sha256', $html ) === $candidate['body_sha256'], 'body digest mismatch' );
 	wdRealGraphCheck( http_response_code() === 200, 'http status' );
 	wdRealGraphCheck( !headers_sent(), 'headers already sent' );
+	wdRealGraphCheck( GraphHtmlCache::candidate( $out ), 'ordinary reviewed candidate missing' );
 	wdRealGraphCheck( $out->couldBePublicCached(), 'native public cache veto' );
 	wdRealGraphCheck( $out->getRedirect() === '', 'redirect' );
 	// Reuse exactly the normal chronology-header filter; don't strip

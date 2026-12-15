@@ -76,10 +76,17 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 		],
 	];
 	$wgWikidebatesNativeGraphCacheReuse = true;
-	$wgWikidebatesNativeGraphHtmlCacheReuse = false;
-	$wgMinervaFileCacheEnabled = false;
+	// Exercise the real Article/CacheView eligibility and private transport.
+	// Keep the ordinary strict cache separate from the experimental envelope.
+	$wgWikidebatesNativeGraphHtmlCacheReuse = true;
+	$wgMinervaFileCacheEnabled = true;
+	$wgMinervaFileCacheDirectory = __DIR__ . '/boundary-ordinary-graph-cache';
 	$wgMinervaFileCacheEpoch = '1';
-	$wgUseFileCache = false;
+	$wgMinervaFileCacheMaxBytes = 8388608;
+	$wgUseFileCache = true;
+	$wgFileCacheDirectory = __DIR__ . '/boundary-native-file-cache';
+	$wgDefaultSkin = 'vector';
+	$wgMFAutodetectMobileView = true;
 	require_once "$IP/tests/ci/interlanguage-real-graph-store.php";
 	$wgHooks['BeforeInitialize'][] = 'wdTestRealGraphStoreStart';
 } else {
@@ -299,7 +306,7 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 		$peerUrl = str_replace( '$1', wfUrlencode( $pair['source']['title'] ), $routes['fr']['article'] );
 		$modePath = __DIR__ . '/boundary-final-output-mode';
 		$mode = is_file( $modePath ) ? trim( file_get_contents( $modePath ) ) : 'valid';
-		if ( !in_array( $mode, [ 'valid', 'late-html', 'late-metadata', 'fresh', 'fresh-late-html', 'fresh-graph' ], true ) ) {
+		if ( !in_array( $mode, [ 'valid', 'late-html', 'late-metadata', 'fresh', 'fresh-late-html', 'fresh-graph', 'fresh-graph-veto' ], true ) ) {
 			throw new RuntimeException( 'Unexpected final-output fixture mode' );
 		}
 		$scope = null;
@@ -334,7 +341,7 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 			if ( $finalState->scope !== null ) {
 				try {
 					if ( $complete ) {
-						if ( $finalState->mode === 'fresh-graph' ) {
+						if ( in_array( $finalState->mode, [ 'fresh-graph', 'fresh-graph-veto' ], true ) ) {
 							$scopeResult = $finalState->scope->finishGraphCandidate( $html, $canonical, $peerUrl );
 							if ( $scopeResult !== null ) {
 								try {
@@ -434,6 +441,11 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 		// Only the matching exact metadata is re-emitted; no original PO
 		// or content body is changed.
 		$finalState->scope_composed = $finalState->scope->compose();
+		if ( $finalState->mode === 'fresh-graph-veto' ) {
+			// A genuine late native veto must remain effective even after
+			// Article has entered the reviewed private transport path.
+			$out->disableClientCache();
+		}
 	}
 	$composition = null;
 	if ( is_file( __DIR__ . '/boundary-compose' ) ) {
@@ -916,17 +928,31 @@ for block, suffix in [(test_left, test_b), (test_left, ''), (test_left, '<p>not 
 		raise AssertionError('unexpected acceptance')
 print('WD_INTERLANGUAGE_NATIVE_DEBUG_OBSERVER=PASS', flush=True)
 
-def observe(lang, name, skin):
+def observe(lang, name, skin, native_graph=False):
 	directory = root / lang
 	for file in ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log', 'boundary-disk-input.log', 'boundary-final-output.json'):
 		(directory / file).unlink(missing_ok=True)
-	url = f'http://127.0.0.1:{ports[lang]}/index.php?' + urllib.parse.urlencode({
-		'title': name.replace('_', ' '), 'useskin': skin
-	})
-	with urllib.request.urlopen(url, timeout=30) as response:
+	params = {'title': name.replace('_', ' ')}
+	headers = {}
+	if native_graph:
+		assert lang == 'en' and skin in ('vector', 'minerva')
+		headers = {'Accept-Language': 'en', 'User-Agent': (
+			'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36'
+			if skin == 'minerva' else
+			'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36'
+		)}
+	else:
+		params['useskin'] = skin
+	url = f'http://127.0.0.1:{ports[lang]}/index.php?' + urllib.parse.urlencode(params)
+	with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
 		html = response.read().decode()
+		graph_http = {'cache_control': response.headers.get_all('Cache-Control'),
+			'diagnostic': response.headers.get('X-Wikidebates-Graph-HTML-Cache')}
 	assert 'mw-parser-output' in html and 'errorbox' not in html, (lang, name, skin)
 	facts = json.loads((directory / 'boundary-output.json').read_text())
+	if native_graph:
+		facts['graph_http'] = graph_http
+		assert graph_http['cache_control'] == ['private, no-store, max-age=0'], graph_http
 	assert facts['title'] == name and facts['skin'] == skin, facts
 	assert facts['outputs'], facts
 	head = Head(html)
@@ -2513,6 +2539,8 @@ try:
 	# or issue a global checkpoint over the unrelated fixture pages.
 	rotate_pair('en')
 	full_core = root / 'en' / 'boundary-full-core'
+	for cache_name in ('boundary-ordinary-graph-cache', 'boundary-native-file-cache'):
+		(root / 'en' / cache_name).mkdir(mode=0o700)
 	full_core.touch()
 	subprocess.run(['php', 'maintenance/run.php', 'update', '--quick'],
 		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'en' / 'LocalSettings.php')),
@@ -2541,11 +2569,22 @@ try:
 		before = transport_case('valid')
 		assert before is not None and before['source'] == replacement_peer['source'] and before['revision'] != replacement_peer['revision']
 		projection_path.write_text(json.dumps(before))
-		mode_path.write_text('fresh-graph')
+		mode_path.write_text('fresh-graph-veto')
 		try:
+			# Before either ordinary variant is populated, prove a native
+			# late veto cannot be bypassed by the experimental handoff.
+			veto = observe('en', old_peer_name, 'vector', native_graph=True)
+			veto_final = veto['final_output']
+			assert veto_final['complete'] and veto_final['scope_composed'], veto_final
+			assert veto_final['graph_capture_error'] == 'Real graph store fixture: native public cache veto', veto_final
+			assert veto_final['scope_result'] is None and not (root / 'en' / 'real-graph-candidate.json').exists()
+			assert veto['graph_http']['diagnostic'] == 'BYPASS; reason=not-public', veto['graph_http']
+			assert transport_case('valid') == before and holder.poll() is None
+			print('WD_INTERLANGUAGE_NATIVE_LOCAL_CACHE_VETO=PASS', flush=True)
+			mode_path.write_text('fresh-graph')
 			for skin in ('vector', 'minerva'):
 				assert transport_case('valid') == before and holder.poll() is None
-				facts = observe('en', old_peer_name, skin)
+				facts = observe('en', old_peer_name, skin, native_graph=True)
 				assert 'final_output' in facts, (skin, 'missing final buffer', facts['outputs'])
 				final = facts['final_output']
 				assert final['graph_capture_error'] is None, (skin, final['graph_capture_error'])
