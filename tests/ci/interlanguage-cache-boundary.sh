@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "f99f681d91edd1243f0c4c64f2bc7f4fac7d1f88"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "e2193c6505594aea600f4c46e46caf47f9b52ab4"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
@@ -88,6 +88,7 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 	$wgWikidebatesNativeGraphFileReplayReview = [ 'security_epoch' => str_repeat( 'd', 64 ), 'legacy_sources' => [] ];
 	$wgWikidebatesNativeGraphIndirectFileRetention = str_repeat( 'd', 64 );
 	$wgWikidebatesInterlanguageHtmlReplay = false;
+	$wgWikidebatesInterlanguageHtmlPublication = is_file( __DIR__ . '/boundary-produce-pair' );
 	if ( is_file( __DIR__ . '/boundary-serve-pair' ) ) {
 		$wgWikidebatesInterlanguageHtmlReplay = [
 			'version' => 1, 'source_wiki' => 'ill_ci_fr', 'source_language' => 'fr',
@@ -102,6 +103,13 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 	$wgMFAutodetectMobileView = true;
 	require_once "$IP/tests/ci/interlanguage-real-graph-store.php";
 	$wgHooks['BeforeInitialize'][] = 'wdTestRealGraphStoreStart';
+	// Genuine native veto, independent of the old manual scope fixture.
+	$wgHooks['BeforePageDisplay'][] = static function ( $out ) {
+		if ( is_file( __DIR__ . '/boundary-pair-publication-veto' ) &&
+			$out->getTitle()->getDBkey() === 'WD_cache_boundary_producer_peer_old' ) {
+			$out->disableClientCache();
+		}
+	};
 } else {
 	$wgHooks['WikidebatesBeforeInterlanguageVisibilityReduction'][] =
 		[ \MediaWiki\Extension\Wikidebates\Reading\InterlanguageReplayFence::class, 'onBeforeVisibilityReduction' ];
@@ -821,6 +829,7 @@ done
 export WD_BOUNDARY_CONFIG="$config"
 python3 - <<'PY'
 import fcntl
+import gzip
 import hashlib
 import hmac
 import json
@@ -2732,6 +2741,8 @@ try:
 	assert pair_eval('en', "(function () { \\MediaWiki\\Extension\\Wikidebates\\Reading\\ReviewedCacheCoverage::verifyRelease(); return true; })()") is True
 	print('WD_INTERLANGUAGE_EXACT_COVERAGE_VALIDATOR_PAIR=PASS', flush=True)
 	serve_flag = root / 'en' / 'boundary-serve-pair'
+	produce_flag = root / 'en' / 'boundary-produce-pair'
+	publication_veto = root / 'en' / 'boundary-pair-publication-veto'
 	actual_candidates = {}
 	def original_pair_files():
 		# Compare the actual compressed payloads and immutable file facts,
@@ -2779,6 +2790,66 @@ try:
 	def assert_pair_recovered():
 		for skin, candidate in actual_candidates.items():
 			assert_real_hit(skin, candidate)
+	def assert_autonomous_publication(graph=None):
+		assert not mode_path.exists() and not projection_path.exists()
+		assert not (root / 'en' / 'real-graph-candidate.json').exists()
+		produce_flag.touch()
+		try:
+			# A failed transport and a real late output veto may not
+			# publish either a new pair or an ordinary copy of its UI.
+			files = original_pair_files()
+			socket = private_root / 'pair.sock'
+			socket.chmod(0o666)
+			try:
+				assert_pair_refused('automatic-writer-socket')
+			finally:
+				socket.chmod(0o600)
+			assert original_pair_files() == files
+			publication_veto.touch()
+			try:
+				assert_pair_refused('automatic-writer-native-veto')
+			finally:
+				publication_veto.unlink(missing_ok=True)
+			assert original_pair_files() == files
+			for skin in ('vector', 'minerva'):
+				# This one GET must render and publish. No externally
+				# held lease, projection JSON, manual composition mode,
+				# CLI publication, test capture or artificial seal.
+				before_files = original_pair_files()
+				serve_flag.touch()
+				try:
+					body, http = boundary_http('en', old_peer_name, skin, native_graph=True)
+					assert http['status'] == 200 and http['cache_control'] == ['private, no-store, max-age=0'], http
+					assert http['diagnostic'] == 'MISS; source=interlanguage', (skin, http)
+					assert (root / 'en' / 'boundary-output.json').is_file(), 'No actual original ParserOutput'
+					assert not (root / 'en' / 'real-graph-candidate.json').exists()
+					assert not (root / 'en' / 'boundary-final-output.json').exists()
+					after_files = original_pair_files()
+					changed = [path for path, facts in after_files.items() if before_files.get(path) != facts]
+					assert len(changed) == 1, (skin, changed)
+					entry = json.loads(gzip.decompress(pathlib.Path(changed[0]).read_bytes()))
+					assert entry['identity']['skin'] == skin and entry['body'].encode() == body
+					assert entry['retention']['version'] == 3
+					assert entry['reviewed_proof']['body_sha256'] == http['body_sha256']
+					stamp = entry['reviewed_proof']['stamp']
+					assert stamp['epoch'] == (None if graph is None else graph['epoch'])
+					if graph is not None:
+						assert entry['expires'] <= stamp['valid_until'] <= graph['until']
+						assert {parent_key, debate_key, old_peer_name}.issubset({n['title'] for n in stamp['nodes']})
+					assert entry['expires'] > time() and 'publication_source_expires' not in entry
+					candidate = {'body_sha256': http['body_sha256']}
+				finally:
+					serve_flag.unlink(missing_ok=True)
+				# Same GET with writer still enabled: no new render and
+				# no rewrite. The real reader verifies the native MAC.
+				assert_real_hit(skin, candidate)
+				actual_candidates[skin] = candidate
+				print('WD_INTERLANGUAGE_AUTONOMOUS_PUBLICATION=' + skin + ':' +
+					('neutral' if graph is None else 'graph') + ':PASS', flush=True)
+		finally:
+			produce_flag.unlink(missing_ok=True)
+			serve_flag.unlink(missing_ok=True)
+			publication_veto.unlink(missing_ok=True)
 	def real_graph_phase(graph=None):
 		ready.unlink(missing_ok=True)
 		release.unlink(missing_ok=True)
@@ -2868,6 +2939,7 @@ try:
 		assert pair_eval('en', "(function () { wdRealGraphStore()->invalidateIndirect( '" + old_peer_name + "' ); return true; })()") is True
 		assert original_pair_files() == files
 		assert_pair_refused('indirect-generation')
+		assert_autonomous_publication()
 		# Author the same reviewed literal models and actual parent chain as
 		# Core's argumentGraphRecentDebates native lab. No graph table writes
 		# from Python, no reuse of the previous neutral HTML or its stamp.
@@ -2917,9 +2989,12 @@ try:
 		assert_approved()
 		assert original_pair_files() == files
 		assert_pair_refused('source-revision')
+		assert_autonomous_publication(graph)
 		print('WD_INTERLANGUAGE_ORDINARY_PUBLICATION_ISOLATION=PASS', flush=True)
 	finally:
 		serve_flag.unlink(missing_ok=True)
+		produce_flag.unlink(missing_ok=True)
+		publication_veto.unlink(missing_ok=True)
 finally:
 	# Bounded fixed diagnostic codes, never raw request/response or logs.
 	php_log = private_root / 'php.log'
