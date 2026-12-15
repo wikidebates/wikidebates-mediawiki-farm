@@ -2,6 +2,12 @@
 /** Disposable convergence of actual HTTP producer, graph validator and atomic Store. */
 use MediaWiki\Extension\MinervaFileCache\ResponsePolicy;
 use MediaWiki\Extension\MinervaFileCache\Store;
+use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphChangeJournal;
+use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphInstallation;
+use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphInventory;
+use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphLiteralEvidence;
+use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphStore;
+use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphStoredAudit;
 use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview;
 use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphRenderCache;
 use MediaWiki\Extension\Wikidebates\Reading\AnonymousCacheSafety;
@@ -28,6 +34,77 @@ function wdRealGraphRoot(): string {
 		is_string( $root ) && is_file( $root . '/en/boundary-full-core' ) &&
 		ExtensionRegistry::getInstance()->isLoaded( 'Wikidebates' ), 'disposable context' );
 	return $root;
+}
+
+/**
+ * Stage and independently audit the entire small disposable MAIN population.
+ * Use the same native installation, projection and journal as the Core HTTP
+ * lab. Only a fresh complete audit can precede this fixture-only checkpoint.
+ * No test-created stamp, graph row, dirty-token acknowledgement or skipped ID.
+ */
+function wdTestPrepareRealGraph(): array {
+	wdRealGraphRoot();
+	$services = MediaWikiServices::getInstance();
+	$db = GraphStore::database();
+	wdRealGraphCheck( PHP_SAPI === 'cli' && $db->getDBname() === 'ill_ci_en' &&
+		$db->getType() === 'mysql' && !GraphStore::available( $db ) &&
+		GraphRenderCache::enabled(), 'disposable graph installation' );
+	$commit = static fn () => $services->getDBLoadBalancerFactory()->commitPrimaryChanges( __METHOD__ );
+	$owner = new GraphInstallation( $db, str_repeat( 'd', 32 ) );
+	$owner->acquire();
+	$success = false;
+	try {
+		$owner->configure();
+		$owner->install();
+		wdRealGraphCheck( GraphLiteralEvidence::inspectModels( 'en' )['status'] === 'compatible-models',
+			'actual relation models' );
+		$through = GraphInventory::upperBound( $db, true );
+		// A hard bound, not a truncated population. The integration wiki
+		// must never quietly become a larger or partially scanned fixture.
+		$ids = GraphInventory::nextIds( $db, true, 0, $through, 500 );
+		wdRealGraphCheck( count( $ids ) >= 3 && count( $ids ) < 500 && end( $ids ) === $through,
+			'complete disposable inventory' );
+		$commit();
+		$staged = 0;
+		foreach ( $ids as $id ) {
+			$source = GraphStore::preparePage( $id, false, true, true );
+			wdRealGraphCheck( GraphStore::actionable( $source ), 'source ' . $id . ' ' . $source['status'] );
+			$commit();
+			$status = GraphStore::applyPrepared( $source );
+			wdRealGraphCheck( in_array( $status, [ 'staged', 'unchanged-edges', 'excluded-cleared' ], true ),
+				'stage ' . $id . ' ' . $status );
+			$staged += $status === 'excluded-cleared' ? 0 : 1;
+			$commit();
+		}
+		wdRealGraphCheck( GraphChangeJournal::pending( $db ) === [] &&
+			GraphInventory::nextIds( $db, true, 0, GraphInventory::upperBound( $db, true ), 500 ) === $ids,
+			'stable full inventory' );
+		$commit();
+		// Independently reconstruct every staged source; inspect actual
+		// edges, literal agreements where applicable, and structural gaps
+		// against the current pages, not merely the staged row count.
+		$audit = GraphStoredAudit::run( 'en', 500, 50, null, true, true );
+		if ( $audit['status'] !== 'observations-match' ||
+			!$audit['complete_staged_scan'] || !$audit['journal_stable'] ||
+			$audit['sources'] !== $staged || $audit['fresh_sources_without_agreement'] !== 0 ||
+			( $audit['fresh_matched_by_kind']['argument'] ?? 0 ) < 2 ||
+			( $audit['fresh_matched_by_kind']['debate'] ?? 0 ) < 1 || $audit['edges'] < 2 ) {
+			throw new RuntimeException( 'Disposable full graph audit: ' . json_encode( $audit, JSON_THROW_ON_ERROR ) );
+		}
+		$contract = GraphReadReview::configuredContract( 'en' );
+		$epoch = $audit['epoch_end'];
+		$now = time();
+		$until = min( $now + 300, $audit['min_valid_until'] );
+		wdRealGraphCheck( is_string( $contract ) && $until > $now &&
+			GraphChangeJournal::checkpoint( $db, $epoch, $contract, $until, $now ),
+			'fixture checkpoint after full audit' );
+		$commit();
+		wdRealGraphCheck( GraphReadReview::currentEpochMatches( $contract, $epoch, $until ),
+			'actual live graph checkpoint' );
+		$success = true;
+		return [ 'epoch' => $epoch, 'until' => $until, 'inventory' => count( $ids ),
+			'sources' => $audit['sources'], 'edges' => $audit['edges'] ];
+	} finally { $owner->release( !$success ); }
 }
 
 function wdRealGraphStore(): Store {

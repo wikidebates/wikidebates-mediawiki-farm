@@ -2553,67 +2553,100 @@ try:
 	fd = os.open(real_key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
 	with os.fdopen(fd, 'wb') as stream:
 		stream.write(secrets.token_bytes(32))
-	ready.unlink(missing_ok=True)
-	release.unlink(missing_ok=True)
-	holder = subprocess.Popen(['php', 'maintenance/run.php', 'eval'],
-		env=pair_env('en', 'hold'), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-		stderr=subprocess.PIPE, text=True)
-	try:
-		holder.stdin.write("require getenv('WD_CI_PAIR_NATIVE_FILE');\n")
-		holder.stdin.close()
-		holder.stdin = None
-		deadline = time.monotonic() + 15
-		while not ready.is_file():
-			assert holder.poll() is None and time.monotonic() < deadline, 'Full Core holder did not acquire'
-			time.sleep(0.02)
-		before = transport_case('valid')
-		assert before is not None and before['source'] == replacement_peer['source'] and before['revision'] != replacement_peer['revision']
-		projection_path.write_text(json.dumps(before))
-		mode_path.write_text('fresh-graph-veto')
+	def real_graph_phase(graph=None):
+		ready.unlink(missing_ok=True)
+		release.unlink(missing_ok=True)
+		holder = subprocess.Popen(['php', 'maintenance/run.php', 'eval'],
+			env=pair_env('en', 'hold'), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+			stderr=subprocess.PIPE, text=True)
 		try:
-			# Before either ordinary variant is populated, prove a native
-			# late veto cannot be bypassed by the experimental handoff.
-			veto = observe('en', old_peer_name, 'vector', native_graph=True)
-			veto_final = veto['final_output']
-			assert veto_final['complete'] and veto_final['scope_composed'], veto_final
-			assert veto_final['graph_capture_error'] == 'Real graph store fixture: native public cache veto', veto_final
-			assert veto_final['scope_result'] is None and not (root / 'en' / 'real-graph-candidate.json').exists()
-			assert veto['graph_http']['diagnostic'] == 'BYPASS; reason=not-public', veto['graph_http']
-			assert transport_case('valid') == before and holder.poll() is None
-			print('WD_INTERLANGUAGE_NATIVE_LOCAL_CACHE_VETO=PASS', flush=True)
+			holder.stdin.write("require getenv('WD_CI_PAIR_NATIVE_FILE');\n")
+			holder.stdin.close()
+			holder.stdin = None
+			deadline = time.monotonic() + 15
+			while not ready.is_file():
+				assert holder.poll() is None and time.monotonic() < deadline, 'Full Core holder did not acquire'
+				time.sleep(0.02)
+			before = transport_case('valid')
+			assert before is not None and before['source'] == replacement_peer['source'] and before['revision'] != replacement_peer['revision']
+			projection_path.write_text(json.dumps(before))
 			mode_path.write_text('fresh-graph')
-			for skin in ('vector', 'minerva'):
-				assert transport_case('valid') == before and holder.poll() is None
-				facts = observe('en', old_peer_name, skin, native_graph=True)
-				assert 'final_output' in facts, (skin, 'missing final buffer', facts['outputs'])
-				final = facts['final_output']
-				assert final['graph_capture_error'] is None, (skin, final['graph_capture_error'])
-				assert final['complete'] and final['scope_started'] and final['scope_composed'] and final['scope_closed'], final
-				candidate = final['scope_result']
-				assert candidate is not None and candidate['observation'] == before, (skin, final)
-				assert candidate['identity']['skin'] == skin and candidate['identity']['revision'] == before['revision'], candidate
-				assert candidate['stamp']['reason'] == 'page-view' and candidate['stamp']['epoch'] is None and candidate['stamp']['nodes'] == [], candidate
-				assert candidate['local_sources'] == [{'pageid': local_template_id, 'revision': live_revision,
-					'namespace': 10, 'title': local_template_key}], candidate
-				assert 'New local source revision' in ''.join(facts['content_blocks']), facts
-				assert facts['hreflang'] == ['en', 'fr'], facts
-				# Authenticate the source again AND publish under the same
-				# continuously held external bilateral lease. The transport
-				# helper owns its own additional pair lease through writing.
-				assert transport_case('real-store') == before and holder.poll() is None
-			print('WD_INTERLANGUAGE_FULL_CORE_ORIGINAL_GRAPH_STAMP=PASS', flush=True)
+			try:
+				if graph is None:
+					# Preserve the earlier actual negative admission test.
+					mode_path.write_text('fresh-graph-veto')
+					veto = observe('en', old_peer_name, 'vector', native_graph=True)
+					veto_final = veto['final_output']
+					assert veto_final['complete'] and veto_final['scope_composed'], veto_final
+					assert veto_final['graph_capture_error'] == 'Real graph store fixture: native public cache veto', veto_final
+					assert veto_final['scope_result'] is None and not (root / 'en' / 'real-graph-candidate.json').exists()
+					assert veto['graph_http']['diagnostic'] == 'BYPASS; reason=not-public', veto['graph_http']
+					assert transport_case('valid') == before and holder.poll() is None
+					print('WD_INTERLANGUAGE_NATIVE_LOCAL_CACHE_VETO=PASS', flush=True)
+					mode_path.write_text('fresh-graph')
+				for skin in ('vector', 'minerva'):
+					assert transport_case('valid') == before and holder.poll() is None
+					facts = observe('en', old_peer_name, skin, native_graph=True)
+					assert 'final_output' in facts, (skin, 'missing final buffer', facts['outputs'])
+					final = facts['final_output']
+					assert final['graph_capture_error'] is None, (skin, final['graph_capture_error'])
+					assert final['complete'] and final['scope_started'] and final['scope_composed'] and final['scope_closed'], final
+					candidate = final['scope_result']
+					assert candidate is not None and candidate['observation'] == before, (skin, final)
+					assert candidate['identity']['skin'] == skin and candidate['identity']['revision'] == before['revision'], candidate
+					stamp = candidate['stamp']
+					assert stamp['reason'] == 'page-view', candidate
+					if graph is None:
+						assert stamp['epoch'] is None and stamp['nodes'] == [], candidate
+						assert candidate['local_sources'] == [{'pageid': local_template_id, 'revision': live_revision,
+							'namespace': 10, 'title': local_template_key}], candidate
+						assert 'New local source revision' in ''.join(facts['content_blocks']), facts
+					else:
+						assert stamp['epoch'] == graph['epoch'] and 0 < stamp['valid_until'] <= graph['until'], candidate
+						assert candidate['source_expires'] <= stamp['valid_until'], candidate
+						assert {parent_key, debate_key, old_peer_name}.issubset({n['title'] for n in stamp['nodes']}), candidate
+						assert 'Argument' in {source['title'] for source in candidate['local_sources']}, candidate
+						assert 'WD graph readable summary' in ''.join(facts['content_blocks']), facts
+						assert 'wk-graph-navigation-unavailable' not in ''.join(facts['content_blocks']), facts
+					assert facts['hreflang'] == ['en', 'fr'], facts
+					# Authenticate the source again AND publish under the same
+					# continuously held external bilateral lease. The transport
+					# helper owns its own additional pair lease through writing.
+					assert transport_case('real-store') == before and holder.poll() is None
+				print('WD_INTERLANGUAGE_FULL_CORE_ORIGINAL_GRAPH_STAMP=PASS' if graph is None else
+					'WD_INTERLANGUAGE_FULL_CORE_NON_NEUTRAL_GRAPH_STAMP=PASS', flush=True)
+			finally:
+				projection_path.unlink(missing_ok=True)
+				mode_path.unlink(missing_ok=True)
 		finally:
-			projection_path.unlink(missing_ok=True)
-			mode_path.unlink(missing_ok=True)
+			release.touch()
+			try:
+				stdout, stderr = holder.communicate(timeout=10)
+			except subprocess.TimeoutExpired:
+				holder.kill()
+				stdout, stderr = holder.communicate()
+				raise
+			assert holder.returncode == 0 and 'WD_PAIR_NATIVE true' in stdout, (stdout, stderr)
+	try:
+		real_graph_phase()
+		# Author the same reviewed literal models and actual parent chain as
+		# Core's argumentGraphRecentDebates native lab. No graph table writes
+		# from Python, no reuse of the previous neutral HTML or its stamp.
+		wrap = lambda body: '<noinclude>Fixture</noinclude><includeonly>' + body + '</includeonly>'
+		edit_disk('en', 'Template:Argument', wrap('{{#argument:render|justifications={{{justifications|}}}|objections={{{objections|}}}|summary={{{summary|}}}}}'))
+		edit_disk('en', 'Template:Debate', wrap('{{#debate:render|pro-arguments={{{pro-arguments|}}}|con-arguments={{{con-arguments|}}}}}'))
+		for model in ('Pro argument', 'Con argument', 'Justification', 'Objection'):
+			edit_disk('en', 'Template:' + model, wrap('{{{page|}}}⟬{{{displayed-title|}}}⟬{{{warnings|}}}⟭'))
+		parent_key = 'WD_cache_boundary_graph_parent'
+		debate_key = 'WD_cache_boundary_graph_debate'
+		edit_disk('en', old_peer_name, '{{Argument|summary=WD graph readable summary}}')
+		edit_disk('en', parent_key, '{{Argument|justifications={{Justification|page=' + old_peer_name.replace('_', ' ') + '}}}}')
+		edit_disk('en', debate_key, '{{Debate|pro-arguments={{Pro argument|page=' + parent_key.replace('_', ' ') + '}}}}')
+		graph = pair_eval('en', 'wdTestPrepareRealGraph()')
+		assert graph['inventory'] >= graph['sources'] >= 3 and graph['edges'] >= 2, graph
+		print('WD_INTERLANGUAGE_FULL_DISPOSABLE_GRAPH_AUDIT=PASS', flush=True)
+		real_graph_phase(graph)
 	finally:
-		release.touch()
-		try:
-			stdout, stderr = holder.communicate(timeout=10)
-		except subprocess.TimeoutExpired:
-			holder.kill()
-			stdout, stderr = holder.communicate()
-			raise
-		assert holder.returncode == 0 and 'WD_PAIR_NATIVE true' in stdout, (stdout, stderr)
 		real_key.unlink(missing_ok=True)
 finally:
 	key_path.unlink()
