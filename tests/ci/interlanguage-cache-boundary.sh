@@ -7,7 +7,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "09cd3a0136afa50b6cb1cfeb215da1dfad2b4782"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "dddfd273abc4fae636f6c181e3578885cca980d3"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -290,8 +290,10 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 PHP
 done
 php -l "$root/tests/ci/interlanguage-disk-replay.php"
+php -l "$root/tests/ci/interlanguage-native-producer.php"
 export WD_BOUNDARY_CONFIG="$config"
 printf '\nrequire_once "$IP/tests/ci/interlanguage-disk-replay.php";\n' >> "$config/en/LocalSettings.php"
+printf '\nrequire_once "$IP/tests/ci/interlanguage-native-producer.php";\n' >> "$config/fr/LocalSettings.php"
 
 # Native edit paths on both sides; do not manufacture ParserOutput metadata.
 edit_page fr 'WD cache boundary central' 'French source [[en:WD cache boundary dependent]]'
@@ -1384,6 +1386,104 @@ for skin in skins:
 	assert any('New public fixture revision' in block for block in fresh['content_blocks']), fresh
 	assert fresh['disk_replay'] is None and fresh['disk_refusal'] is None
 print('WD_INTERLANGUAGE_DISK_LOCAL_REFUSAL=PASS', flush=True)
+
+# Native producer identity, independent of the current page_latest.
+# The special hook only holds one synthetic page's actual LinksUpdate
+# in this disposable database; it never edits revision or link rows.
+producer_name = 'WD_cache_boundary_producer_central'
+producer_log = root / 'fr' / 'boundary-native-producer.log'
+hold_flag = root / 'fr' / 'boundary-hold-native-links'
+
+def producer_identity():
+	value = sql('fr', "SELECT CONCAT(page_id,':',page_latest) FROM page WHERE page_namespace=0 AND page_title='" + producer_name + "'")
+	assert re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', value), value
+	return tuple(map(int, value.split(':')))
+
+def native_producer_rows(pageid):
+	return sql('fr', 'SELECT ll_lang, ll_title FROM langlinks WHERE ll_from=' + str(pageid) + ' ORDER BY ll_lang')
+
+def producer_capture(held):
+	pageid, revision = producer_identity()
+	records = [json.loads(line) for line in producer_log.read_text().splitlines()]
+	matches = [row for row in records if row['pageid'] == pageid and row['revision'] == revision and row['held'] == held]
+	assert matches, records
+	assert all(row['native_updates'] == 1 and row['output_same_object'] and row['witness'] is not None
+		for row in matches), matches
+	witness = matches[-1]['witness']
+	assert witness['wiki'] == 'ill_ci_fr' and witness['pageid'] == pageid and witness['revision'] == revision, witness
+	assert witness['title'] == producer_name and witness['namespace'] == 0, witness
+	assert re.fullmatch(r'[0-9a-f]{64}', witness['native_sha256']), witness
+	assert all(row['witness']['native_sha256'] == witness['native_sha256'] for row in matches), matches
+	print('WD_INTERLANGUAGE_NATIVE_PRODUCER ' + json.dumps({
+		'held': held, 'pageid': pageid, 'revision': revision,
+		'actual_materialized_output': True,
+		'has_cache_revision': witness['cache_revision'] is not None,
+		'has_render_id': witness['render_id'] is not None,
+	}, separators=(',', ':')), flush=True)
+	return witness
+
+def producer_current(witness):
+	result = subprocess.run(
+		['php', 'maintenance/run.php', 'eval'],
+		input=("$witness = json_decode( getenv( 'WD_CI_NATIVE_PRODUCER' ), true, 16, JSON_THROW_ON_ERROR );\n"
+			"echo 'WD_NATIVE_PRODUCER_CURRENT ' . json_encode( InterlanguageNativeMappingWitness::observesCurrentNativeRows( $witness ), JSON_THROW_ON_ERROR ) . \"\\n\";\n"),
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php'),
+			WD_CI_NATIVE_PRODUCER=json.dumps(witness, separators=(',', ':'))),
+		text=True, capture_output=True, check=True, timeout=30)
+	lines = [line.removeprefix('WD_NATIVE_PRODUCER_CURRENT ') for line in result.stdout.splitlines()
+		if line.startswith('WD_NATIVE_PRODUCER_CURRENT ')]
+	assert len(lines) == 1 and lines[0] in ('true', 'false'), (result.stdout, result.stderr)
+	return lines[0] == 'true'
+
+edit_disk('fr', producer_name, 'Original central producer [[en:WD cache boundary producer peer old]]')
+old_witness = producer_capture(False)
+old_rows = native_producer_rows(old_witness['pageid'])
+assert old_rows.replace('_', ' ') == 'en\tWD cache boundary producer peer old', old_rows
+assert producer_current(old_witness)
+deny_flag = root / 'fr' / 'boundary-read-denied'
+deny_flag.touch()
+try:
+	assert not producer_current(old_witness), 'Central native permission denial did not refuse producer'
+	assert producer_identity() == (old_witness['pageid'], old_witness['revision'])
+	assert native_producer_rows(old_witness['pageid']) == old_rows
+finally:
+	deny_flag.unlink()
+assert producer_current(old_witness)
+print('WD_INTERLANGUAGE_NATIVE_PRODUCER_PERMISSION=PASS', flush=True)
+
+# Real native save, but withhold the native secondary data update for
+# this one disposable page. The old SQL rows must remain unchanged.
+hold_flag.touch()
+try:
+	edit_disk('fr', producer_name, 'New central producer [[en:WD cache boundary producer peer new]]')
+finally:
+	hold_flag.unlink()
+new_witness = producer_capture(True)
+assert new_witness['pageid'] == old_witness['pageid'] and new_witness['revision'] != old_witness['revision']
+assert new_witness['native_sha256'] != old_witness['native_sha256']
+assert native_producer_rows(old_witness['pageid']) == old_rows, 'The fixture did not create an actual mapping lag'
+assert not producer_current(old_witness), 'Old producer must refuse even with identical old SQL mapping'
+assert not producer_current(new_witness), 'New producer must refuse before its SQL mapping is present'
+print('WD_INTERLANGUAGE_NATIVE_PRODUCER_GAP ' + json.dumps({
+	'latest_revision_changed': True, 'old_native_rows_unchanged': True,
+	'old_producer_refused': True, 'new_producer_refused': True,
+	'held_native_update_fixture_only': True,
+}, separators=(',', ':')), flush=True)
+pageid = new_witness['pageid']
+# Restore the normal native secondary data update for exactly this
+# synthetic page, through MediaWiki's own maintenance entry point.
+subprocess.run([
+	'php', 'maintenance/run.php', 'refreshLinks', '--namespace=0', '--e='+str(pageid), str(pageid)
+], env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True, timeout=30)
+refreshed = producer_capture(False)
+assert refreshed['revision'] == new_witness['revision']
+assert refreshed['native_sha256'] == new_witness['native_sha256']
+new_rows = native_producer_rows(pageid)
+assert new_rows.replace('_', ' ') == 'en\tWD cache boundary producer peer new', new_rows
+assert not producer_current(old_witness)
+assert producer_current(new_witness) and producer_current(refreshed)
+print('WD_INTERLANGUAGE_NATIVE_PRODUCER_GAP=PASS', flush=True)
+print('WD_INTERLANGUAGE_NATIVE_PRODUCER_WITNESS=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
