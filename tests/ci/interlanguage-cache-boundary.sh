@@ -9,12 +9,12 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "f2c89011448444ac61d6b35456bd168b0c845252"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "09c2175ff6a22cf6aa025a1d44584ac8eec215dc"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
 php -l "$root/tests/ci/interlanguage-real-graph-store.php"
-test "$(git hash-object "$root/extensions/MinervaFileCache/src/Store.php")" = "3c30abcec399bd37b0c0d02fe74b752af077a66e"
+test "$(git hash-object "$root/extensions/MinervaFileCache/src/Store.php")" = "c859dd16cedf82f458a3a1b8b18c84cd079c4f6a"
 php -l "$root/extensions/MinervaFileCache/src/Store.php"
 test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "15860c4f5579bf7c298b49bb2ed9b62290254c64"
 php -l "$root/ops/interlanguage/privatePairSource.php"
@@ -84,6 +84,18 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 	$wgMinervaFileCacheDirectory = __DIR__ . '/boundary-ordinary-graph-cache';
 	$wgMinervaFileCacheEpoch = '1';
 	$wgMinervaFileCacheMaxBytes = 8388608;
+	$wgWikidebatesNativeGraphParentFileRetention = true;
+	$wgWikidebatesNativeGraphFileReplayReview = [ 'security_epoch' => str_repeat( 'd', 64 ), 'legacy_sources' => [] ];
+	$wgWikidebatesNativeGraphIndirectFileRetention = str_repeat( 'd', 64 );
+	$wgWikidebatesInterlanguageHtmlReplay = false;
+	if ( is_file( __DIR__ . '/boundary-serve-pair' ) ) {
+		$wgWikidebatesInterlanguageHtmlReplay = [
+			'version' => 1, 'source_wiki' => 'ill_ci_fr', 'source_language' => 'fr',
+			'dependent_wiki' => 'ill_ci_en', 'dependent_language' => 'en',
+			'socket' => dirname( __DIR__ ) . '/private-pair-http/pair.sock',
+			'key_path' => dirname( __DIR__ ) . '/boundary-pair-fence/transport-key',
+		];
+	}
 	$wgUseFileCache = true;
 	$wgFileCacheDirectory = __DIR__ . '/boundary-native-file-cache';
 	$wgDefaultSkin = 'vector';
@@ -931,10 +943,8 @@ for block, suffix in [(test_left, test_b), (test_left, ''), (test_left, '<p>not 
 		raise AssertionError('unexpected acceptance')
 print('WD_INTERLANGUAGE_NATIVE_DEBUG_OBSERVER=PASS', flush=True)
 
-def observe(lang, name, skin, native_graph=False):
-	directory = root / lang
-	for file in ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log', 'boundary-disk-input.log', 'boundary-final-output.json'):
-		(directory / file).unlink(missing_ok=True)
+# Same exact request identity for publication and the actual HTTP replay.
+def boundary_request(lang, name, skin, native_graph=False):
 	params = {'title': name.replace('_', ' ')}
 	headers = {}
 	if native_graph:
@@ -947,10 +957,26 @@ def observe(lang, name, skin, native_graph=False):
 	else:
 		params['useskin'] = skin
 	url = f'http://127.0.0.1:{ports[lang]}/index.php?' + urllib.parse.urlencode(params)
-	with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
-		html = response.read().decode()
+	return urllib.request.Request(url, headers=headers)
+
+boundary_traces = ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log',
+	'boundary-disk-input.log', 'boundary-final-output.json')
+def boundary_http(lang, name, skin, native_graph=False):
+	directory = root / lang
+	for file in boundary_traces:
+		(directory / file).unlink(missing_ok=True)
+	with urllib.request.urlopen(boundary_request(lang, name, skin, native_graph), timeout=30) as response:
+		body = response.read()
 		graph_http = {'cache_control': response.headers.get_all('Cache-Control'),
-			'diagnostic': response.headers.get('X-Wikidebates-Graph-HTML-Cache')}
+			'diagnostic': response.headers.get('X-Wikidebates-Graph-HTML-Cache'),
+			'body_sha256': hashlib.sha256(body).hexdigest(),
+			'status': response.status}
+	return body, graph_http
+
+def observe(lang, name, skin, native_graph=False):
+	directory = root / lang
+	body, graph_http = boundary_http(lang, name, skin, native_graph)
+	html = body.decode()
 	assert 'mw-parser-output' in html and 'errorbox' not in html, (lang, name, skin)
 	facts = json.loads((directory / 'boundary-output.json').read_text())
 	if native_graph:
@@ -2681,12 +2707,42 @@ try:
 		check=True, timeout=120)
 	edit_disk('en', old_peer_name, 'Public full Core neutral source using {{WD cache boundary peer template}}')
 	assert pair_eval('en', "\\MediaWiki\\Registration\\ExtensionRegistry::getInstance()->isLoaded( 'Wikidebates' ) && \\MediaWiki\\Extension\\Wikidebates\\ArgumentGraph\\GraphRenderCache::enabled()") is True
-	real_store = pair_root / 'real-graph-store'
-	real_store.mkdir(mode=0o700)
-	real_key = pair_root / 'real-graph-seal-key'
-	fd = os.open(real_key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-	with os.fdopen(fd, 'wb') as stream:
-		stream.write(secrets.token_bytes(32))
+	# Real Store and local marker, shared with the native Article reader
+	# and all normal invalidation paths. No fixture-specific seal domain.
+	real_store = root / 'en' / 'boundary-ordinary-graph-cache'
+	assert pair_eval('en', "\\MediaWiki\\Extension\\Wikidebates\\Reading\\FileSecurityFence::rotate( "
+		+ "MediaWiki\\MediaWikiServices::getInstance()->getMainConfig()->get('MinervaFileCacheDirectory'), "
+		+ "'ill_ci_en', null, str_repeat('d', 64) )") is True
+	assert pair_eval('en', "(function () { \\MediaWiki\\Extension\\Wikidebates\\Reading\\ReviewedCacheCoverage::verifyRelease(); return true; })()") is True
+	print('WD_INTERLANGUAGE_EXACT_COVERAGE_VALIDATOR_PAIR=PASS', flush=True)
+	serve_flag = root / 'en' / 'boundary-serve-pair'
+	def original_pair_files():
+		# Compare the actual compressed payloads and immutable file facts,
+		# not an artificial body supplied by a test caller.
+		return {str(path): (path.stat().st_ino, path.stat().st_mtime_ns,
+			hashlib.sha256(path.read_bytes()).hexdigest())
+			for path in real_store.rglob('*.interlanguage.reviewed.cache')}
+	def assert_real_hit(skin, candidate):
+		mode_path.unlink(missing_ok=True)
+		projection_path.unlink(missing_ok=True)
+		files = original_pair_files()
+		assert files, 'Missing atomic source file'
+		serve_flag.touch()
+		try:
+			body, http = boundary_http('en', old_peer_name, skin, native_graph=True)
+			assert http['diagnostic'] == 'HIT; source=interlanguage', (skin, http)
+			assert http['status'] == 200 and http['cache_control'] == ['private, no-store, max-age=0'], http
+			assert http['body_sha256'] == candidate['body_sha256'], (skin, http)
+			assert not (root / 'en' / 'boundary-output.json').exists()
+			assert not (root / 'en' / 'boundary-final-output.json').exists()
+			assert not (root / 'en' / 'real-graph-candidate.json').exists()
+			parse_log = root / 'en' / 'boundary-parses.log'
+			assert not parse_log.exists() or not any(json.loads(line)['title'] == old_peer_name
+				for line in parse_log.read_text().splitlines()), 'Subject parsed on direct HIT'
+			assert original_pair_files() == files, 'Original files changed on HIT'
+			print('WD_INTERLANGUAGE_ACTUAL_HTTP_HIT=' + skin + ':PASS', flush=True)
+		finally:
+			serve_flag.unlink(missing_ok=True)
 	def real_graph_phase(graph=None):
 		ready.unlink(missing_ok=True)
 		release.unlink(missing_ok=True)
@@ -2747,6 +2803,11 @@ try:
 					# continuously held external bilateral lease. The transport
 					# helper owns its own additional pair lease through writing.
 					assert transport_case('real-store', private=True) == before and holder.poll() is None
+					assert_real_hit(skin, candidate)
+					assert holder.poll() is None
+					# Restore only the producer fixture for the next fresh skin.
+					projection_path.write_text(json.dumps(before))
+					mode_path.write_text('fresh-graph')
 				print('WD_INTERLANGUAGE_FULL_CORE_ORIGINAL_GRAPH_STAMP=PASS' if graph is None else
 					'WD_INTERLANGUAGE_FULL_CORE_NON_NEUTRAL_GRAPH_STAMP=PASS', flush=True)
 			finally:
@@ -2781,7 +2842,7 @@ try:
 		print('WD_INTERLANGUAGE_FULL_DISPOSABLE_GRAPH_AUDIT=PASS', flush=True)
 		real_graph_phase(graph)
 	finally:
-		real_key.unlink(missing_ok=True)
+		serve_flag.unlink(missing_ok=True)
 finally:
 	# Bounded fixed diagnostic codes, never raw request/response or logs.
 	php_log = private_root / 'php.log'

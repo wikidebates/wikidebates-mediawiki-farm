@@ -1,6 +1,7 @@
 <?php
 /** Disposable convergence of actual HTTP producer, graph validator and atomic Store. */
 use MediaWiki\Extension\MinervaFileCache\ResponsePolicy;
+use MediaWiki\Extension\MinervaFileCache\Hooks as FileHooks;
 use MediaWiki\Extension\MinervaFileCache\Store;
 use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphChangeJournal;
 use MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphInstallation;
@@ -108,8 +109,11 @@ function wdTestPrepareRealGraph(): array {
 }
 
 function wdRealGraphStore(): Store {
-	$root = wdRealGraphRoot() . '/boundary-pair-fence/real-graph-store';
-	return new Store( $root, 'ill_ci_en', 0, 8388608 );
+	$root = wdRealGraphRoot();
+	$config = MediaWikiServices::getInstance()->getMainConfig();
+	wdRealGraphCheck( $config->get( 'MinervaFileCacheDirectory' ) ===
+		$root . '/en/boundary-ordinary-graph-cache', 'same native Store' );
+	return FileHooks::store( $config );
 }
 
 function wdRealGraphIdentity( $config, Title $title, string $skin ): ?array {
@@ -209,7 +213,7 @@ function wdTestPublishRealGraphStore( array $observed, array $review, array $lea
 	$title = Title::makeTitle( NS_MAIN, $page );
 	$config = MediaWikiServices::getInstance()->getMainConfig();
 	$localEpoch = str_repeat( 'd', 64 ); // existing independent fixture marker
-	$local = FileSecurityFence::acquire( $review['directory'], 'ill_ci_en', $localEpoch );
+	$local = FileSecurityFence::acquireForConfig( $config );
 	wdRealGraphCheck( is_resource( $local ), 'local security fence' );
 	try {
 		$checkCurrent = static function () use ( $c, $i, $stamp, $observed, $title, $config ): bool {
@@ -226,11 +230,8 @@ function wdTestPublishRealGraphStore( array $observed, array $review, array $lea
 		$binding = Envelope::binding( $observed, $review['epochs'] );
 		$proof = $binding === null ? null : Envelope::proof( $data['body'], $stamp, $binding );
 		wdRealGraphCheck( $proof !== null, 'actual body proof' );
-		$keyPath = $review['directory'] . '/real-graph-seal-key';
-		wdRealGraphCheck( is_file( $keyPath ) && !is_link( $keyPath ) &&
-			( fileperms( $keyPath ) & 0077 ) === 0, 'separate fixture seal key' );
-		$secret = file_get_contents( $keyPath, false, null, 0, 33 );
-		wdRealGraphCheck( is_string( $secret ) && strlen( $secret ) === 32, 'seal key length' );
+		$secret = $config->get( 'SecretKey' );
+		wdRealGraphCheck( is_string( $secret ) && strlen( $secret ) >= 32, 'native local seal key' );
 		$variant = $data['start']['variant'];
 		$store = wdRealGraphStore();
 		$sign = static fn( array $entry ) => $checkCurrent() ? Envelope::createSeal(
@@ -243,7 +244,7 @@ function wdTestPublishRealGraphStore( array $observed, array $review, array $lea
 		wdRealGraphCheck( $entry !== null && Envelope::verifies( $entry, $i, 'ill_ci_en', $page,
 			$variant, $secret, $localEpoch ) && Envelope::matchesObservation( $entry, $observed, $review['epochs'] ) &&
 			$entry['body'] === $data['body'] && $entry['headers'] === $data['headers'] &&
-			$entry['expires'] === $c['source_expires'] && $entry['reviewed_proof']['stamp'] === $stamp &&
+			$entry['expires'] <= $c['source_expires'] && $entry['expires'] > time() && $entry['reviewed_proof']['stamp'] === $stamp &&
 			$entry['retention']['transclusions'] === $c['local_sources'] && $checkCurrent(),
 			'authenticated exact decoded original bytes' );
 		wdRealGraphCheck( $store->read( $page, $variant, $i )['entry'] === null &&
