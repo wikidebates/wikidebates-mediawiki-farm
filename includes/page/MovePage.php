@@ -66,6 +66,9 @@ use WikiPage;
  */
 class MovePage {
 
+	/** The independent interwiki visibility hook runs before the native mutation. */
+	public const WIKIDEBATES_INTERLANGUAGE_VISIBILITY_GUARD_VERSION = 1;
+
 	/** The native mutation withdraws durable-file approval before a source escapes its guard. */
 	public const WIKIDEBATES_SOURCE_HISTORY_GUARD_VERSION = 1;
 
@@ -645,6 +648,14 @@ class MovePage {
 				'WikidebatesBeforeSourceVisibilityReduction', [ $sourceNamespace ]
 			)
 		) {
+			return Status::newFatal( 'wikidebates-file-security-fence-unavailable' );
+		}
+
+		// A move can change effective source or target read permissions,
+		// even without a namespace change. Keep the two-wiki opt-in separate.
+		if ( !\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
+			'WikidebatesBeforeInterlanguageVisibilityReduction', []
+		) ) {
 			return Status::newFatal( 'wikidebates-file-security-fence-unavailable' );
 		}
 

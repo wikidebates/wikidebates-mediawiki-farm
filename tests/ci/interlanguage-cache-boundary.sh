@@ -7,6 +7,8 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "c2ba226bfc3fe7d2cd44c96887f782f11bceb7c6"
+php -l "$root/tests/ci/interlanguage-pair-native.php"
 test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "f8eaad980fa63136c95edb33ea91e143997b0bda"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
@@ -37,6 +39,25 @@ if ( is_file( __DIR__ . '/boundary-read-denied' ) ) {
 $wgDebugLogGroups['ParserCache'] = __DIR__ . '/boundary-parser.log';
 require_once "$IP/extensions/Wikidebates/src/ArgumentGraph/GraphRenderCache.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php";
+require_once "$IP/extensions/Wikidebates/src/Reading/FileSecurityFence.php";
+require_once "$IP/extensions/Wikidebates/src/Reading/InterlanguageReplayFence.php";
+// The minimal Interlanguage lab does not load the full Core extension.
+// Register its EXACT handler, not a substitute guard, in both runtimes.
+$wgWikidebatesInterlanguageReplayFence = false;
+$wgHooks['WikidebatesBeforeInterlanguageVisibilityReduction'][] =
+	[ \MediaWiki\Extension\Wikidebates\Reading\InterlanguageReplayFence::class, 'onBeforeVisibilityReduction' ];
+if ( is_file( dirname( __DIR__ ) . '/boundary-pair-fence.json' ) ) {
+	if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+		!in_array( $wgDBname, [ 'ill_ci_fr', 'ill_ci_en' ], true ) ) {
+		throw new RuntimeException( 'Wrong disposable pair fence configuration' );
+	}
+	$wgWikidebatesInterlanguageReplayFence = json_decode(
+		file_get_contents( dirname( __DIR__ ) . '/boundary-pair-fence.json' ),
+		true, 16, JSON_THROW_ON_ERROR
+	);
+	$wgGroupPermissions['sysop']['mergehistory'] = true;
+}
 // Distinguish the actual revision input from native interface parses
 // using the same Title (and sometimes the same revision ID). All traces
 // are confined to the synthetic disk subjects and contain no input text.
@@ -511,6 +532,13 @@ $status = $list->setVisibility( [
 	'comment' => 'Disposable historical source visibility',
 	'tags' => [],
 ] );
+if ( getenv( 'WD_CI_REVDEL_EXPECT_FENCE_REFUSAL' ) === '1' ) {
+	if ( $status->successCount !== 0 || !$status->hasMessage( 'wikidebates-file-security-fence-unavailable' ) ) {
+		throw new RuntimeException( 'Native RevDel did not refuse at the expected fence' );
+	}
+	echo "WD_NATIVE_REVDEL_FENCE_REFUSED\n";
+	return;
+}
 if ( !$status->isGood() || $status->successCount !== 1 ) {
 	throw new RuntimeException( 'Native revision deletion did not succeed' );
 }
@@ -1819,6 +1847,158 @@ print('WD_INTERLANGUAGE_DIRECT_PAIR_OBSERVATION ' + json.dumps({
 	'cross_wiki_admission_authorized': False,
 }, separators=(',', ':')), flush=True)
 print('WD_INTERLANGUAGE_DIRECT_PAIR_OBSERVATION=PASS', flush=True)
+
+# Explicit independent opt-in, ONLY for the remaining disposable tests.
+# Test the real native mutation paths with the actual Core pair lease in
+# another PHP process. Do not change any existing local V3 marker.
+pair_root = root / 'boundary-pair-fence'
+pair_root.mkdir(mode=0o700)
+pair_config_path = root / 'boundary-pair-fence.json'
+pair_config = {'version': 1, 'directory': str(pair_root),
+	'epochs': {wiki: secrets.token_hex(32) for wiki in ('ill_ci_fr', 'ill_ci_en')}}
+def write_pair_config():
+	with pair_config_path.open('w') as stream:
+		os.chmod(pair_config_path, 0o600)
+		json.dump(pair_config, stream)
+write_pair_config()
+pair_helper = str(pathlib.Path('tests/ci/interlanguage-pair-native.php').resolve())
+def pair_env(lang, action, **values):
+	return dict(os.environ, MW_CONFIG_FILE=str(root / lang / 'LocalSettings.php'),
+		WD_CI_PAIR_NATIVE_FILE=pair_helper, WD_CI_PAIR_NATIVE_ACTION=action, **values)
+def pair_native(lang, action, **values):
+	result = subprocess.run(['php', 'maintenance/run.php', 'eval'],
+		input="require getenv('WD_CI_PAIR_NATIVE_FILE');\n", text=True,
+		env=pair_env(lang, action, **values), capture_output=True, timeout=30)
+	assert result.returncode == 0, (lang, action, result.stdout, result.stderr)
+	lines = [line.removeprefix('WD_PAIR_NATIVE ') for line in result.stdout.splitlines()
+		if line.startswith('WD_PAIR_NATIVE ')]
+	assert len(lines) == 1, (action, result.stdout, result.stderr)
+	return json.loads(lines[0])
+def pair_marker(wiki):
+	key = 'interlanguage-replay-v1:' + wiki
+	return pair_root / ('.wd-file-security-' + hashlib.sha256(key.encode()).hexdigest() + '.lock')
+def assert_approved():
+	for wiki, epoch in pair_config['epochs'].items():
+		assert pair_marker(wiki).read_text() == epoch + '\n'
+	assert pair_native('fr', 'observe') is True and pair_native('en', 'observe') is True
+def assert_withdrawn(lang):
+	wiki = 'ill_ci_' + lang
+	other = 'ill_ci_en' if lang == 'fr' else 'ill_ci_fr'
+	assert pair_marker(wiki).read_text() == 'revoked\n'
+	assert pair_marker(other).read_text() == pair_config['epochs'][other] + '\n'
+	assert pair_native('fr', 'observe') is False and pair_native('en', 'observe') is False
+	assert local_marker.read_bytes() == local_marker_bytes
+def rotate_pair(lang):
+	wiki = 'ill_ci_' + lang
+	epoch = secrets.token_hex(32)
+	assert pair_native(lang, 'rotate', WD_CI_PAIR_NEXT_EPOCH=epoch) is True
+	pair_config['epochs'][wiki] = epoch
+	write_pair_config()
+	assert_approved()
+
+assert pair_native('fr', 'init') is True
+local_marker = pair_root / ('.wd-file-security-' + hashlib.sha256(b'ill_ci_fr').hexdigest() + '.lock')
+local_marker_bytes = local_marker.read_bytes()
+assert_approved()
+edit_disk('fr', 'WD_cache_boundary_fence_move', 'Disposable move source')
+edit_disk('en', 'WD_cache_boundary_fence_delete', 'Disposable delete target')
+edit_disk('fr', 'WD_cache_boundary_fence_merge_source', 'Disposable earlier history')
+time.sleep(1.1)
+edit_disk('fr', 'WD_cache_boundary_fence_merge_destination', 'Disposable later history')
+
+def native_pageid(lang, name):
+	raw = sql(lang, "SELECT page_id FROM page WHERE page_namespace=0 AND page_title='" + name + "'")
+	return int(raw) if raw else None
+
+move_id = native_pageid('fr', 'WD_cache_boundary_fence_move')
+delete_id = native_pageid('en', 'WD_cache_boundary_fence_delete')
+merge_source_id = native_pageid('fr', 'WD_cache_boundary_fence_merge_source')
+merge_destination_id = native_pageid('fr', 'WD_cache_boundary_fence_merge_destination')
+assert all((move_id, delete_id, merge_source_id, merge_destination_id))
+merge_revision = sql('fr', 'SELECT page_latest FROM page WHERE page_id=' + str(merge_source_id))
+merge_query = 'SELECT rev_page FROM revision WHERE rev_id=' + merge_revision
+
+def guarded_revdel(action, refused=False):
+	env = dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php'),
+		WD_CI_REVDEL_FILE=str(root / 'fr' / 'revdel-fixture.php'),
+		WD_CI_REVDEL_ACTION=action, WD_CI_REVDEL_ID=str(historical_id),
+		WD_CI_REVDEL_DEPENDENCY='1', WD_CI_REVDEL_EXPECT_FENCE_REFUSAL='1' if refused else '0')
+	result = subprocess.run(['php', 'maintenance/run.php', 'eval'],
+		input="require getenv('WD_CI_REVDEL_FILE');\n", text=True, env=env,
+		capture_output=True, timeout=30)
+	assert result.returncode == 0 and (
+		'WD_NATIVE_REVDEL_FENCE_REFUSED' if refused else 'WD_NATIVE_REVDEL=PASS'
+	) in result.stdout, (action, refused, result.stdout, result.stderr)
+
+ready = pair_root / 'holder-ready'
+release = pair_root / 'holder-release'
+holder = subprocess.Popen(['php', 'maintenance/run.php', 'eval'],
+	env=pair_env('en', 'hold'), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+	stderr=subprocess.PIPE, text=True)
+try:
+	holder.stdin.write("require getenv('WD_CI_PAIR_NATIVE_FILE');\n")
+	holder.stdin.close()
+	holder.stdin = None
+	deadline = time.monotonic() + 15
+	while not ready.is_file():
+		assert holder.poll() is None and time.monotonic() < deadline, 'Pair holder did not acquire'
+		time.sleep(0.02)
+	guarded_revdel('hide', refused=True)
+	assert sql('fr', query) == '0'
+	for lang, action in (('fr', 'move'), ('en', 'delete'), ('fr', 'merge')):
+		assert pair_native(lang, action, WD_CI_PAIR_EXPECT_REFUSAL='1') == 'refused'
+	assert native_pageid('fr', 'WD_cache_boundary_fence_move') == move_id
+	assert native_pageid('fr', 'WD_cache_boundary_fence_moved') is None
+	assert native_pageid('en', 'WD_cache_boundary_fence_delete') == delete_id
+	assert sql('fr', merge_query) == str(merge_source_id)
+	# Ordinary edits are NOT visibility-reduction events; they remain
+	# available while the pair is held and do not withdraw its approvals.
+	edit_disk('en', 'WD_cache_boundary_fence_ordinary', 'Ordinary edit while pair held')
+	assert native_pageid('en', 'WD_cache_boundary_fence_ordinary')
+	for wiki, epoch in pair_config['epochs'].items():
+		assert pair_marker(wiki).read_text() == epoch + '\n'
+	assert local_marker.read_bytes() == local_marker_bytes
+finally:
+	release.touch()
+	try:
+		stdout, stderr = holder.communicate(timeout=10)
+	except subprocess.TimeoutExpired:
+		holder.kill()
+		stdout, stderr = holder.communicate()
+		raise
+	assert holder.returncode == 0 and 'WD_PAIR_NATIVE true' in stdout, (stdout, stderr)
+assert_approved()
+print('WD_INTERLANGUAGE_PAIR_NATIVE_CONTENTION=PASS', flush=True)
+
+# After the shared lease is released, native operations must succeed,
+# withdrawing only their own marker. Reapproval is explicit in the
+# disposable lab; nothing in the reader or mutation hook rotates it.
+guarded_revdel('hide')
+try:
+	assert sql('fr', query) == '1'
+	assert_withdrawn('fr')
+finally:
+	guarded_revdel('show')
+assert sql('fr', query) == '0'
+assert_withdrawn('fr')
+print('WD_INTERLANGUAGE_PAIR_NATIVE_REVDEL=PASS', flush=True)
+rotate_pair('fr')
+assert pair_native('fr', 'move') == 'committed'
+assert native_pageid('fr', 'WD_cache_boundary_fence_move') is None
+assert native_pageid('fr', 'WD_cache_boundary_fence_moved') == move_id
+assert_withdrawn('fr')
+print('WD_INTERLANGUAGE_PAIR_NATIVE_MOVE=PASS', flush=True)
+rotate_pair('fr')
+assert pair_native('en', 'delete') == 'committed'
+assert native_pageid('en', 'WD_cache_boundary_fence_delete') is None
+assert_withdrawn('en')
+print('WD_INTERLANGUAGE_PAIR_NATIVE_DELETE=PASS', flush=True)
+rotate_pair('en')
+assert pair_native('fr', 'merge') == 'committed'
+assert sql('fr', merge_query) == str(merge_destination_id)
+assert_withdrawn('fr')
+print('WD_INTERLANGUAGE_PAIR_NATIVE_MERGE=PASS', flush=True)
+print('WD_INTERLANGUAGE_PAIR_NATIVE_FENCE=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
