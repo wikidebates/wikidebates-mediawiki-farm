@@ -628,8 +628,19 @@ cat >> "$config/fr/LocalSettings.php" <<'PHP'
 // The dedicated read-only source endpoint uses the same native wiki,
 // database, visibility guards and witness register, but must never
 // install the deliberate held-update/register-writer test hooks.
+// Separate acceptance of the actual extension hook class, never both writers.
+$wdProductionWriter = is_file( __DIR__ . '/boundary-production-writer' );
+if ( $wdProductionWriter ) {
+	if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' || $wgDBname !== 'ill_ci_fr' ) {
+		throw new RuntimeException( 'Wrong disposable production writer context' );
+	}
+	$wgInterlanguageNativeWitnessWriterWiki = 'ill_ci_fr';
+}
 if ( !defined( 'WD_INTERLANGUAGE_PRIVATE_SOURCE' ) ) {
-	require_once "$IP/tests/ci/interlanguage-native-producer.php";
+	if ( !$wdProductionWriter ) {
+		require_once "$IP/tests/ci/interlanguage-native-producer.php";
+	}
 } elseif ( PHP_SAPI !== 'fpm-fcgi' || getenv( 'CI' ) !== 'true' ||
 	getenv( 'GITHUB_ACTIONS' ) !== 'true' || getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
 	getenv( 'WD_CI_PAIR_SOURCE_TEST', true ) !== 'fixture-v1' || $wgDBname !== 'ill_ci_fr' ) {
@@ -2134,6 +2145,79 @@ for lang in ('fr', 'en'):
 	print('WD_INTERLANGUAGE_DIRECT_PAIR_BOOTSTRAP ' + json.dumps({
 		'wiki': lang, **bootstrap,
 	}, separators=(',', ':')), flush=True)
+# Production writer acceptance: fresh source/peer, original native lifecycle
+# only. The disposable delayed-update hooks are not registered in this phase.
+writer_flag = root / 'fr' / 'boundary-production-writer'
+writer_flag.touch()
+try:
+	assert pair_eval('fr', 'InterlanguageNativeWitnessProducer::enabled()') is True
+	assert pair_eval('en', 'class_exists( InterlanguageNativeWitnessProducer::class )') is False
+	live_source = 'WD_cache_boundary_live_writer'
+	live_peer = 'WD_cache_boundary_live_writer_peer'
+	live_peer_title = live_peer.replace('_', ' ')
+	link = ' [[en:' + live_peer_title + ']]'
+	edit_disk('fr', live_source, 'Production hook source' + link)
+	edit_disk('en', live_peer, 'Production hook dependent')
+	def live_identity(title):
+		value = sql('fr', "SELECT CONCAT(page_id,':',page_latest) FROM page WHERE page_namespace=0 AND page_title='" + title + "'")
+		assert re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', value), value
+		return tuple(map(int, value.split(':')))
+	live_id, live_rev = live_identity(live_source)
+	def live_observation():
+		return pair_eval('fr',
+			"InterlanguageDirectPairObservation::source( (int)getenv( 'WD_CI_PAIR_PAGE' ), 'en', getenv( 'WD_CI_PAIR_TARGET' ) )",
+			WD_CI_PAIR_PAGE=str(live_id), WD_CI_PAIR_TARGET=live_peer_title)
+	def live_refresh():
+		subprocess.run([
+			'php', 'maintenance/run.php', 'refreshLinks', '--namespace=0', '--e='+str(live_id), str(live_id)
+		], env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True, timeout=30)
+	initial = register_call(live_id)
+	assert initial is not None and initial['pageid'] == live_id and initial['revision'] == live_rev, initial
+	assert initial['title'] == live_source and initial['sources'] == [], initial
+	initial_token = register_row(live_id)
+	assert initial_token[0] == 1, initial_token
+	source = live_observation()
+	assert source is not None and source['revision'] == live_rev, source
+	assert pair_dependent(source, live_peer_title) is not None
+	live_refresh()
+	refreshed = register_call(live_id)
+	assert refreshed is not None and refreshed['revision'] == live_rev, refreshed
+	refreshed_token = register_row(live_id)
+	assert refreshed_token[0] == 1 and refreshed_token[1] != initial_token[1], refreshed_token
+	edit_disk('fr', live_source, 'Revised production hook source' + link)
+	same_id, revised = live_identity(live_source)
+	assert same_id == live_id and revised != live_rev
+	assert not producer_current(initial)
+	current = register_call(live_id)
+	assert current is not None and current['revision'] == revised, current
+	assert live_observation()['revision'] == revised
+	print('WD_INTERLANGUAGE_PRODUCTION_WRITER_EDIT_REFRESH=PASS', flush=True)
+	edit_disk('fr', live_source, 'Removed original translation')
+	assert live_observation() is None
+	assert not producer_current(current)
+	edit_disk('fr', live_source, 'Restored original translation' + link)
+	assert live_observation() is not None
+	pre_move = register_call(live_id)
+	moved_source = live_source + '_moved'
+	subprocess.run(['php', 'maintenance/run.php', 'moveBatch', '--u', 'Admin', '--noredirects'],
+		input=live_source.replace('_', ' ')+'|'+moved_source.replace('_', ' ')+'\n', text=True,
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True, timeout=30)
+	assert live_identity(moved_source)[0] == live_id
+	assert not producer_current(pre_move)
+	live_refresh()
+	moved = live_observation()
+	assert moved is not None and moved['title'] == moved_source, moved
+	subprocess.run(['php', 'maintenance/run.php', 'deleteBatch', '--u', 'Admin'],
+		input=moved_source.replace('_', ' ')+'\n', text=True,
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True, timeout=30)
+	assert sql('fr', 'SELECT COUNT(*) FROM page WHERE page_id=' + str(live_id)) == '0'
+	assert register_call(live_id) is None and live_observation() is None
+	assert register_row(live_id)[0] == 0
+	print('WD_INTERLANGUAGE_PRODUCTION_WRITER_LIFECYCLE=PASS', flush=True)
+finally:
+	writer_flag.unlink()
+assert pair_eval('fr', 'InterlanguageNativeWitnessProducer::enabled()') is False
+
 source_observation = pair_source()
 assert source_observation == {
 	'version': 1, 'wiki': 'ill_ci_fr', 'language': 'fr',
