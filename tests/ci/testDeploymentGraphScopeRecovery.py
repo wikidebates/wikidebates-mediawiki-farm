@@ -148,7 +148,7 @@ class RecoveryTests(unittest.TestCase):
 			self.decide("unrecognized", None)
 
 	def test_exact_receipt_language_pins_hashes_and_literals(self):
-		for key, value in (("language", "en"), ("farm", C[0]), ("core", C[1]),
+		for key, value in (("language", "en"), ("farm", C[0]), ("core", A[1]),
 				("before_sha256", "9" * 64), ("after_sha256", "9" * 64),
 				("previous_contract", CONTRACTS[4]), ("reviewed_contract", CONTRACTS[4])):
 			with self.subTest(key=key):
