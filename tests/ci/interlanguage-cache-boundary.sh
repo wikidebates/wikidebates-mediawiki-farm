@@ -2785,7 +2785,10 @@ finally:
 	# Bounded fixed diagnostic codes, never raw request/response or logs.
 	php_log = private_root / 'php.log'
 	if php_log.is_file():
-		for code in re.findall(r'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=(?:bootstrap|configuration|lease|observation|response)', php_log.read_text(errors='replace'))[-12:]:
+		with php_log.open('rb') as diagnostic:
+			diagnostic.seek(max(0, php_log.stat().st_size - 32768))
+			tail = diagnostic.read(32768).decode('utf-8', errors='replace')
+		for code in re.findall(r'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=(?:bootstrap|configuration|lease|observation|response)|WD_PRIVATE_PAIR_CI_EXCEPTION (?:(?:includes|extensions|skins|vendor)/[A-Za-z0-9_./-]{1,200}\.php:[0-9]{1,6} [A-Za-z_][A-Za-z0-9_\\]{0,180}|other)', tail)[-12:]:
 			print(code, flush=True)
 	for proc in reversed(private_processes):
 		if proc.poll() is None:
