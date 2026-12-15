@@ -41,6 +41,26 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 	if ( !str_starts_with( $name, 'WD_cache_boundary_' ) ) { return true; }
 	$witness = \MediaWiki\Extension\Wikidebates\Reading\FileTransclusionWitness::class;
 	$rows = $out->getProperty( 'wd-ci-boundary-rows' ) ?? [];
+	$original = $out->getProperty( 'wd-ci-disk-original' );
+	if ( $original !== null ) {
+		$projection = $out->getProperty( 'wd-ci-disk-ui-projection' );
+		if ( !$original instanceof \MediaWiki\Parser\ParserOutput || $original === $po ||
+			!in_array( $name, [ 'WD_cache_boundary_disk_old', 'WD_cache_boundary_disk_new' ], true ) ||
+			!is_array( $projection ) || $rows !== [] ||
+			InterlanguageExtension::inspectOriginalAutomaticOutput( $po, $out->getTitle() ) !== null ||
+			$po->getExtensionData( InterlanguageExtension::ORIGIN_DATA ) !== null ||
+			$po->getExtensionData( InterlanguageExtension::ORIGIN_UI_DATA ) !== null ||
+			$projection['module'] !== in_array( 'ext.Interlanguage', $po->getModules(), true ) ||
+			$original->getRenderId() !== $po->getRenderId() ||
+			$original->getRawText() !== $po->getRawText() ) {
+			throw new RuntimeException( 'Invalid separation of original and projected metadata' );
+		}
+		$out->setProperty( 'wd-ci-disk-projection-observed', true );
+		// The rows below describe the actual authenticated historical
+		// producer in this path, NOT the projected presentation object.
+		// The effective OutputPage boundary is measured separately.
+		$po = $original;
+	}
 	// Observe the producer metadata from the actual ParserOutput, including
 	// cache hits. Null is distinct from a recorded automatic no-match.
 	$origin = $po->getExtensionData( 'interlanguage-producer-origin-v1' );
@@ -235,6 +255,10 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 		'composition' => $composition,
 		'disk_capture' => $out->getProperty( 'wd-ci-disk-capture' ),
 		'disk_replay' => $out->getProperty( 'wd-ci-disk-replay' ),
+		'disk_projection' => $out->getProperty( 'wd-ci-disk-ui-projection' ),
+		'disk_projection_observed' => $out->getProperty( 'wd-ci-disk-projection-observed' ) === true,
+		'effective_modules' => array_values( array_unique( $out->getModules() ) ),
+		'effective_styles' => array_values( array_unique( $out->getModuleStyles() ) ),
 		'debug_suffixes' => $out->getProperty( 'wd-ci-debug-suffixes' ) ?? []
 	], JSON_THROW_ON_ERROR ) );
 	return true;
@@ -1125,6 +1149,12 @@ deadline = max(facts['disk_capture']['source_deadline'] for facts in original.va
 delay = max(0, deadline - time.time() + 2)
 assert delay <= 32, delay
 time.sleep(delay)
+# Preserve exact original producer observations; the final OutputPage
+# boundary intentionally changes and is never represented as historical.
+def original_disk_row(facts):
+	row, = facts['outputs']
+	return {key: value for key, value in row.items() if key != 'output_boundary'}
+
 replayed = {}
 disk_flag = root / 'en' / 'boundary-disk-replay'
 disk_flag.touch()
@@ -1134,9 +1164,16 @@ try:
 		for skin in skins:
 			old = original[name, skin]
 			current = observe('en', name, skin)
-			assert same_render(old, current), (old, current)
+			assert original_disk_row(old) == original_disk_row(current), (old, current)
 			assert old['content_blocks'] == current['content_blocks'], (old, current)
 			assert old['content_hashes'] == current['content_hashes'], (old, current)
+			projection = current['disk_projection']
+			assert current['disk_projection_observed'] and projection, current
+			assert projection['original_unchanged'] and projection['non_ui_metadata_unchanged'], current
+			assert not projection['has_original_authority'], current
+			assert projection['state'] == ('native' if name == disk_subjects[1] else 'no-match'), current
+			assert projection['module'] == (name == disk_subjects[1]), current
+			assert projection['module'] == ('ext.Interlanguage' in current['effective_modules']), current
 			assert not current['subject_page_view_parsed'], current
 			assert current['disk_capture'] is None and current['disk_replay'], current
 			receipt = current['disk_replay']
@@ -1165,15 +1202,25 @@ for name in disk_subjects:
 		assert not same_render(current, fresh), (current, fresh)
 		for field in ('final_links', 'alternate_urls', 'disk_anchors'):
 			assert current[field] == fresh[field], (field, current, fresh)
+		for field in ('effective_modules', 'effective_styles'):
+			assert sorted(current[field]) == sorted(fresh[field]), (field, current, fresh)
+		assert current['disk_projection']['module'] == fresh['outputs'][0]['module'], (current, fresh)
+		assert current['outputs'][0]['module'] != fresh['outputs'][0]['module'], (current, fresh)
 		print('WD_INTERLANGUAGE_DISK_REPLAY ' + json.dumps({
 			'subject': 'old' if name == disk_subjects[0] else 'new', 'skin': skin,
 			'original_file_unchanged': True, 'native_parser_cache_expired': True,
 			'body_bytes_exact': True, 'original_render_id_retained': True,
 			'no_subject_parse': True, 'no_transform_pipeline_replay': True,
 			'fresh_links_and_seo_match': True,
-			'original_module_matches_fresh': current['outputs'][0]['module'] == fresh['outputs'][0]['module'],
+			'historical_module_preserved': True,
+			'effective_modules_and_styles_match_fresh': True,
+			'projection_has_no_original_authority': True,
+			'projection_us': current['disk_projection']['projection_us'],
+			'file_bytes': current['disk_replay']['file_bytes'],
+			'metadata_bytes': current['disk_replay']['metadata_bytes'],
 			'fixture_only': True, 'v3_admission_authorized': False,
 		}, separators=(',', ':')), flush=True)
+print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
 PY

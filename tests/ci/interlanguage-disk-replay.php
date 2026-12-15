@@ -148,6 +148,85 @@ final class InterlanguageDiskReplayFixture {
 		] );
 	}
 
+	/**
+	 * A presentation-only projection of an authenticated original.
+	 * The exact native 1.43 serialization format is used only in this
+	 * disposable fixture, not introduced as a production cache contract.
+	 * Never pass a historical origin marker as evidence for the projection.
+	 */
+	private static function projectUi( ParserOutput $original, Title $title ): array {
+		$start = hrtime( true );
+		$provider = MediaWikiServices::getInstance()->getConnectionProvider();
+		$local = $provider->getPrimaryDatabase();
+		$central = $provider->getPrimaryDatabase( 'ill_ci_fr' );
+		foreach ( [ [ $local, 'ill_ci_en' ], [ $central, 'ill_ci_fr' ] ] as [ $db, $domain ] ) {
+			if ( $db->getDomainID() !== $domain ||
+				$db->getReferenceRole() !== ILoadBalancer::DB_PRIMARY ) {
+				throw new RuntimeException( 'Wrong disposable UI projection primary' );
+			}
+		}
+		$resolved = ( new InterlanguageExtension() )->inspectAutomaticMapping( $local, $central, $title );
+		$state = $resolved['state'];
+		if ( $state !== 'no-match' &&
+			( $state !== 'native' ||
+				$resolved['central']['namespace'] !== NS_MAIN ||
+				$resolved['central']['title'] !== 'WD_cache_boundary_disk_central' ||
+				$resolved['links'] !== [ [ 'lang' => 'fr', '*' => 'WD_cache_boundary_disk_central' ] ] ||
+				$resolved['centralTitle'] !== 'WD_cache_boundary_disk_central' ) ) {
+			throw new RuntimeException( 'Unexpected disposable UI projection mapping' );
+		}
+		$source = $original->toJsonArray();
+		if ( $source['Modules'] !== $original->getModules() ||
+			in_array( 'ext.Interlanguage', $original->getModuleStyles(), true ) ) {
+			throw new RuntimeException( 'Unexpected native module encoding' );
+		}
+		$projectedData = $source;
+		$projectedData['Modules'] = array_values( array_diff( $source['Modules'], [ 'ext.Interlanguage' ] ) );
+		if ( $state === 'native' ) {
+			$projectedData['Modules'][] = 'ext.Interlanguage';
+		}
+		$projected = ParserOutput::newFromJsonArray( $projectedData );
+		$projected->unsetPageProperty( 'wikirouge-langlinks' );
+		$projected->unsetPageProperty( 'interlanguage_pages' );
+		if ( $state === 'native' ) {
+			$projected->setPageProperty( 'wikirouge-langlinks', serialize( $resolved['links'] ) );
+			$projected->setPageProperty( 'interlanguage_pages', serialize( [ $resolved['centralTitle'] => true ] ) );
+		}
+		$projected->setExtensionData( InterlanguageExtension::ORIGIN_DATA, null );
+		$projected->setExtensionData( InterlanguageExtension::ORIGIN_UI_DATA, null );
+		// Check the complete metadata representation outside the three
+		// deliberately changed fields, in addition to the original object.
+		$actual = $projected->toJsonArray();
+		$expected = $source;
+		$expected['Modules'] = $projectedData['Modules'];
+		unset( $expected['Properties']['wikirouge-langlinks'], $expected['Properties']['interlanguage_pages'] );
+		if ( $state === 'native' ) {
+			$expected['Properties']['wikirouge-langlinks'] = serialize( $resolved['links'] );
+			$expected['Properties']['interlanguage_pages'] = serialize( [ $resolved['centralTitle'] => true ] );
+		}
+		unset( $expected['ExtensionData'][InterlanguageExtension::ORIGIN_DATA],
+			$expected['ExtensionData'][InterlanguageExtension::ORIGIN_UI_DATA] );
+		// Property ordering is not semantic. The original source itself
+		// must still have the exact same representation and ordering.
+		ksort( $actual['Properties'], SORT_STRING );
+		ksort( $expected['Properties'], SORT_STRING );
+		if ( $actual !== $expected || $original->toJsonArray() !== $source ||
+			InterlanguageExtension::inspectOriginalAutomaticOutput( $projected, $title ) !== null ||
+			$projected->getRawText() !== $original->getRawText() ||
+			$projected->getRenderId() !== $original->getRenderId() ||
+			$projected->getCacheRevisionId() !== $original->getCacheRevisionId() ) {
+			throw new RuntimeException( 'Disposable UI projection changed non-UI metadata' );
+		}
+		return [ $projected, [
+			'state' => $state,
+			'module' => in_array( 'ext.Interlanguage', $projected->getModules(), true ),
+			'original_unchanged' => true,
+			'non_ui_metadata_unchanged' => true,
+			'has_original_authority' => false,
+			'projection_us' => (int)round( ( hrtime( true ) - $start ) / 1000 ),
+		] ];
+	}
+
 	public static function replay( $article, &$outputDone ): void {
 		if ( !self::subject( $article->getTitle() ) ||
 			!is_file( self::root() . '/boundary-disk-replay' ) ) {
@@ -208,15 +287,22 @@ final class InterlanguageDiskReplayFixture {
 		$out->setRevisionIsCurrent( true );
 		$out->setRevisionTimestamp( $revision->getTimestamp() );
 		$article->getPage()->setTimestamp( $revision->getTimestamp() );
-		$out->addParserOutputMetadata( $po );
+		[ $projected, $projection ] = self::projectUi( $po, $title );
+		// Keep the evidence of the original separate from the metadata
+		// actually supplied to OutputPage. The lab records both.
+		$out->setProperty( 'wd-ci-disk-original', $po );
+		$out->setProperty( 'wd-ci-disk-ui-projection', $projection );
+		$out->addParserOutputMetadata( $projected );
 		$out->addParserOutputText( $data['content'] );
-		$outputDone = $po;
+		$outputDone = $projected;
 		$out->setProperty( 'wd-ci-disk-replay', [
 			'file_sha256' => hash( 'sha256', $wire ),
 			'content_sha256' => $data['content_sha256'],
 			'source_deadline' => $data['source_deadline'],
 			'native_cache_miss' => true, 'original_expired' => true,
 			'replayed_at' => time(),
+			'file_bytes' => strlen( $wire ),
+			'metadata_bytes' => strlen( $data['metadata'] ),
 		] );
 	}
 }
