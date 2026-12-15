@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "6a06be3f7fec87fed9ad3337dd19a8c249a3c6b9"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "8d76b6bb4949507f19597b4c7f8482b73106620c"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
@@ -88,6 +88,11 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 	$wgWikidebatesNativeGraphFileReplayReview = [ 'security_epoch' => str_repeat( 'd', 64 ), 'legacy_sources' => [] ];
 	$wgWikidebatesNativeGraphIndirectFileRetention = str_repeat( 'd', 64 );
 	$wgWikidebatesInterlanguageHtmlReplay = false;
+	$wgWikidebatesNativeGraphStandardVectorProfile = is_file( __DIR__ . '/boundary-standard-pair' );
+	$wgMinervaFileCacheSharedMobileProfile = $wgWikidebatesNativeGraphStandardVectorProfile;
+	if ( is_file( __DIR__ . '/boundary-pair-profile-review' ) ) {
+		$wgWikidebatesInterlanguageSharedProfileReview = str_repeat( 'd', 64 );
+	}
 	if ( is_file( __DIR__ . '/boundary-durable-pair' ) ) {
 		$wgWikidebatesNativeGraphIndependentFileDeadline = str_repeat( 'd', 64 );
 		$wgWikidebatesInterlanguageDurableFileReplay = str_repeat( 'd', 64 );
@@ -2747,6 +2752,8 @@ try:
 	serve_flag = root / 'en' / 'boundary-serve-pair'
 	produce_flag = root / 'en' / 'boundary-produce-pair'
 	durable_flag = root / 'en' / 'boundary-durable-pair'
+	standard_flag = root / 'en' / 'boundary-standard-pair'
+	profile_review = root / 'en' / 'boundary-pair-profile-review'
 	publication_veto = root / 'en' / 'boundary-pair-publication-veto'
 	actual_candidates = {}
 	def original_pair_files():
@@ -2755,14 +2762,14 @@ try:
 		return {str(path): (path.stat().st_ino, path.stat().st_mtime_ns,
 			hashlib.sha256(path.read_bytes()).hexdigest())
 			for path in real_store.rglob('*.interlanguage.reviewed.cache')}
-	def assert_real_hit(skin, candidate):
+	def assert_real_hit(skin, candidate, extra_headers=None):
 		mode_path.unlink(missing_ok=True)
 		projection_path.unlink(missing_ok=True)
 		files = original_pair_files()
 		assert files, 'Missing atomic source file'
 		serve_flag.touch()
 		try:
-			body, http = boundary_http('en', old_peer_name, skin, native_graph=True)
+			body, http = boundary_http('en', old_peer_name, skin, native_graph=True, extra_headers=extra_headers)
 			assert http['diagnostic'] == 'HIT; source=interlanguage', (skin, http)
 			assert http['status'] == 200 and http['cache_control'] == ['private, no-store, max-age=0'], http
 			assert http['body_sha256'] == candidate['body_sha256'], (skin, http)
@@ -2795,7 +2802,7 @@ try:
 	def assert_pair_recovered():
 		for skin, candidate in actual_candidates.items():
 			assert_real_hit(skin, candidate)
-	def assert_autonomous_publication(graph=None, durable=False):
+	def assert_autonomous_publication(graph=None, durable=False, shared=False):
 		assert not mode_path.exists() and not projection_path.exists()
 		assert not (root / 'en' / 'real-graph-candidate.json').exists()
 		produce_flag.touch()
@@ -2834,6 +2841,13 @@ try:
 					assert len(changed) == 1, (skin, changed)
 					entry = json.loads(gzip.decompress(pathlib.Path(changed[0]).read_bytes()))
 					assert entry['identity']['skin'] == skin and entry['body'].encode() == body
+					key = json.loads(entry['variant'])
+					assert key[0] == 'WikidebatesInterlanguageGraphHTML-1' and key[1] == skin and len(key) == 10
+					if shared:
+						domain = 'minerva-standard-mobile-v1' if skin == 'minerva' else 'wikidebates-standard-vector-v1'
+						assert key[7] == [domain] and key[8] == ['effective-language', 'en'], key
+					else:
+						assert isinstance(key[7], str) and key[8] == 'en', key
 					assert entry['retention']['version'] == 3
 					assert entry['reviewed_proof']['body_sha256'] == http['body_sha256']
 					stamp = entry['reviewed_proof']['stamp']
@@ -2848,7 +2862,7 @@ try:
 					else:
 						assert 'publication_source_expires' not in entry and 'retained_generation' not in entry
 					assert entry['expires'] > time.time()
-					candidate = {'body_sha256': http['body_sha256']}
+					candidate = {'body_sha256': http['body_sha256'], 'path': changed[0]}
 				finally:
 					serve_flag.unlink(missing_ok=True)
 				# Same GET with writer still enabled: no new render and
@@ -2856,7 +2870,8 @@ try:
 				assert_real_hit(skin, candidate)
 				actual_candidates[skin] = candidate
 				print('WD_INTERLANGUAGE_AUTONOMOUS_PUBLICATION=' + skin + ':' +
-					('durable' if durable else ('neutral' if graph is None else 'graph')) + ':PASS', flush=True)
+					('shared-durable' if shared and durable else ('durable' if durable else
+						('neutral' if graph is None else 'graph'))) + ':PASS', flush=True)
 		finally:
 			produce_flag.unlink(missing_ok=True)
 			serve_flag.unlink(missing_ok=True)
@@ -3010,21 +3025,66 @@ try:
 		durable_flag.touch()
 		try:
 			assert_autonomous_publication(durable_graph, durable=True)
+			exact_candidates = dict(actual_candidates)
+			exact_files = original_pair_files()
+			# Independently approved standard profiles have their own keys.
+			# The exact files never become aliases or get re-signed.
+			standard_flag.touch()
+			profile_review.touch()
+			assert_autonomous_publication(durable_graph, durable=True, shared=True)
+			shared_candidates = dict(actual_candidates)
 			files = original_pair_files()
+			assert len(files) == 4 and all(files.get(path) == facts for path, facts in exact_files.items())
 			entries = [json.loads(gzip.decompress(pathlib.Path(path).read_bytes())) for path in files]
-			assert len(entries) == 2 and {entry['identity']['skin'] for entry in entries} == {'vector', 'minerva'}
+			assert {entry['identity']['skin'] for entry in entries} == {'vector', 'minerva'}
 			assert all(entry['publication_source_expires'] <= short for entry in entries)
+			alternate = {
+				'vector': {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Gecko/20100101 Firefox/133.0',
+					'Accept-Language': 'en-US,en;q=0.9'},
+				'minerva': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 Version/17.6 Mobile/15E148 Safari/604.1',
+					'Accept-Language': 'en-US,en;q=0.9'},
+			}
+			def assert_both_profiles():
+				standard_flag.unlink(missing_ok=True)
+				try:
+					for skin, candidate in exact_candidates.items():
+						assert_real_hit(skin, candidate)
+				finally:
+					standard_flag.touch()
+				for skin, candidate in shared_candidates.items():
+					assert_real_hit(skin, candidate)
+					assert_real_hit(skin, candidate, alternate[skin])
+				assert original_pair_files() == files
+			assert_both_profiles()
+			print('WD_INTERLANGUAGE_STANDARD_SHARED_KEYS=PASS', flush=True)
+			# Ordinary standard profile approval alone cannot authorize
+			# a foreign-bearing response or an exact predecessor alias.
+			profile_review.unlink()
+			produce_flag.touch()
+			try:
+				assert_pair_refused('shared-profile-review-withdrawn')
+			finally:
+				produce_flag.unlink(missing_ok=True)
+				profile_review.touch()
+			assert_pair_refused('shared-profile-device-override', {'X-Device-Type': 'unreviewed'})
+			assert_both_profiles()
+			print('WD_INTERLANGUAGE_STANDARD_PROFILE_REFUSALS=PASS', flush=True)
 			# Temporary withdrawal of the independent approval: no serving
 			# and no overwrite even with the ordinary publisher still enabled.
 			durable_flag.unlink()
 			produce_flag.touch()
 			try:
-				assert_pair_refused('durable-approval-withdrawn')
+				assert_pair_refused('durable-approval-withdrawn-shared')
+				standard_flag.unlink()
+				try:
+					assert_pair_refused('durable-approval-withdrawn')
+				finally:
+					standard_flag.touch()
 			finally:
 				produce_flag.unlink(missing_ok=True)
 				durable_flag.touch()
 			assert original_pair_files() == files
-			assert_pair_recovered()
+			assert_both_profiles()
 			# Natural lapse of the actual original native proof. No forged
 			# timestamps, re-signing or artificial modification of payloads.
 			delay = max(0, short - time.time() + 1)
@@ -3033,8 +3093,9 @@ try:
 			assert all(entry['publication_source_expires'] < time.time() < entry['expires'] for entry in entries)
 			assert pair_eval('en', "\\MediaWiki\\Extension\\Wikidebates\\ArgumentGraph\\GraphReadReview::currentEpochMatches( '" +
 				entries[0]['identity']['contract'] + "', " + str(graph['epoch']) + ', ' + str(short) + ' )') is False
-			assert_pair_recovered()
+			assert_both_profiles()
 			assert original_pair_files() == files
+			print('WD_INTERLANGUAGE_DURABLE_SHARED_SOURCE_DEADLINE=PASS', flush=True)
 			print('WD_INTERLANGUAGE_DURABLE_SOURCE_DEADLINE=PASS', flush=True)
 			# Use the actual MediaWiki purge and deferred-update path; the
 			# independently approved policy makes this an indirect touch.
@@ -3047,20 +3108,27 @@ try:
 			after_touch = sql('en', query)
 			assert before_touch != after_touch and before_touch.split(':')[0] == after_touch.split(':')[0]
 			assert original_pair_files() == files
-			assert_pair_recovered()
+			assert_both_profiles()
+			print('WD_INTERLANGUAGE_DURABLE_SHARED_INDIRECT_TOUCH=PASS', flush=True)
 			print('WD_INTERLANGUAGE_DURABLE_NATIVE_INDIRECT_TOUCH=PASS', flush=True)
 			# A live global graph quarantine must still refuse both original
 			# graph-bearing files, even though their file deadlines are live.
 			assert pair_eval('en', 'wdTestQuarantineRealGraph()') is True
+			assert_pair_refused('durable-graph-quarantine-shared')
+			standard_flag.unlink()
 			assert_pair_refused('durable-graph-quarantine')
 			assert original_pair_files() == files
 		finally:
+			standard_flag.unlink(missing_ok=True)
+			profile_review.unlink(missing_ok=True)
 			durable_flag.unlink(missing_ok=True)
 		print('WD_INTERLANGUAGE_ORDINARY_PUBLICATION_ISOLATION=PASS', flush=True)
 	finally:
 		serve_flag.unlink(missing_ok=True)
 		produce_flag.unlink(missing_ok=True)
 		durable_flag.unlink(missing_ok=True)
+		standard_flag.unlink(missing_ok=True)
+		profile_review.unlink(missing_ok=True)
 		publication_veto.unlink(missing_ok=True)
 finally:
 	# Bounded fixed diagnostic codes, never raw request/response or logs.
