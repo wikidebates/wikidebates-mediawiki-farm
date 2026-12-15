@@ -5,6 +5,7 @@ namespace MediaWiki\Extension\MinervaFileCache;
 /** Private local disk store. A page lock serializes publication and invalidation. */
 class Store {
 	public const REVIEWED_PROOF_VERSION = 1;
+	public const INTERLANGUAGE_FORMAT = 'WikidebatesInterlanguageGraphHTML-1';
 	public const RETENTION_SEAL_VERSION = 1;
 	public const REPLAY_SEAL_VERSION = 2;
 	public const SOURCE_SEAL_VERSION = 3;
@@ -42,8 +43,12 @@ class Store {
 
 	/** Separate reviewed payload names without separating the page generation lock. */
 	private static function variantPath(string $dir, string $variant, array $identity): string {
-		return $dir . '/' . hash('sha256', $variant) .
-			(($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1' ? '.reviewed.cache' : '.cache');
+		$suffix = match ($identity['format'] ?? null) {
+			'WikidebatesReviewedGraphHTML-1' => '.reviewed.cache',
+			self::INTERLANGUAGE_FORMAT => '.interlanguage.reviewed.cache',
+			default => '.cache',
+		};
+		return $dir . '/' . hash('sha256', $variant) . $suffix;
 	}
 
 	private function lock(string $dir, string $name, int $mode) {
@@ -85,6 +90,12 @@ class Store {
 	}
 
 	private function validEntry(?array $entry, string $generation, array $identity): bool {
+		// No ordinary HTML or fragment reader may consume this format,
+		// even when explicitly given its identity.
+		if (($identity['format'] ?? null) === self::INTERLANGUAGE_FORMAT ||
+			($entry['identity']['format'] ?? null) === self::INTERLANGUAGE_FORMAT) {
+			return false;
+		}
 		if (($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1') {
 			if (!is_array($entry['reviewed_proof'] ?? null) ||
 				!self::proofMatches($entry['reviewed_proof'], $entry['body'] ?? null) ||
@@ -192,6 +203,52 @@ class Store {
 		} finally { fclose($lock); }
 	}
 
+	/** Structural check only. Core owns the full binding and MAC validation. */
+	private static function interlanguageProofMatches(mixed $proof, mixed $body): bool {
+		return is_array($proof) && count($proof) === 3 &&
+			is_array($proof['interlanguage'] ?? null) &&
+			($proof['interlanguage']['version'] ?? null) === 1 &&
+			is_array($proof['interlanguage']['source'] ?? null) &&
+			is_array($proof['interlanguage']['dependent'] ?? null) &&
+			self::proofMatches(['stamp' => $proof['stamp'] ?? null,
+				'body_sha256' => $proof['body_sha256'] ?? null], $body);
+	}
+
+	private function validInterlanguageEntry(?array $entry, string $generation, array $identity,
+		string $variant): bool {
+		$seal = $entry['retention'] ?? null;
+		return $entry !== null && ($identity['format'] ?? null) === self::INTERLANGUAGE_FORMAT &&
+			($entry['identity'] ?? null) === $identity && ($entry['variant'] ?? null) === $variant &&
+			$variant !== '' && preg_match('/\A[a-f0-9]{32}\z/D', $generation) === 1 &&
+			($entry['generation'] ?? null) === $generation && self::supportedSeal($seal) &&
+			$seal['version'] === self::SOURCE_SEAL_VERSION &&
+			self::interlanguageProofMatches($entry['reviewed_proof'] ?? null, $entry['body'] ?? null) &&
+			is_array($entry['headers'] ?? null) &&
+			is_int($entry['created'] ?? null) && $entry['created'] > 0 &&
+			is_int($entry['expires'] ?? null) && $entry['expires'] > max(time(), $entry['created']) &&
+			!array_key_exists('publication_source_expires', $entry) && !array_key_exists('retained_generation', $entry);
+	}
+
+	/**
+	 * Explicit structural candidate lookup only. No ordinary reader or
+	 * fragment fallback sees this representation. No directory creation,
+	 * independent deadline, indirect-generation replay or identity migration.
+	 * The caller must authenticate and independently authorize before output.
+	 */
+	public function readInterlanguageCandidate(string $page, string $variant, array $identity): ?array {
+		if (($identity['format'] ?? null) !== self::INTERLANGUAGE_FORMAT) { return null; }
+		$dir = $this->pageDirectory($page, false);
+		$lock = @fopen($dir . '/page.lock', 'r');
+		if (!$lock) { return null; }
+		try {
+			if (!@flock($lock, LOCK_SH)) { return null; }
+			$generation = @file_get_contents($dir . '/generation');
+			if (!is_string($generation) || !preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return null; }
+			$entry = $this->decode(self::variantPath($dir, $variant, $identity));
+			return $this->validInterlanguageEntry($entry, $generation, $identity, $variant) ? $entry : null;
+		} finally { fclose($lock); }
+	}
+
 	/** Shared with the pinned, non-blocking passive coverage reader. */
 	private function validatedSealedCandidate(?array $entry, string $generation, string $variant,
 		?string $retainedGeneration = null): ?array {
@@ -270,8 +327,31 @@ class Store {
 	public function publish(string $page, string $variant, array $identity, string $generation,
 		string $body, array $headers, int $expires = PHP_INT_MAX, bool $initialize = false,
 		?array $reviewedProof = null, ?callable $sealRetention = null, bool $independentDeadline = false): bool {
-		$reviewed = ($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1';
-		if ($reviewed !== ($reviewedProof !== null) || ($reviewed && !self::proofMatches($reviewedProof, $body))) { return false; }
+		if (($identity['format'] ?? null) === self::INTERLANGUAGE_FORMAT) { return false; }
+		return $this->publishEntry($page, $variant, $identity, $generation, $body, $headers,
+			$expires, $initialize, $reviewedProof, $sealRetention, $independentDeadline, false);
+	}
+
+	/**
+	 * New candidate only; the trusted caller supplies original proven bytes
+	 * and a V3 sealing callback. No strict-only fallback on seal refusal.
+	 * This API is not wired to any producer or anonymous serving path.
+	 */
+	public function publishInterlanguageCandidate(string $page, string $variant, array $identity, string $generation,
+		string $body, array $headers, int $expires, bool $initialize,
+		array $proof, callable $sealRetention): bool {
+		if (($identity['format'] ?? null) !== self::INTERLANGUAGE_FORMAT || $variant === '') { return false; }
+		return $this->publishEntry($page, $variant, $identity, $generation, $body, $headers,
+			$expires, $initialize, $proof, $sealRetention, false, true);
+	}
+
+	private function publishEntry(string $page, string $variant, array $identity, string $generation,
+		string $body, array $headers, int $expires, bool $initialize,
+		?array $reviewedProof, ?callable $sealRetention, bool $independentDeadline, bool $interlanguage): bool {
+		$reviewed = $interlanguage || ($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1';
+		if ($reviewed !== ($reviewedProof !== null) ||
+			($reviewed && !($interlanguage ? self::interlanguageProofMatches($reviewedProof, $body) :
+				self::proofMatches($reviewedProof, $body)))) { return false; }
 		if (strlen($body) > $this->maxBytes) { return false; }
 		$dir = $this->pageDirectory($page);
 		$created = time();
@@ -287,7 +367,7 @@ class Store {
 		if ($separate) { $entry['publication_source_expires'] = $sourceExpires; }
 		$retainedGeneration = $this->retainedGeneration($dir, $generation);
 		if ($reviewed) { $entry['reviewed_proof'] = $reviewedProof; }
-		if ($reviewed && $sealRetention !== null && $retainedGeneration !== $generation) {
+		if (!$interlanguage && $reviewed && $sealRetention !== null && $retainedGeneration !== $generation) {
 			// Bind the independent retention generation in the original MAC.
 			$entry['retained_generation'] = $retainedGeneration;
 		}
@@ -297,6 +377,9 @@ class Store {
 			// If V3 publication is refused, retain only the strict lifetime.
 			// Never sign a second envelope or extend an unsealed entry.
 			$seal = $sealRetention($entry);
+			if ($interlanguage && (!self::supportedSeal($seal) || $seal['version'] !== self::SOURCE_SEAL_VERSION)) {
+				return false;
+			}
 			if ($seal !== null) {
 				if (!self::supportedSeal($seal)) { return false; }
 				$entry['retention'] = $seal;
@@ -305,7 +388,8 @@ class Store {
 				$entry['expires'] = $strictExpires;
 			}
 		}
-		if (!self::validSourceDeadline($entry)) { return false; }
+		if (!self::validSourceDeadline($entry) ||
+			($interlanguage && !$this->validInterlanguageEntry($entry, $generation, $identity, $variant))) { return false; }
 		$expires = $entry['expires'];
 		$json = json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 		if ($json === false || strlen($json) > $this->maxBytes * 2) { return false; }
@@ -454,7 +538,14 @@ class Store {
 					$entry = $this->decode($path);
 					$expires = is_int($entry['expires'] ?? null) && is_int($entry['created'] ?? null)
 						? $this->expiresAt($entry['created']) : 0;
-					if ($reviewed) {
+					if (str_ends_with($path, '.interlanguage.reviewed.cache')) {
+						// Preserve the original deadline of this distinct sealed
+						// candidate; structural cleanup is not authentication.
+						$expires = is_array($entry['identity'] ?? null) &&
+							is_string($entry['generation'] ?? null) && is_string($entry['variant'] ?? null) &&
+							$this->validInterlanguageEntry($entry, $entry['generation'], $entry['identity'], $entry['variant'])
+							? $entry['expires'] : 0;
+					} elseif ($reviewed) {
 						// Never trust mtime alone for a proof-bearing payload.
 						// A later TTL setting cannot shorten a sealed publication.
 						if (self::hasPublicationDeadline($entry) && $expires !== 0) {

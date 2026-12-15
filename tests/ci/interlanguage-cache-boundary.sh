@@ -9,9 +9,12 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "8893f1ecd4b4e2874dd869e9e066692a520a0cda"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "04dad00f07437932e38cdbf7db0f2d8a24b1c941"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
+php -l "$root/tests/ci/interlanguage-store-envelope.php"
+test "$(git hash-object "$root/extensions/MinervaFileCache/src/Store.php")" = "3c30abcec399bd37b0c0d02fe74b752af077a66e"
+php -l "$root/extensions/MinervaFileCache/src/Store.php"
 test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "2d848335962a8098daa5ffb650cfa96a3b76d93e"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
@@ -2099,6 +2102,9 @@ def transport_case(case):
 	lines = [line.removeprefix('WD_AUTH_PAIR ') for line in result.stdout.splitlines()
 		if line.startswith('WD_AUTH_PAIR ')]
 	assert len(lines) == 1, (case, 'missing result')
+	if case == 'store':
+		assert result.stdout.splitlines().count('WD_AUTH_PAIR_STORE_ENVELOPE=PASS') == 1
+		print('WD_INTERLANGUAGE_NATIVE_STORAGE_ENVELOPE=PASS', flush=True)
 	return json.loads(lines[0])
 try:
 	assert transport_case('valid') == replacement_peer
@@ -2110,6 +2116,7 @@ try:
 	assert transport_case('valid') is None, 'Revoked pair must not start transport'
 	rotate_pair('fr')
 	assert transport_case('valid') == replacement_peer
+	assert transport_case('store') == replacement_peer
 	assert_local_markers()
 finally:
 	key_path.unlink()

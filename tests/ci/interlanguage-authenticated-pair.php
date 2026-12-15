@@ -83,7 +83,7 @@ try {
 		if ( $lease !== null ) {
 			$case = getenv( 'WD_CI_AUTH_PAIR_CASE' );
 			if ( !in_array( $case, [ 'valid', 'tampered-request', 'duplicate-request',
-				'tampered-response', 'wrong-title', 'stale-epoch' ], true ) ) {
+				'tampered-response', 'wrong-title', 'stale-epoch', 'store' ], true ) ) {
 				throw new RuntimeException( 'Unknown disposable transport case' );
 			}
 			$pageid = (int)getenv( 'WD_CI_AUTH_PAIR_PAGE' );
@@ -166,6 +166,13 @@ try {
 					$observed = InterlanguageDirectPairObservation::dependent(
 						$source, Title::newFromText( $peerTitle )
 					);
+				}
+				if ( $case === 'store' ) {
+					if ( $observed === null ) {
+						throw new RuntimeException( 'No actual dependent observation for storage fixture' );
+					}
+					require __DIR__ . '/interlanguage-store-envelope.php';
+					wdTestPairStorageEnvelope( $observed, $review, $lease );
 				}
 			} finally {
 				foreach ( $pipes as $pipe ) {
