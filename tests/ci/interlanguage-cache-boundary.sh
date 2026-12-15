@@ -2380,7 +2380,7 @@ def transport_case(case, private=False):
 		capture_output=True, timeout=15)
 	# Only the final observation (synthetic public identity), not the
 	# secret, challenge or signed response, leaves the private pipes.
-	assert result.returncode == 0, (case, result.returncode, result.stderr[-2000:])
+	assert result.returncode == 0, (case, result.returncode)
 	lines = [line.removeprefix('WD_AUTH_PAIR ') for line in result.stdout.splitlines()
 		if line.startswith('WD_AUTH_PAIR ')]
 	assert len(lines) == 1, (case, 'missing result')
@@ -2420,6 +2420,7 @@ daemonize = no
 [source]
 listen = {fpm_socket}
 listen.mode = 0600
+listen.backlog = 4
 pm = static
 pm.max_children = 2
 pm.max_requests = 100
@@ -2445,6 +2446,7 @@ error_log {private_root}/nginx.log error;
 events {{ worker_connections 16; }}
 http {{
 	access_log off;
+	limit_conn_zone $server_name zone=private_source:64k;
 	client_body_temp_path {private_root}/body;
 	proxy_temp_path {private_root}/proxy;
 	fastcgi_temp_path {private_root}/fastcgi;
@@ -2458,10 +2460,14 @@ http {{
 		client_body_timeout 1s;
 		client_header_timeout 1s;
 		keepalive_timeout 0;
+		limit_conn private_source 2;
 		location = /wd-interlanguage-pair-v1 {{
 			if ($request_method != POST) {{ return 405; }}
 			if ($args != "") {{ return 404; }}
 			if ($http_transfer_encoding != "") {{ return 400; }}
+			if ($http_cookie != "") {{ return 400; }}
+			if ($http_authorization != "") {{ return 400; }}
+			fastcgi_next_upstream off;
 			fastcgi_pass_request_headers off;
 			fastcgi_pass_request_body on;
 			fastcgi_param SCRIPT_FILENAME {entry};
@@ -2776,6 +2782,11 @@ try:
 	finally:
 		real_key.unlink(missing_ok=True)
 finally:
+	# Bounded fixed diagnostic codes, never raw request/response or logs.
+	php_log = private_root / 'php.log'
+	if php_log.is_file():
+		for code in re.findall(r'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=(?:bootstrap|configuration|lease|observation|response)', php_log.read_text(errors='replace'))[-12:]:
+			print(code, flush=True)
 	for proc in reversed(private_processes):
 		if proc.poll() is None:
 			proc.terminate()

@@ -29,9 +29,16 @@ function wdPrivatePairFile( string $path, int $limit ): ?string {
 		$bytes = stream_get_contents( $handle, $limit + 1 );
 		clearstatcache( true, $path );
 		$after = @lstat( $path );
-		return is_array( $opened ) && is_array( $after ) &&
-			$before === $after && $opened['dev'] === $before['dev'] && $opened['ino'] === $before['ino'] &&
-			is_string( $bytes ) && strlen( $bytes ) === $before['size'] ? $bytes : null;
+		if ( !is_array( $opened ) || !is_array( $after ) ) { return null; }
+		// Reading may itself change atime (relatime/strictatime). Compare
+		// the immutable identity, permissions and modification metadata,
+		// not that access timestamp.
+		foreach ( [ 'dev', 'ino', 'mode', 'nlink', 'uid', 'gid', 'size', 'mtime', 'ctime' ] as $field ) {
+			if ( $before[$field] !== $opened[$field] || $before[$field] !== $after[$field] ) {
+				return null;
+			}
+		}
+		return is_string( $bytes ) && strlen( $bytes ) === $before['size'] ? $bytes : null;
 	} finally { fclose( $handle ); }
 }
 
@@ -115,8 +122,10 @@ if ( !isset( $GLOBALS['wdPrivatePairInvocation'] ) ) { return; }
 [ $wdPairLocal, $wdPairFrame, $wdPairKey ] = $GLOBALS['wdPrivatePairInvocation'];
 unset( $GLOBALS['wdPrivatePairInvocation'] );
 $wdPairLease = null;
+$wdPairPhase = 'bootstrap';
 try {
 	require MW_INSTALL_PATH . '/includes/WebStart.php';
+	$wdPairPhase = 'configuration';
 	$wdPairConfig = MediaWikiServices::getInstance()->getMainConfig();
 	$wdPairReview = $wdPairConfig->get( Fence::CONFIG );
 	$wdPairSource = $wdPairLocal['source_wiki'];
@@ -126,6 +135,7 @@ try {
 		!is_array( $wdPairReview ) ) {
 		throw new RuntimeException( 'source role' );
 	}
+	$wdPairPhase = 'lease';
 	$wdPairLease = Fence::acquireForPair( $wdPairConfig, $wdPairSource, $wdPairDependent );
 	if ( $wdPairLease === null ) { throw new RuntimeException( 'pair lease' ); }
 	$wdPair = [
@@ -134,8 +144,10 @@ try {
 		'dependent_wiki' => $wdPairDependent, 'dependent_language' => $wdPairLocal['dependent_language'],
 		'dependent_epoch' => $wdPairReview['epochs'][$wdPairDependent],
 	];
+	$wdPairPhase = 'observation';
 	$wdPairAnswer = InterlanguagePrivatePairTransport::answerFrame( $wdPairFrame, $wdPair, $wdPairKey );
 	unset( $wdPairKey, $wdPairFrame );
+	$wdPairPhase = $wdPairAnswer === null ? 'refused' : 'response';
 	// Do not accidentally return bootstrap warnings or native cookies.
 	// The dedicated pool has output_buffering=0 and display_errors=off.
 	if ( ob_get_level() !== 1 || ob_get_contents() !== '' || headers_sent() ||
@@ -151,6 +163,11 @@ try {
 	fastcgi_finish_request();
 } catch ( Throwable $error ) {
 	while ( ob_get_level() > 0 ) { ob_end_clean(); }
+	// Fixed phase only. Never log exception strings, payloads, key or
+	// challenge. Ordinary negative observation is not an incident.
+	if ( $wdPairPhase !== 'refused' ) {
+		error_log( 'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=' . $wdPairPhase );
+	}
 	wdPrivatePairRefuse( 503 );
 } finally {
 	if ( $wdPairLease !== null ) { Fence::release( $wdPairLease ); }
