@@ -330,14 +330,25 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 			$witness = $complete ? $final->finish( $html, $canonical, $peerUrl ) : null;
 			$scopeResult = null;
 			$scopeClosed = null;
+			$captureError = null;
 			if ( $finalState->scope !== null ) {
 				try {
 					if ( $complete ) {
 						if ( $finalState->mode === 'fresh-graph' ) {
 							$scopeResult = $finalState->scope->finishGraphCandidate( $html, $canonical, $peerUrl );
 							if ( $scopeResult !== null ) {
-								wdTestRealGraphStoreCapture( $out, $html, $scopeResult, $finalState->native_stamp,
-									$finalState->native_deadline );
+								try {
+									wdTestRealGraphStoreCapture( $out, $html, $scopeResult, $finalState->native_stamp,
+										$finalState->native_deadline );
+								} catch ( \Throwable $error ) {
+									// The fixture must report the veto before PHP flushes the
+									// buffer. Never treat a failed handoff as a candidate.
+									$reason = $error->getMessage();
+									$captureError = $error instanceof \RuntimeException &&
+										preg_match( '/\AReal graph store fixture: [a-z0-9 -]{1,100}\z/D', $reason )
+										? $reason : get_class( $error );
+									$scopeResult = null;
+								}
 							}
 						} else {
 							$scopeResult = $finalState->scope->finish( $html, $canonical, $peerUrl );
@@ -355,6 +366,7 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 				'scope_started' => $finalState->scope !== null,
 				'scope_composed' => $finalState->scope_composed,
 				'scope_result' => $scopeResult, 'scope_closed' => $scopeClosed,
+				'graph_capture_error' => $captureError,
 				'stale_refused' => $finalState->stale_refused,
 				'mixed_refused' => $complete && $mixedFinal->finish( $html, $canonical, $peerUrl ) === null,
 				'single_use' => $complete && $final->finish( $html, $canonical, $peerUrl ) === null,
@@ -2534,7 +2546,9 @@ try:
 			for skin in ('vector', 'minerva'):
 				assert transport_case('valid') == before and holder.poll() is None
 				facts = observe('en', old_peer_name, skin)
+				assert 'final_output' in facts, (skin, 'missing final buffer', facts['outputs'])
 				final = facts['final_output']
+				assert final['graph_capture_error'] is None, (skin, final['graph_capture_error'])
 				assert final['complete'] and final['scope_started'] and final['scope_composed'] and final['scope_closed'], final
 				candidate = final['scope_result']
 				assert candidate is not None and candidate['observation'] == before, (skin, final)

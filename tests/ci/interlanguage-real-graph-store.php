@@ -84,11 +84,16 @@ function wdTestRealGraphStoreCapture( $out, string $html, array $candidate, mixe
 	$start = $out->getProperty( 'wd-ci-real-store-start' );
 	$context = $out->getContext();
 	$skin = $context->getSkin()->getSkinName();
-	wdRealGraphCheck( PHP_SAPI === 'cli-server' && is_array( $start ) &&
-		$start['identity'] === $candidate['identity'] && $start['variant'] === wdRealGraphVariant( $context, $skin ) &&
-		$nativeStamp === $candidate['stamp'] && $candidate['source_expires'] <= $nativeDeadline &&
-		hash( 'sha256', $html ) === $candidate['body_sha256'] &&
-		http_response_code() === 200 && !headers_sent() && $out->couldBePublicCached(), 'actual final identity/status' );
+	wdRealGraphCheck( PHP_SAPI === 'cli-server' && is_array( $start ), 'missing initial store snapshot' );
+	wdRealGraphCheck( $start['identity'] === $candidate['identity'], 'identity changed' );
+	wdRealGraphCheck( $start['variant'] === wdRealGraphVariant( $context, $skin ), 'variant changed' );
+	wdRealGraphCheck( $nativeStamp === $candidate['stamp'], 'original stamp changed' );
+	wdRealGraphCheck( $candidate['source_expires'] <= $nativeDeadline, 'original deadline extended' );
+	wdRealGraphCheck( hash( 'sha256', $html ) === $candidate['body_sha256'], 'body digest mismatch' );
+	wdRealGraphCheck( http_response_code() === 200, 'http status' );
+	wdRealGraphCheck( !headers_sent(), 'headers already sent' );
+	wdRealGraphCheck( $out->couldBePublicCached(), 'native public cache veto' );
+	wdRealGraphCheck( $out->getRedirect() === '', 'redirect' );
 	// Reuse exactly the normal chronology-header filter; don't strip
 	// arbitrary cookies or synthesize the response policy in the fixture.
 	$method = new ReflectionMethod( GraphHtmlCache::class, 'storageHeaderLines' );
