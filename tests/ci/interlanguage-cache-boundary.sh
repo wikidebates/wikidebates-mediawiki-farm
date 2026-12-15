@@ -39,6 +39,26 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 		'render_id' => $po->getRenderId(),
 	];
 	$out->setProperty( 'wd-ci-boundary-rows', $rows );
+	// Independently obtain the exact diagnostic suffix from the native
+	// stage on a clone. Never rewrite the real output or its stored bytes.
+	// Only the two synthetic plain-text subjects need this observation.
+	if ( in_array( $name, [ 'WD_cache_boundary_dependent', 'WD_cache_boundary_replacement' ], true ) ) {
+		$services = \MediaWiki\MediaWikiServices::getInstance();
+		$stage = new \MediaWiki\OutputTransform\Stages\RenderDebugInfo(
+			new \MediaWiki\Config\ServiceOptions(
+				\MediaWiki\OutputTransform\Stages\RenderDebugInfo::CONSTRUCTOR_OPTIONS,
+				$services->getMainConfig()
+			),
+			new \Psr\Log\NullLogger(),
+			$services->getHookContainer()
+		);
+		$clone = clone $po;
+		$clone->setRawText( '' );
+		$options = [ 'includeDebugInfo' => true ];
+		$suffixes = $out->getProperty( 'wd-ci-debug-suffixes' ) ?? [];
+		$suffixes[] = $stage->transform( $clone, null, $options )->getRawText();
+		$out->setProperty( 'wd-ci-debug-suffixes', $suffixes );
+	}
 	return true;
 };
 $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
@@ -112,7 +132,8 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 	file_put_contents( __DIR__ . '/boundary-output.json', json_encode( [
 		'title' => $name, 'skin' => $skin->getSkinName(),
 		'outputs' => $rows, 'final_links' => $witness::languageLinks( $out ),
-		'composition' => $composition
+		'composition' => $composition,
+		'debug_suffixes' => $out->getProperty( 'wd-ci-debug-suffixes' ) ?? []
 	], JSON_THROW_ON_ERROR ) );
 	return true;
 };
@@ -209,6 +230,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import urllib.parse
 import urllib.request
@@ -229,6 +251,7 @@ class Head(HTMLParser):
 		self.alternate_urls = []
 		self.central_anchors = []
 		self.content_hashes = []
+		self.content_blocks = []
 		self.div_depth = 0
 		self.start = None
 	def source_offset(self):
@@ -260,7 +283,9 @@ class Head(HTMLParser):
 			self.div_depth -= 1
 			if not self.div_depth:
 				end = self.html.index('>', self.source_offset()) + 1
-				self.content_hashes.append(hashlib.sha256(self.html[self.start:end].encode()).hexdigest())
+				block = self.html[self.start:end]
+				self.content_blocks.append(block)
+				self.content_hashes.append(hashlib.sha256(block.encode()).hexdigest())
 				self.start = None
 
 # HTMLParser owns an integer named offset. Exercise source offsets,
@@ -283,6 +308,34 @@ assert sorted(sample_parser.alternate_urls) == [
 ]
 assert sorted(sample_parser.central_anchors) == ['formedit', 'view']
 print('WD_INTERLANGUAGE_HTML_OBSERVER=PASS', flush=True)
+
+def without_native_debug(block, suffix):
+	# Remove only the exact terminal sequence produced by MW's native
+	# diagnostic stage on this actual ParserOutput. No generic comment
+	# stripping or normalization of user-visible markup is allowed.
+	assert suffix and re.fullmatch(r'(?:[\t\r\n ]*<!--(?:(?!-->)[\s\S])*-->)+[\t\r\n ]*', suffix), repr(suffix)
+	end = suffix + '</div>'
+	assert block.endswith(end), (repr(block[-4096:]), repr(suffix))
+	return block[:-len(end)] + '</div>'
+
+# Independent regression controls for two fresh renders of the same
+# content, including timestamp/CPU variation and negative controls.
+test_body = '<div class="mw-parser-output">é\n<div>nested</div><!-- authored comment -->'
+test_a = '\n<!-- \nNewPP limit report\nCached time: 20261215001655\nCPU time usage: 0.003 seconds\n-->\n\n<!-- Saved in parser cache with key x and timestamp 20261215001655 and revision id 2. Rendering was triggered because: page-view\n -->\n'
+test_b = test_a.replace('20261215001655', '20261215001705').replace('0.003', '0.004')
+test_left, test_right = test_body + test_a + '</div>', test_body + test_b + '</div>'
+assert hashlib.sha256(test_left.encode()).digest() != hashlib.sha256(test_right.encode()).digest()
+assert without_native_debug(test_left, test_a) == without_native_debug(test_right, test_b) == test_body + '</div>'
+assert without_native_debug(test_right.replace('nested', 'changed'), test_b) != without_native_debug(test_left, test_a)
+assert without_native_debug(test_right.replace('authored comment', 'changed comment'), test_b) != without_native_debug(test_left, test_a)
+for block, suffix in [(test_left, test_b), (test_left, ''), (test_left, '<p>not debug</p>'), (test_left+'x', test_a), (test_body+test_a+'<b>extra</b></div>', test_a)]:
+	try:
+		without_native_debug(block, suffix)
+	except AssertionError:
+		pass
+	else:
+		raise AssertionError('unexpected acceptance')
+print('WD_INTERLANGUAGE_NATIVE_DEBUG_OBSERVER=PASS', flush=True)
 
 def observe(lang, name, skin):
 	directory = root / lang
@@ -317,6 +370,7 @@ def observe(lang, name, skin):
 	facts['alternate_urls'] = sorted(head.alternate_urls)
 	facts['central_anchors'] = sorted(head.central_anchors)
 	facts['content_hashes'] = head.content_hashes
+	facts['content_blocks'] = head.content_blocks
 	return facts
 
 def sql(wiki, query):
@@ -471,6 +525,7 @@ try:
 			composed[name, skin] = current
 			assert same_render(old, current), (old, current)
 			assert old['content_hashes'] == current['content_hashes'], (old, current)
+			assert old['content_blocks'] == current['content_blocks'], (old, current)
 			assert current['composition']['body_unchanged'], current
 			assert not current['subject_page_view_parsed'], current
 			if name == subject:
@@ -480,6 +535,12 @@ try:
 				assert current['composition']['state'] == 'native', current
 				assert current['final_links'] == structured_links(new_current), current
 				assert 'fr' in current['hreflang'], current
+			print('WD_INTERLANGUAGE_ORIGINAL_COMPOSITION ' + json.dumps({
+				'subject': 'old' if name == subject else 'new', 'skin': skin,
+				'exact_original_body_retained': True, 'same_parser_render': True,
+				'no_subject_page_view_parse': True, 'current_language_links': current['final_links'],
+				'current_hreflang': current['hreflang'],
+			}, separators=(',', ':')), flush=True)
 	for skin in skins:
 		magic = observe('en', magic_name, skin)
 		assert magic['composition'] == {'state': 'outside-experiment'}, magic
@@ -521,10 +582,21 @@ for name in subjects:
 		assert current['final_links'] == fresh['final_links'], (current, fresh)
 		assert current['alternate_urls'] == fresh['alternate_urls'], (current, fresh)
 		assert current['central_anchors'] == fresh['central_anchors'], (current, fresh)
-		assert current['content_hashes'] == fresh['content_hashes'], (current, fresh)
+		# Across an intentionally new parse, timestamps/CPU/cache comments
+		# can differ. The exact original-body assertion above remains intact.
+		assert [row['body_sha256'] for row in current['outputs']] == [row['body_sha256'] for row in fresh['outputs']], (current, fresh)
+		assert len(current['content_blocks']) == len(fresh['content_blocks']) == 1, (current, fresh)
+		assert len(current['debug_suffixes']) == len(fresh['debug_suffixes']) == 1, (current, fresh)
+		old_body = without_native_debug(current['content_blocks'][0], current['debug_suffixes'][0])
+		fresh_body = without_native_debug(fresh['content_blocks'][0], fresh['debug_suffixes'][0])
+		assert old_body == fresh_body, (old_body, fresh_body)
+		fresh_bytes_equal = current['content_blocks'] == fresh['content_blocks']
 		print('WD_INTERLANGUAGE_COMPOSITION ' + json.dumps({
 			'subject': 'old' if name == subject else 'new', 'skin': skin,
 			'original_render_reused': True, 'body_bytes_equal': True,
+			'fresh_raw_parser_body_equal': True,
+			'fresh_full_body_bytes_equal': fresh_bytes_equal,
+			'fresh_body_equal_excluding_exact_native_debug': True,
 			'no_subject_page_view_parse': True, 'mapping_rows_unchanged': True,
 			'language_links_match_refresh': True, 'seo_urls_match_refresh': True,
 			'central_anchors_match_refresh': True,
