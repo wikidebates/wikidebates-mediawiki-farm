@@ -2064,7 +2064,9 @@ def pair_eval(lang, code, **values):
 		['php', 'maintenance/run.php', 'eval'],
 		input="echo 'WD_DIRECT_PAIR ' . json_encode( " + code + ", JSON_THROW_ON_ERROR ) . \"\\n\";\n",
 		env=dict(os.environ, MW_CONFIG_FILE=str(root / lang / 'LocalSettings.php'),
-			**values), text=True, capture_output=True, check=True, timeout=30)
+			**values), text=True, capture_output=True, check=False, timeout=30)
+	if result.returncode != 0:
+		raise AssertionError(('pair_eval failed', lang, result.returncode, result.stdout[-4000:], result.stderr[-4000:]))
 	lines = [line.removeprefix('WD_DIRECT_PAIR ') for line in result.stdout.splitlines()
 		if line.startswith('WD_DIRECT_PAIR ')]
 	assert len(lines) == 1, (result.stdout, result.stderr)
@@ -3065,7 +3067,7 @@ try:
 				serve_flag.touch()
 				produce_flag.touch()
 				try:
-					result = pair_eval('en', r"""(function () {
+					result = pair_eval('en', ' '.join(r"""(function () {
 						$t = \MediaWiki\Title\Title::makeTitle( NS_MAIN, 'WD_cache_boundary_producer_peer_old' );
 						$p = \MediaWiki\Extension\Wikidebates\Reading\AnonymousCacheSafety::forTitle( $t );
 						if ( !$p ) { throw new RuntimeException( 'No canonical subject' ); }
@@ -3077,7 +3079,7 @@ try:
 							'android' => $lookup( 'minerva', \MediaWiki\Extension\MinervaFileCache\Prewarm::userAgent( 'android' ) ),
 							'iphone' => $lookup( 'minerva', \MediaWiki\Extension\MinervaFileCache\Prewarm::userAgent( 'iphone' ) ),
 						];
-					})()""")
+					})()""".splitlines()))
 					assert result == dict.fromkeys(('vector', 'android', 'iphone'), expected), result
 					assert original_pair_files() == before_files
 				finally:
