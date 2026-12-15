@@ -359,3 +359,30 @@ worker/journal is established. This composition is CI-only; it must not
 become a production command or a source of approval. The existing
 conditional baseline now also watches the finite Python modules and
 this fixture so future changes are exercised together.
+
+## Prepare the same scope payload before the existing updater handoff
+
+The actual updater preparation persists the reviewed manifest, previous
+and next descriptors, review evidence, private frozen runner and exact
+pending pointer before checkout or revocation. The new read-only
+load_prepared_handoff consumes that exact boundary while the installed
+predecessor and both old active reviews still match; a hold, native
+intent, progress marker, already accepted receipt or wrong pending
+pointer refuses preparation. It checks the fixed frozen runner hashes
+against the existing pointer, not a new executable or approval store.
+
+The finite prepare_rotation helper reuses the actual configuration
+snapshot and historical lineage checks, requires the authenticated
+activation anchor, fresh predecessor opt-in and independently verified
+staged derivation, and returns exact candidate bytes and the v2 payload
+digest without creating a receipt or changing any file. The existing
+adapter must supply the actual staged source verification, authentic
+SAPI evidence and trusted clock under the existing locks; disabled or
+unchanged scopes remain separate decisions. The common independent
+authority binds that payload before handoff. Recovery accepts only
+CompletedHandoff and computes the same digest from the accepted
+manifest, active reviews and original predecessor witness, never from a
+prepared object. Neither preparation nor the pointer grants execution.
+The new tests exercise the real private updater record shapes and Git
+boundary with synthetic approval, staged derivation and acceptance.
+No production worker/transport integration is claimed.

@@ -13,9 +13,12 @@ import os
 import stat
 import subprocess
 
-from graphScopeContinuity import MAX_CONFIG, Refused, Rotation, digest, require
-from graphScopeEvidence import MAX_JSON, canonical, identity, unchanged, git, load_target_receipt
-from graphScopeHandoff import CONFIGS, CompletedHandoff, bound_recovery
+from graphScopeContinuity import MAX_CONFIG, Refused, Rotation, digest, plan_rotation, require
+from graphScopeEvidence import (MAX_JSON, GitHistory, canonical, identity, unchanged, git,
+	load_history, load_target_receipt)
+from graphScopeHandoff import (CONFIGS, CompletedHandoff, bound_recovery,
+	load_prepared_handoff, prepared_rotation_payload_digest)
+from graphScopeObservation import preserved_opt_in
 from graphScopeRecovery import Observation, RecoveryDecision
 
 MODES = (0o600, 0o640, 0o644)
@@ -164,6 +167,51 @@ def inspect(binding, farm, state, root, *, phase=None):
 		if actual[target].data == receipt.original:
 			require(info.st_mtime_ns == p["mtime_ns"], "SCOPE_CONFIG_METADATA_CHANGED")
 	return decision, receipt, actual
+
+
+def prepare_rotation(*, farm, state, updates, active, predecessor, successor,
+		expected_approval, lang, activation_pair, witness, next_derivation, now):
+	"""Read-only preparation for the existing trusted delivery adapter.
+
+	Caller owns the exclusive Farm, updater and campaign locks, verifies
+	the actual staged runtime, captures the authentic fresh CLI/FPM
+	predecessor and supplies the trusted activation anchor and clock.
+	This returns a finite plan and payload, not a claim or permission.
+	Disabled/unchanged scopes are classified separately by preserved_opt_in.
+	"""
+	require(os.geteuid() != 0, "SCOPE_NONROOT_REQUIRED")
+	try:
+		farm, state = canonical(farm), canonical(state)
+		require(not state.is_relative_to(farm) and not farm.is_relative_to(state),
+			"SCOPE_PRIVATE_STAGE")
+		prepared = load_prepared_handoff(state=state, updates=updates, active=active, farm=farm,
+			predecessor=predecessor, successor=successor, expected_approval=expected_approval)
+		classification, contract = preserved_opt_in(witness, next_derivation, lang=lang,
+			previous_review=dict(prepared.previous_reviews).get(lang),
+			next_review=dict(prepared.reviewed_reviews).get(lang), now=now)
+		require(classification == "rotate", "SCOPE_NOT_ROTATABLE")
+		history = GitHistory(farm)
+		history.verify_pair(activation_pair)
+		activation, receipts = load_history(state, lang)
+		with owned_directory(farm, private=False) as root:
+			actual = configuration_set(root)
+			expected = dict(prepared.configuration)
+			require(all(digest(actual[name].data) == expected[name] for name in CONFIGS),
+				"SCOPE_CONFIG_CHANGED")
+			target = "LocalSettings_" + lang + ".php"
+			require(git(farm, "ls-files", "-z", "--", target).stdout == b"", "SCOPE_CONFIG_TRACKED")
+			plan = plan_rotation(lang=lang, activation=activation, activation_pair=activation_pair,
+				receipts=receipts, predecessor=predecessor, next_release=successor,
+				reader_contract=witness.contract, scope_value=witness.scope_value,
+				next_contract=contract, configuration=actual[target].data,
+				expected_before_sha256=expected[target], verify_successor=history)
+			payload = prepared_rotation_payload_digest(prepared, plan, witness, next_derivation, now=now)
+			verify_same_set(root, actual)
+			return plan, payload
+	except Refused:
+		raise
+	except (OSError, RuntimeError):
+		raise Refused("SCOPE_PREPARATION_UNAVAILABLE") from None
 
 
 def validate_php(data):
