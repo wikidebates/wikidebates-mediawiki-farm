@@ -574,7 +574,19 @@ php -l "$root/tests/ci/interlanguage-native-producer.php"
 php -l "$root/tests/ci/interlanguage-register-transaction.php"
 export WD_BOUNDARY_CONFIG="$config"
 printf '\nrequire_once "$IP/tests/ci/interlanguage-disk-replay.php";\n' >> "$config/en/LocalSettings.php"
-printf '\nrequire_once "$IP/tests/ci/interlanguage-native-producer.php";\n' >> "$config/fr/LocalSettings.php"
+cat >> "$config/fr/LocalSettings.php" <<'PHP'
+// Only the normal CLI/HTTP producer fixture needs mutation-test hooks.
+// The dedicated read-only source endpoint uses the same native wiki,
+// database, visibility guards and witness register, but must never
+// install the deliberate held-update/register-writer test hooks.
+if ( !defined( 'WD_INTERLANGUAGE_PRIVATE_SOURCE' ) ) {
+	require_once "$IP/tests/ci/interlanguage-native-producer.php";
+} elseif ( PHP_SAPI !== 'fpm-fcgi' || getenv( 'CI' ) !== 'true' ||
+	getenv( 'GITHUB_ACTIONS' ) !== 'true' || getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+	getenv( 'WD_CI_PAIR_SOURCE_TEST', true ) !== 'fixture-v1' || $wgDBname !== 'ill_ci_fr' ) {
+	throw new RuntimeException( 'Wrong disposable private source context' );
+}
+PHP
 
 # Native edit paths on both sides; do not manufacture ParserOutput metadata.
 edit_page fr 'WD cache boundary central' 'French source [[en:WD cache boundary dependent]]'
