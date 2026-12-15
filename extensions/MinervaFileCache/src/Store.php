@@ -6,6 +6,7 @@ namespace MediaWiki\Extension\MinervaFileCache;
 class Store {
 	public const REVIEWED_PROOF_VERSION = 1;
 	public const INTERLANGUAGE_FORMAT = 'WikidebatesInterlanguageGraphHTML-1';
+	public const INTERLANGUAGE_DURABLE_VERSION = 1;
 	public const RETENTION_SEAL_VERSION = 1;
 	public const REPLAY_SEAL_VERSION = 2;
 	public const SOURCE_SEAL_VERSION = 3;
@@ -215,27 +216,55 @@ class Store {
 	}
 
 	private function validInterlanguageEntry(?array $entry, string $generation, array $identity,
-		string $variant): bool {
+		string $variant, ?string $retainedGeneration = null): bool {
 		$seal = $entry['retention'] ?? null;
-		return $entry !== null && ($identity['format'] ?? null) === self::INTERLANGUAGE_FORMAT &&
-			($entry['identity'] ?? null) === $identity && ($entry['variant'] ?? null) === $variant &&
-			$variant !== '' && preg_match('/\A[a-f0-9]{32}\z/D', $generation) === 1 &&
-			($entry['generation'] ?? null) === $generation && self::supportedSeal($seal) &&
-			$seal['version'] === self::SOURCE_SEAL_VERSION &&
-			self::interlanguageProofMatches($entry['reviewed_proof'] ?? null, $entry['body'] ?? null) &&
-			is_array($entry['headers'] ?? null) &&
-			is_int($entry['created'] ?? null) && $entry['created'] > 0 &&
-			is_int($entry['expires'] ?? null) && $entry['expires'] > max(time(), $entry['created']) &&
-			!array_key_exists('publication_source_expires', $entry) && !array_key_exists('retained_generation', $entry);
+		$original = $entry['identity'] ?? null;
+		if ($entry === null || ($identity['format'] ?? null) !== self::INTERLANGUAGE_FORMAT ||
+			!is_array($original) || ($original['format'] ?? null) !== self::INTERLANGUAGE_FORMAT ||
+			($entry['variant'] ?? null) !== $variant || $variant === '' ||
+			!preg_match('/\A[a-f0-9]{32}\z/D', $generation) ||
+			!is_string($entry['generation'] ?? null) || !preg_match('/\A[a-f0-9]{32}\z/D', $entry['generation']) ||
+			!self::supportedSeal($seal) || $seal['version'] !== self::SOURCE_SEAL_VERSION ||
+			!self::interlanguageProofMatches($entry['reviewed_proof'] ?? null, $entry['body'] ?? null) ||
+			!is_array($entry['headers'] ?? null) ||
+			!is_int($entry['created'] ?? null) || $entry['created'] < 1 ||
+			!is_int($entry['expires'] ?? null) || $entry['expires'] <= max(time(), $entry['created'])) {
+			return false;
+		}
+		if (!array_key_exists('retained_generation', $entry)) {
+			// A strict predecessor cannot acquire new replay rights.
+			return !array_key_exists('publication_source_expires', $entry) &&
+				$entry['generation'] === $generation && $original === $identity;
+		}
+		// Explicit retained generation is mandatory even when equal to the
+		// initial write generation. Do not silently promote strict files.
+		if ($retainedGeneration === null || $entry['retained_generation'] !== $retainedGeneration ||
+			!preg_match('/\A[a-f0-9]{32}\z/D', $retainedGeneration) ||
+			!is_string($original['touched'] ?? null) || !preg_match('/\A[0-9]{14}\z/D', $original['touched']) ||
+			!is_string($identity['touched'] ?? null) || !preg_match('/\A[0-9]{14}\z/D', $identity['touched']) ||
+			array_replace($original, ['touched' => $identity['touched']]) !== $identity) {
+			return false;
+		}
+		$source = $entry['publication_source_expires'] ?? null;
+		return !array_key_exists('publication_source_expires', $entry) ||
+			(is_int($source) && $entry['created'] < $source && $source < $entry['expires']);
+	}
+
+	/** Strict predecessor-compatible lookup. No durable authority. */
+	public function readInterlanguageCandidate(string $page, string $variant, array $identity): ?array {
+		return $this->readInterlanguageSnapshot($page, $variant, $identity)['entry'] ?? null;
 	}
 
 	/**
-	 * Explicit structural candidate lookup only. No ordinary reader or
-	 * fragment fallback sees this representation. No directory creation,
-	 * independent deadline, indirect-generation replay or identity migration.
-	 * The caller must authenticate and independently authorize before output.
+	 * Explicit structural lookup of an original, plus its observed LIVE
+	 * write generation. Neither the decoded entry nor its seal is changed.
+	 * The durable option is selected only by an independently approved Core
+	 * caller. It allows indirect touches, not a changed contract/skin/epoch,
+	 * subject or hard generation. Authentication is still mandatory.
+	 * No directory creation, write, or blocking lock acquisition.
 	 */
-	public function readInterlanguageCandidate(string $page, string $variant, array $identity): ?array {
+	public function readInterlanguageSnapshot(string $page, string $variant, array $identity,
+		bool $allowDurable = false): ?array {
 		if (($identity['format'] ?? null) !== self::INTERLANGUAGE_FORMAT) { return null; }
 		$dir = $this->pageDirectory($page, false);
 		$lock = @fopen($dir . '/page.lock', 'r');
@@ -244,8 +273,10 @@ class Store {
 			if (!@flock($lock, LOCK_SH | LOCK_NB)) { return null; }
 			$generation = @file_get_contents($dir . '/generation');
 			if (!is_string($generation) || !preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return null; }
+			$retained = $allowDurable ? $this->retainedGeneration($dir, $generation) : null;
 			$entry = $this->decode(self::variantPath($dir, $variant, $identity));
-			return $this->validInterlanguageEntry($entry, $generation, $identity, $variant) ? $entry : null;
+			return $this->validInterlanguageEntry($entry, $generation, $identity, $variant, $retained)
+				? ['entry' => $entry, 'generation' => $generation] : null;
 		} finally { fclose($lock); }
 	}
 
@@ -259,14 +290,17 @@ class Store {
 	 * never acquire another Store lock or run DB work in the callback.
 	 * A callback exception propagates: it may have already emitted bytes.
 	 */
-	public function withInterlanguageGeneration(string $page, string $generation, callable $handoff): bool {
-		if (!preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return false; }
+	public function withInterlanguageGeneration(string $page, string $generation, callable $handoff,
+		?string $retained = null): bool {
+		if (!preg_match('/\A[a-f0-9]{32}\z/D', $generation) ||
+			($retained !== null && !preg_match('/\A[a-f0-9]{32}\z/D', $retained))) { return false; }
 		$dir = $this->pageDirectory($page, false);
 		$lock = @fopen($dir . '/page.lock', 'r');
 		if (!$lock) { return false; }
 		try {
 			if (!@flock($lock, LOCK_SH | LOCK_NB) ||
-				@file_get_contents($dir . '/generation') !== $generation) {
+				@file_get_contents($dir . '/generation') !== $generation ||
+				($retained !== null && $this->retainedGeneration($dir, $generation) !== $retained)) {
 				return false;
 			}
 			return $handoff() === true;
@@ -363,10 +397,10 @@ class Store {
 	 */
 	public function publishInterlanguageCandidate(string $page, string $variant, array $identity, string $generation,
 		string $body, array $headers, int $expires, bool $initialize,
-		array $proof, callable $sealRetention): bool {
+		array $proof, callable $sealRetention, bool $durable = false): bool {
 		if (($identity['format'] ?? null) !== self::INTERLANGUAGE_FORMAT || $variant === '') { return false; }
 		return $this->publishEntry($page, $variant, $identity, $generation, $body, $headers,
-			$expires, $initialize, $proof, $sealRetention, false, true);
+			$expires, $initialize, $proof, $sealRetention, $durable, true);
 	}
 
 	private function publishEntry(string $page, string $variant, array $identity, string $generation,
@@ -391,7 +425,11 @@ class Store {
 		if ($separate) { $entry['publication_source_expires'] = $sourceExpires; }
 		$retainedGeneration = $this->retainedGeneration($dir, $generation);
 		if ($reviewed) { $entry['reviewed_proof'] = $reviewedProof; }
-		if (!$interlanguage && $reviewed && $sealRetention !== null && $retainedGeneration !== $generation) {
+		if ($interlanguage && $independentDeadline) {
+			// Always authenticate this explicit approval, even in the first
+			// write generation or when the file TTL is shorter than source.
+			$entry['retained_generation'] = $retainedGeneration;
+		} elseif (!$interlanguage && $reviewed && $sealRetention !== null && $retainedGeneration !== $generation) {
 			// Bind the independent retention generation in the original MAC.
 			$entry['retained_generation'] = $retainedGeneration;
 		}
@@ -412,8 +450,10 @@ class Store {
 				$entry['expires'] = $strictExpires;
 			}
 		}
-		if (!self::validSourceDeadline($entry) ||
-			($interlanguage && !$this->validInterlanguageEntry($entry, $generation, $identity, $variant))) { return false; }
+		if ($interlanguage
+			? !$this->validInterlanguageEntry($entry, $generation, $identity, $variant,
+				$independentDeadline ? $retainedGeneration : null)
+			: !self::validSourceDeadline($entry)) { return false; }
 		$expires = $entry['expires'];
 		$json = json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 		if ($json === false || strlen($json) > $this->maxBytes * 2) { return false; }
@@ -567,7 +607,8 @@ class Store {
 						// candidate; structural cleanup is not authentication.
 						$expires = is_array($entry['identity'] ?? null) &&
 							is_string($entry['generation'] ?? null) && is_string($entry['variant'] ?? null) &&
-							$this->validInterlanguageEntry($entry, $entry['generation'], $entry['identity'], $entry['variant'])
+							$this->validInterlanguageEntry($entry, $entry['generation'], $entry['identity'], $entry['variant'],
+								is_string($entry['retained_generation'] ?? null) ? $entry['retained_generation'] : null)
 							? $entry['expires'] : 0;
 					} elseif ($reviewed) {
 						// Never trust mtime alone for a proof-bearing payload.

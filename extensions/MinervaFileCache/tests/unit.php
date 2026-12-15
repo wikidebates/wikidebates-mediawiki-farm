@@ -779,6 +779,53 @@ try {
 	check($pairStore->prune(true) === 1 && !file_exists($pairPath), 'Expired candidate pruned with unlimited TTL');
 	echo "HTML_INTERLANGUAGE_CANDIDATE_STORE=PASS\n";
 
+	// Newly published durable bytes alone carry an explicit retained
+	// generation. Old strict predecessors cannot cross an indirect purge.
+	$durableStore = new Store($dir, 'pair-durable-wiki', 1800, 16384);
+	$shot = $durableStore->readIfPresent('Pair', 'vector', $pairId);
+	$dg = $shot['generation'];
+	check(!$durableStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $dg,
+		$pairBody, [], $pairDeadline, true, $pairProof, $noSeal, true),
+		'Durable candidate cannot downgrade after seal refusal');
+	check($durableStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $dg,
+		$pairBody, [], $pairDeadline, true, $pairProof, $pairSeal, true), 'Explicit durable publication');
+	$ds = $durableStore->readInterlanguageSnapshot('Pair', 'vector', $pairId, true);
+	$de = $ds['entry'];
+	check($ds['generation'] === $dg && $de['generation'] === $dg && $de['retained_generation'] === $dg &&
+		$de['publication_source_expires'] === $pairDeadline &&
+		$de['expires'] === $de['created'] + 1800, 'Both original deadlines and retained generation recorded');
+	check($durableStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null &&
+		$durableStore->read('Pair', 'vector', $pairId)['entry'] === null &&
+		$durableStore->readSealedCandidate('Pair', 'vector', true) === null,
+		'Strict and ordinary readers cannot consume durable format');
+	$dpath = glob($dir . '/' . hash('sha256', 'pair-durable-wiki') . '/*/*/*.interlanguage.reviewed.cache')[0];
+	$dfacts = $pairFacts($dpath);
+	$durableStore->invalidateIndirect('Pair');
+	$touched = array_replace($pairId, ['touched' => '20261215020000']);
+	$ds2 = $durableStore->readInterlanguageSnapshot('Pair', 'vector', $touched, true);
+	check($ds2['entry'] === $de && $ds2['generation'] !== $dg &&
+		$pairFacts($dpath) === $dfacts, 'Indirect touch preserves original identity and bytes');
+	$emit = static fn (): bool => true;
+	check(!$durableStore->withInterlanguageGeneration('Pair', $dg, $emit, $dg) &&
+		!$durableStore->withInterlanguageGeneration('Pair', $ds2['generation'], $emit, str_repeat('0', 32)) &&
+		$durableStore->withInterlanguageGeneration('Pair', $ds2['generation'], $emit, $dg),
+		'Final handoff requires both observed current write and signed retained generations');
+	foreach (['revision' => 2, 'skin' => 'minerva', 'contract' => str_repeat('d', 64)] as $field => $value) {
+		check($durableStore->readInterlanguageSnapshot('Pair', 'vector',
+			array_replace($touched, [$field => $value]), true) === null, 'Durable lookup refuses ' . $field);
+	}
+	$durableStore->invalidateIndirect('Pair');
+	check(!$durableStore->withInterlanguageGeneration('Pair', $ds2['generation'], $emit, $dg),
+		'Second indirect purge during observation fences handoff');
+	$reduced = new Store($dir, 'pair-durable-wiki', 1, 16384);
+	check($reduced->prune(true) === 0 && $pairFacts($dpath) === $dfacts, 'Prune keeps original independent file lifetime');
+	$durableStore->invalidate('Pair');
+	file_put_contents($dpath, $dfacts[0]);
+	check($durableStore->readInterlanguageSnapshot('Pair', 'vector', $touched, true) === null,
+		'Copied-back durable entry cannot cross hard invalidation');
+	unlink($dpath);
+	echo "HTML_INTERLANGUAGE_DURABLE_STORE=PASS\n";
+
 	echo json_encode(['assertions' => $assertions, 'result' => 'PASS']) . "\n";
 } finally {
 	$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
