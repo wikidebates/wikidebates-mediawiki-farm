@@ -138,6 +138,11 @@ if ( in_array( $wgDBname, [ 'ill_ci_fr', 'ill_ci_en' ], true ) && is_file( __DIR
 		// No dependent pair config, no private source client, no forged proof.
 		$wgMinervaFileCacheTTL = 0;
 		$wgWikidebatesNativeGraphIndependentFileDeadline = str_repeat( 'd', 64 );
+		if ( is_file( __DIR__ . '/boundary-fr-short-parser' ) ) {
+			// Native ParserOutput expiry is independent of the graph lease.
+			// Limit the real disposable producer, never edit a sealed file.
+			$wgParserCacheExpireTime = 25;
+		}
 	}
 	// Genuine native veto, independent of the old manual scope fixture.
 	$wgHooks['BeforePageDisplay'][] = static function ( $out ) {
@@ -3400,6 +3405,7 @@ try:
 	fr_full.touch()
 	fr_standard = fr_root / 'boundary-standard-pair'
 	fr_standard.touch()
+	fr_short_parser = fr_root / 'boundary-fr-short-parser'
 	try:
 		subprocess.run(['php', 'maintenance/run.php', 'update', '--quick'],
 			env=dict(os.environ, MW_CONFIG_FILE=str(fr_root / 'LocalSettings.php')),
@@ -3487,6 +3493,7 @@ try:
 		edit_disk('fr', fr_debate, '{{Débat|arguments-pour={{Argument pour|page=' + fr_parent.replace('_', ' ') + '}}}}')
 		fr_graph = pair_eval('fr', 'wdTestPrepareRealGraph()')
 		assert fr_graph['inventory'] >= fr_graph['sources'] >= 3 and fr_graph['edges'] >= 2, fr_graph
+		fr_short_parser.touch()
 		fr_short = pair_eval('fr', "wdTestShortenRealGraph('" + fr_argument + "'," +
 			str(fr_graph['epoch']) + ',' + str(fr_graph['until']) + ')')
 		assert time.time() < fr_short <= fr_graph['until']
@@ -3498,10 +3505,18 @@ try:
 		for entry in fr_entries:
 			assert entry['retention']['version'] == 3 and entry['expires'] > fr_short, fr_argument
 			assert entry['reviewed_proof']['stamp']['epoch'] == fr_graph['epoch']
-			assert entry['publication_source_expires'] <= fr_short
-		# Use the actual deadline, not a rewrite or forced expiry. Derive
-		# Reading only after that original graph observation has elapsed.
-		time.sleep(max(0, fr_short - time.time() + 1))
+			assert entry['created'] < entry['publication_source_expires'] < entry['expires'], fr_argument
+		# Two independent clocks: native ParserOutput expiry and graph
+		# checkpoint. Prove BOTH really elapsed, with bounded native TTL.
+		fr_native_deadline = max(entry['publication_source_expires'] for entry in fr_entries)
+		fr_graph_deadline = max(entry['reviewed_proof']['stamp']['valid_until'] for entry in fr_entries)
+		fr_last = max(fr_native_deadline, fr_graph_deadline, fr_short)
+		delay = max(0, fr_last - time.time() + 1)
+		assert delay <= 40, (delay, fr_native_deadline, fr_graph_deadline, fr_short)
+		time.sleep(delay)
+		assert all(entry['publication_source_expires'] < time.time() < entry['expires'] for entry in fr_entries)
+		assert pair_eval('fr', "\\MediaWiki\\Extension\\Wikidebates\\ArgumentGraph\\GraphReadReview::currentEpochMatches('" +
+			fr_entries[0]['identity']['contract'] + "'," + str(fr_graph['epoch']) + "," + str(fr_short) + ")") is False
 		for skin in ('vector', 'minerva'):
 			central_http(fr_argument, skin, 'HIT')
 		assert central_files(fr_argument) == fr_html
@@ -3533,8 +3548,12 @@ try:
 		assert len(fr_reading) == 1
 		fr_fragment = json.loads(gzip.decompress(pathlib.Path(next(iter(fr_reading))).read_bytes()))
 		assert fr_fragment['retention']['version'] == 3 and fr_fragment['body'] == fr_first['html']
-		assert fr_fragment['metadata']['_graph_html']['retained_html']['source_expires'] <= fr_short
-		assert fr_fragment['expires'] <= fr_fragment['metadata']['_graph_html']['expires']
+		fr_source = next(entry for entry in fr_entries if entry['identity']['skin'] == 'vector')
+		fr_proof = fr_fragment['metadata']['_graph_html']
+		assert fr_proof['retained_html']['source_expires'] == fr_source['publication_source_expires'] < fr_fragment['created']
+		assert fr_proof['retained_html']['source_mac'] == fr_source['retention']['mac']
+		assert fr_proof['source_sha256'] == fr_source['reviewed_proof']['body_sha256']
+		assert fr_proof['expires'] == fr_source['expires'] and fr_fragment['expires'] <= fr_proof['expires']
 		# Independent actual API replay with all source HTML files absent.
 		fr_moved = []
 		try:
@@ -3557,6 +3576,7 @@ try:
 		assert central_files(fr_argument) == fr_html and central_reading_facts() == fr_reading
 		print('WD_INTERLANGUAGE_CENTRAL_GRAPH_READING_JOINT=PASS', flush=True)
 	finally:
+		fr_short_parser.unlink(missing_ok=True)
 		fr_standard.unlink(missing_ok=True)
 		fr_full.unlink(missing_ok=True)
 finally:
