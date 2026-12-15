@@ -130,8 +130,8 @@ if ( in_array( $wgDBname, [ 'ill_ci_fr', 'ill_ci_en' ], true ) && is_file( __DIR
 	$wgFileCacheDirectory = __DIR__ . '/boundary-native-file-cache';
 	$wgDefaultSkin = 'vector';
 	$wgMFAutodetectMobileView = true;
+	require_once "$IP/tests/ci/interlanguage-real-graph-store.php";
 	if ( $wgDBname === 'ill_ci_en' ) {
-		require_once "$IP/tests/ci/interlanguage-real-graph-store.php";
 		$wgHooks['BeforeInitialize'][] = 'wdTestRealGraphStoreStart';
 	} else {
 		// Native central output uses its ordinary local source witness.
@@ -3471,6 +3471,91 @@ try:
 			print('WD_INTERLANGUAGE_CENTRAL_SUPPLEMENTAL_REFUSAL=PASS', flush=True)
 		finally:
 			sql('fr', 'DELETE FROM interlanguage_links WHERE ill_from=' + str(pid))
+
+		# Extend the ordinary central path to a graph-dependent argument and
+		# its real Reading fragment. Reuse the audited native graph builder,
+		# not an invented neutral stamp or copied EN proof.
+		edit_disk('fr', 'Template:Argument', wrap('{{#argument:render|justifications={{{justifications|}}}|objections={{{objections|}}}|summary={{{summary|}}}}}'))
+		edit_disk('fr', 'Template:Débat', wrap('{{#debate:render|pro-arguments={{{arguments-pour|}}}|con-arguments={{{arguments-contre|}}}}}'))
+		for model in ('Argument pour', 'Argument contre', 'Justification', 'Objection'):
+			edit_disk('fr', 'Template:' + model, wrap('{{{page|}}}⟬{{{titre-affiché|}}}⟬{{{avertissements|}}}⟭'))
+		fr_argument = 'WD_cache_boundary_fr_graph_argument'
+		fr_parent = 'WD_cache_boundary_fr_graph_parent'
+		fr_debate = 'WD_cache_boundary_fr_graph_debate'
+		edit_disk('fr', fr_argument, '{{Argument|summary=WD central public fixture graph summary}}\n[[en:WD central native graph peer]]')
+		edit_disk('fr', fr_parent, '{{Argument|justifications={{Justification|page=' + fr_argument.replace('_', ' ') + '}}}}')
+		edit_disk('fr', fr_debate, '{{Débat|arguments-pour={{Argument pour|page=' + fr_parent.replace('_', ' ') + '}}}}')
+		fr_graph = pair_eval('fr', 'wdTestPrepareRealGraph()')
+		assert fr_graph['inventory'] >= fr_graph['sources'] >= 3 and fr_graph['edges'] >= 2, fr_graph
+		fr_short = pair_eval('fr', "wdTestShortenRealGraph('" + fr_argument + "'," +
+			str(fr_graph['epoch']) + ',' + str(fr_graph['until']) + ')')
+		assert time.time() < fr_short <= fr_graph['until']
+		for skin in ('vector', 'minerva'):
+			central_http(fr_argument, skin, 'MISS')
+		fr_html = central_files(fr_argument)
+		assert len(fr_html) == 2, fr_html
+		fr_entries = [json.loads(gzip.decompress(pathlib.Path(path).read_bytes())) for path in fr_html]
+		for entry in fr_entries:
+			assert entry['retention']['version'] == 3 and entry['expires'] > fr_short, fr_argument
+			assert entry['reviewed_proof']['stamp']['epoch'] == fr_graph['epoch']
+			assert entry['publication_source_expires'] <= fr_short
+		# Use the actual deadline, not a rewrite or forced expiry. Derive
+		# Reading only after that original graph observation has elapsed.
+		time.sleep(max(0, fr_short - time.time() + 1))
+		for skin in ('vector', 'minerva'):
+			central_http(fr_argument, skin, 'HIT')
+		assert central_files(fr_argument) == fr_html
+		fr_reading_root = fr_root / 'boundary-reading-cache'
+		def central_reading_facts():
+			digest = hashlib.sha256(fr_argument.encode()).hexdigest()
+			return {str(path): (path.stat().st_ino, path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
+				for path in fr_reading_root.glob('*/' + digest[:2] + '/' + digest + '/*.cache')}
+		def central_reading(expected):
+			for trace in boundary_traces:
+				(fr_root / trace).unlink(missing_ok=True)
+			params = {'action': 'wikidebatesreading', 'page': fr_argument.replace('_', ' '),
+				'format': 'json', 'formatversion': '2', 'uselang': 'fr'}
+			req = urllib.request.Request(f'http://127.0.0.1:{ports["fr"]}/api.php?' +
+				urllib.parse.urlencode(params), headers={'Accept-Language': 'fr'})
+			with urllib.request.urlopen(req, timeout=30) as response:
+				data = json.loads(response.read())
+				assert 'private' in response.headers.get('Cache-Control', ''), response.headers.get('Cache-Control')
+			result = data['wikidebatesreading']
+			assert set(result) == {'title', 'pageid', 'revid', 'html', 'source'}, list(result)
+			assert result['source'] == expected and 'WD central public fixture graph summary' in result['html'], result['source']
+			log = fr_root / 'boundary-parses.log'
+			assert not log.exists() or not any(json.loads(line)['title'] == fr_argument
+				for line in log.read_text().splitlines()), 'Central Reading parsed subject'
+			return result
+		assert not central_reading_facts()
+		fr_first = central_reading('vector-file')
+		fr_reading = central_reading_facts()
+		assert len(fr_reading) == 1
+		fr_fragment = json.loads(gzip.decompress(pathlib.Path(next(iter(fr_reading))).read_bytes()))
+		assert fr_fragment['retention']['version'] == 3 and fr_fragment['body'] == fr_first['html']
+		assert fr_fragment['metadata']['_graph_html']['retained_html']['source_expires'] <= fr_short
+		assert fr_fragment['expires'] <= fr_fragment['metadata']['_graph_html']['expires']
+		# Independent actual API replay with all source HTML files absent.
+		fr_moved = []
+		try:
+			for path in fr_html:
+				original = pathlib.Path(path)
+				hidden = original.with_name(original.name + '.fr-reading-control')
+				original.rename(hidden)
+				fr_moved.append((hidden, original))
+			assert not central_files(fr_argument)
+			assert central_reading('fragment-cache')['html'] == fr_first['html']
+		finally:
+			for hidden, original in fr_moved:
+				hidden.rename(original)
+		assert central_files(fr_argument) == fr_html and central_reading_facts() == fr_reading
+		fr_coverage = pair_eval('fr', "wdTestObservePairCoverage(false,'" + fr_argument + "')")
+		assert fr_coverage['states'] == dict.fromkeys(('vector', 'minerva', 'reading'), 'admitted'), fr_coverage
+		assert fr_coverage['durability'] == {'vector': 'independent-elapsed', 'minerva': 'independent-elapsed',
+			'reading': 'derived-after-source'}, fr_coverage
+		assert fr_coverage['durable_joint'] == {'all-durable': True, 'all-durable-source-elapsed': True}, fr_coverage
+		assert central_files(fr_argument) == fr_html and central_reading_facts() == fr_reading
+		print('WD_INTERLANGUAGE_CENTRAL_GRAPH_READING_JOINT=PASS', flush=True)
 	finally:
 		fr_standard.unlink(missing_ok=True)
 		fr_full.unlink(missing_ok=True)

@@ -26,13 +26,15 @@ function wdRealGraphCheck( bool $ok, string $reason ): void {
 	if ( !$ok ) { throw new RuntimeException( 'Real graph store fixture: ' . $reason ); }
 }
 
-function wdRealGraphRoot(): string {
+function wdRealGraphRoot( bool $allowCentral = false ): string {
 	$root = getenv( 'WD_BOUNDARY_CONFIG' );
+	$wiki = WikiMap::getCurrentWikiId();
+	$language = $wiki === 'ill_ci_fr' && $allowCentral ? 'fr' : 'en';
 	wdRealGraphCheck( getenv( 'CI' ) === 'true' && getenv( 'GITHUB_ACTIONS' ) === 'true' &&
 		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) === '1' &&
 		in_array( PHP_SAPI, [ 'cli', 'cli-server' ], true ) &&
-		WikiMap::getCurrentWikiId() === 'ill_ci_en' &&
-		is_string( $root ) && is_file( $root . '/en/boundary-full-core' ) &&
+		$wiki === 'ill_ci_' . $language &&
+		is_string( $root ) && is_file( $root . '/' . $language . '/boundary-full-core' ) &&
 		ExtensionRegistry::getInstance()->isLoaded( 'Wikidebates' ), 'disposable context' );
 	return $root;
 }
@@ -44,10 +46,11 @@ function wdRealGraphRoot(): string {
  * No test-created stamp, graph row, dirty-token acknowledgement or skipped ID.
  */
 function wdTestPrepareRealGraph(): array {
-	wdRealGraphRoot();
+	wdRealGraphRoot( true );
+	$language = MediaWikiServices::getInstance()->getContentLanguage()->getCode();
 	$services = MediaWikiServices::getInstance();
 	$db = GraphStore::database();
-	wdRealGraphCheck( PHP_SAPI === 'cli' && $db->getDBname() === 'ill_ci_en' &&
+	wdRealGraphCheck( PHP_SAPI === 'cli' && $db->getDBname() === 'ill_ci_' . $language &&
 		$db->getType() === 'mysql' && !GraphStore::available( $db ) &&
 		GraphRenderCache::enabled(), 'disposable graph installation' );
 	$commit = static fn () => $services->getDBLoadBalancerFactory()->commitPrimaryChanges( __METHOD__ );
@@ -57,7 +60,7 @@ function wdTestPrepareRealGraph(): array {
 	try {
 		$owner->configure();
 		$owner->install();
-		wdRealGraphCheck( GraphLiteralEvidence::inspectModels( 'en' )['status'] === 'compatible-models',
+		wdRealGraphCheck( GraphLiteralEvidence::inspectModels( $language )['status'] === 'compatible-models',
 			'actual relation models' );
 		$through = GraphInventory::upperBound( $db, true );
 		// A hard bound, not a truncated population. The integration wiki
@@ -84,7 +87,7 @@ function wdTestPrepareRealGraph(): array {
 		// Independently reconstruct every staged source; inspect actual
 		// edges, literal agreements where applicable, and structural gaps
 		// against the current pages, not merely the staged row count.
-		$audit = GraphStoredAudit::run( 'en', 500, 50, null, true, true );
+		$audit = GraphStoredAudit::run( $language, 500, 50, null, true, true );
 		if ( $audit['status'] !== 'observations-match' ||
 			!$audit['complete_staged_scan'] || !$audit['journal_stable'] ||
 			$audit['sources'] !== $staged || $audit['fresh_sources_without_agreement'] !== 0 ||
@@ -92,7 +95,7 @@ function wdTestPrepareRealGraph(): array {
 			( $audit['fresh_matched_by_kind']['debate'] ?? 0 ) < 1 || $audit['edges'] < 2 ) {
 			throw new RuntimeException( 'Disposable full graph audit: ' . json_encode( $audit, JSON_THROW_ON_ERROR ) );
 		}
-		$contract = GraphReadReview::configuredContract( 'en' );
+		$contract = GraphReadReview::configuredContract( $language );
 		$epoch = $audit['epoch_end'];
 		$now = time();
 		$until = min( $now + 300, $audit['min_valid_until'] );
@@ -114,13 +117,14 @@ function wdTestPrepareRealGraph(): array {
  * A subsequent actual render must observe the short live graph proof.
  */
 function wdTestShortenRealGraph( string $name, int $epoch, int $auditedUntil ): int {
-	wdRealGraphRoot();
+	wdRealGraphRoot( true );
+	$language = MediaWikiServices::getInstance()->getContentLanguage()->getCode();
 	$services = MediaWikiServices::getInstance();
 	$db = GraphStore::database();
-	$contract = GraphReadReview::configuredContract( 'en' );
+	$contract = GraphReadReview::configuredContract( $language );
 	$now = time();
 	$until = min( $auditedUntil, $now + 20 );
-	wdRealGraphCheck( PHP_SAPI === 'cli' && $db->getDBname() === 'ill_ci_en' &&
+	wdRealGraphCheck( PHP_SAPI === 'cli' && $db->getDBname() === 'ill_ci_' . $language &&
 		$until > $now + 10 && is_string( $contract ) &&
 		GraphReadReview::currentEpochMatches( $contract, $epoch, $auditedUntil ) &&
 		GraphChangeJournal::pending( $db ) === [] &&
@@ -131,7 +135,7 @@ function wdTestShortenRealGraph( string $name, int $epoch, int $auditedUntil ): 
 		\Wikimedia\Rdbms\IDBAccessObject::READ_LATEST );
 	wdRealGraphCheck( $page !== null, 'existing subject' );
 	$services->getParserCache()->deleteOptionsKey( $page );
-	wdRealGraphStore()->invalidateIndirect( $name );
+	wdRealGraphStore( true )->invalidateIndirect( $name );
 	return $until;
 }
 
@@ -145,11 +149,12 @@ function wdTestQuarantineRealGraph(): bool {
 	return true;
 }
 
-function wdRealGraphStore(): Store {
-	$root = wdRealGraphRoot();
+function wdRealGraphStore( bool $allowCentral = false ): Store {
+	$root = wdRealGraphRoot( $allowCentral );
+	$language = MediaWikiServices::getInstance()->getContentLanguage()->getCode();
 	$config = MediaWikiServices::getInstance()->getMainConfig();
 	wdRealGraphCheck( $config->get( 'MinervaFileCacheDirectory' ) ===
-		$root . '/en/boundary-ordinary-graph-cache', 'same native Store' );
+		$root . '/' . $language . '/boundary-ordinary-graph-cache', 'same native Store' );
 	return FileHooks::store( $config );
 }
 
@@ -301,12 +306,12 @@ function wdTestPublishRealGraphStore( array $observed, array $review, array $lea
 
 
 /** Call the existing bounded coverage observer, not a second candidate validator. */
-function wdTestObservePairCoverage( bool $sample = false ): array {
-	wdRealGraphRoot();
+function wdTestObservePairCoverage( bool $sample = false, string $subject = 'WD cache boundary producer peer old' ): array {
+	wdRealGraphRoot( true );
 	wdRealGraphCheck( PHP_SAPI === 'cli', 'CLI coverage only' );
 	$class = \MediaWiki\Extension\Wikidebates\Reading\ReviewedCacheCoverage::class;
 	$class::verifyRelease();
-	$title = Title::newFromText( 'WD cache boundary producer peer old' );
+	$title = Title::newFromText( $subject );
 	$page = AnonymousCacheSafety::forTitle( $title );
 	wdRealGraphCheck( $page !== null, 'canonical public coverage subject' );
 	$durability = [];
