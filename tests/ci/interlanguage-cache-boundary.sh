@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "8d76b6bb4949507f19597b4c7f8482b73106620c"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "f328f6269064d9ef80f1def37e5ab610b8f9820e"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
@@ -3057,6 +3057,33 @@ try:
 				assert original_pair_files() == files
 			assert_both_profiles()
 			print('WD_INTERLANGUAGE_STANDARD_SHARED_KEYS=PASS', flush=True)
+			def assert_maintenance_hits(expected):
+				# Actual canonical maintenance path, not a synthetic HTTP
+				# request or a special fixture reader. Neither its selection
+				# nor its refusal may initialize or rewrite any pair file.
+				before_files = original_pair_files()
+				serve_flag.touch()
+				produce_flag.touch()
+				try:
+					result = pair_eval('en', r"""(function () {
+						$t = \MediaWiki\Title\Title::makeTitle( NS_MAIN, 'WD_cache_boundary_producer_peer_old' );
+						$p = \MediaWiki\Extension\Wikidebates\Reading\AnonymousCacheSafety::forTitle( $t );
+						if ( !$p ) { throw new RuntimeException( 'No canonical subject' ); }
+						$lookup = static fn ( string $skin, string $ua ): bool =>
+							\MediaWiki\Extension\Wikidebates\Reading\GraphHtmlCache::prewarmLocalHit(
+								$t, $p['pageId'], $p['revisionId'], $p['touched'], $skin, $t->getFullURL(), $ua );
+						return [
+							'vector' => $lookup( 'vector', \MediaWiki\Extension\Wikidebates\Reading\VectorCacheEligibility::REVIEWED_DESKTOP_UA ),
+							'android' => $lookup( 'minerva', \MediaWiki\Extension\MinervaFileCache\Prewarm::userAgent( 'android' ) ),
+							'iphone' => $lookup( 'minerva', \MediaWiki\Extension\MinervaFileCache\Prewarm::userAgent( 'iphone' ) ),
+						];
+					})()""")
+					assert result == dict.fromkeys(('vector', 'android', 'iphone'), expected), result
+					assert original_pair_files() == before_files
+				finally:
+					produce_flag.unlink(missing_ok=True)
+					serve_flag.unlink(missing_ok=True)
+			assert_maintenance_hits(True)
 			# Ordinary standard profile approval alone cannot authorize
 			# a foreign-bearing response or an exact predecessor alias.
 			profile_review.unlink()
@@ -3067,6 +3094,11 @@ try:
 				produce_flag.unlink(missing_ok=True)
 				profile_review.touch()
 			assert_pair_refused('shared-profile-device-override', {'X-Device-Type': 'unreviewed'})
+			profile_review.unlink()
+			try:
+				assert_maintenance_hits(False)
+			finally:
+				profile_review.touch()
 			assert_both_profiles()
 			print('WD_INTERLANGUAGE_STANDARD_PROFILE_REFUSALS=PASS', flush=True)
 			# Temporary withdrawal of the independent approval: no serving
@@ -3095,6 +3127,7 @@ try:
 				entries[0]['identity']['contract'] + "', " + str(graph['epoch']) + ', ' + str(short) + ' )') is False
 			assert_both_profiles()
 			assert original_pair_files() == files
+			assert_maintenance_hits(True)
 			print('WD_INTERLANGUAGE_DURABLE_SHARED_SOURCE_DEADLINE=PASS', flush=True)
 			print('WD_INTERLANGUAGE_DURABLE_SOURCE_DEADLINE=PASS', flush=True)
 			# Use the actual MediaWiki purge and deferred-update path; the
@@ -3109,12 +3142,21 @@ try:
 			assert before_touch != after_touch and before_touch.split(':')[0] == after_touch.split(':')[0]
 			assert original_pair_files() == files
 			assert_both_profiles()
+			assert_maintenance_hits(True)
 			print('WD_INTERLANGUAGE_DURABLE_SHARED_INDIRECT_TOUCH=PASS', flush=True)
+			socket.chmod(0o666)
+			try:
+				assert_maintenance_hits(False)
+			finally:
+				socket.chmod(0o600)
+			assert_maintenance_hits(True)
+			print('WD_INTERLANGUAGE_CANONICAL_PREWARM=PASS', flush=True)
 			print('WD_INTERLANGUAGE_DURABLE_NATIVE_INDIRECT_TOUCH=PASS', flush=True)
 			# A live global graph quarantine must still refuse both original
 			# graph-bearing files, even though their file deadlines are live.
 			assert pair_eval('en', 'wdTestQuarantineRealGraph()') is True
 			assert_pair_refused('durable-graph-quarantine-shared')
+			assert_maintenance_hits(False)
 			standard_flag.unlink()
 			assert_pair_refused('durable-graph-quarantine')
 			assert original_pair_files() == files
