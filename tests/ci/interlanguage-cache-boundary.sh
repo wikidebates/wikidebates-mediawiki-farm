@@ -1265,9 +1265,17 @@ def expect_disk_refusal(name, skin, reason):
 	}, separators=(',', ':')), flush=True)
 	for row in inputs:
 		assert not row['contains_subject_body'] and row['reason'] != 'page-view', row
-		assert row['interface'] and any(frame.endswith('::parseAsInterface') or
-			frame.endswith('::parse') and frame.startswith('Message::')
-			for frame in row['frames']), row
+		frames = row['frames']
+		# Message::parseText is the actual namespaced native route for
+		# FORMAT_PARSE and FORMAT_BLOCK_PARSE, through MessageCache.
+		# Do not match by a loose substring or by render reason alone.
+		native_interface_path = (
+			'MediaWiki\\Output\\OutputPage::parseAsInterface' in frames or
+			'OutputPage::parseAsInterface' in frames or
+			('MediaWiki\\Message\\Message::parseText' in frames and
+				'MessageCache::parse' in frames)
+		)
+		assert row['interface'] and native_interface_path, row
 	for row in after_records:
 		assert any(all(entry[k] == row[k] for k in ('title', 'reason', 'revision'))
 			for entry in inputs), (row, inputs)
