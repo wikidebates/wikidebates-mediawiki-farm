@@ -708,6 +708,40 @@ try {
 		return [file_get_contents($path), fileinode($path), filemtime($path)];
 	};
 	$facts = $pairFacts($pairPath);
+	$handed = 0;
+	$lockPath = dirname($pairPath) . '/page.lock';
+	$tryExclusive = static function () use ($lockPath): bool {
+		$other = fopen($lockPath, 'r+');
+		try { return flock($other, LOCK_EX | LOCK_NB); }
+		finally { fclose($other); }
+	};
+	$handoff = static function () use (&$handed, $tryExclusive): bool {
+		check(!$tryExclusive(), 'Generation lock spans synchronous handoff');
+		$handed++;
+		return true;
+	};
+	check(!$pairStore->withInterlanguageGeneration('Pair', str_repeat('0', 32), $handoff) &&
+		!$pairStore->withInterlanguageGeneration('missing', $g, $handoff) &&
+		!$pairStore->withInterlanguageGeneration('Pair', 'bad', $handoff) && $handed === 0,
+		'Wrong, missing and malformed generation never call handoff');
+	$busy = fopen($lockPath, 'r+');
+	check(flock($busy, LOCK_EX | LOCK_NB), 'Disposable writer lock');
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null &&
+		!$pairStore->withInterlanguageGeneration('Pair', $g, $handoff) && $handed === 0,
+		'Busy reader refuses without waiting');
+	fclose($busy);
+	check($pairStore->withInterlanguageGeneration('Pair', $g, $handoff) && $handed === 1 &&
+		$tryExclusive(), 'Exact handoff releases generation lock');
+	try {
+		$pairStore->withInterlanguageGeneration('Pair', $g, static function (): never {
+			throw new LogicException('disposable handoff exception');
+		});
+		throw new RuntimeException('Handoff exception was swallowed');
+	} catch (LogicException $error) {
+		check($error->getMessage() === 'disposable handoff exception' && $tryExclusive(),
+			'Exception propagates and releases lock');
+	}
+	check($pairFacts($pairPath) === $facts, 'No original file change on handoff');
 	$shorter = new Store($dir, 'pair-candidate-wiki', 1, 16384);
 	check($shorter->prune(true) === 0 && $pairStore->prune(true) === 0 &&
 		$pairFacts($pairPath) === $facts, 'Cleanup preserves live candidate bytes and original deadline');
@@ -722,6 +756,8 @@ try {
 	file_put_contents($pairPath, $facts[0]);
 	touch($pairPath, $facts[2]);
 	$pairStore->invalidateIndirect('Pair');
+	check(!$pairStore->withInterlanguageGeneration('Pair', $g, $handoff) && $handed === 1,
+		'Indirect purge between admission and handoff refuses old generation');
 	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null &&
 		$pairFacts($pairPath) === $facts, 'Indirect invalidation fences exact new candidate without rewrite');
 	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $g, $pairBody, [],

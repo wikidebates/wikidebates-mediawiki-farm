@@ -241,11 +241,35 @@ class Store {
 		$lock = @fopen($dir . '/page.lock', 'r');
 		if (!$lock) { return null; }
 		try {
-			if (!@flock($lock, LOCK_SH)) { return null; }
+			if (!@flock($lock, LOCK_SH | LOCK_NB)) { return null; }
 			$generation = @file_get_contents($dir . '/generation');
 			if (!is_string($generation) || !preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return null; }
 			$entry = $this->decode(self::variantPath($dir, $variant, $identity));
 			return $this->validInterlanguageEntry($entry, $generation, $identity, $variant) ? $entry : null;
+		} finally { fclose($lock); }
+	}
+
+	/**
+	 * Final synchronous handoff of an already authenticated, independently
+	 * admitted interlanguage candidate. Recheck only its exact write
+	 * generation under a nonblocking shared lock. No payload decoding,
+	 * SQL, network, write, generation initialization or new authority.
+	 * The trusted consumer must complete all those checks BEFORE calling
+	 * this method, retain its visibility fences through the callback, and
+	 * never acquire another Store lock or run DB work in the callback.
+	 * A callback exception propagates: it may have already emitted bytes.
+	 */
+	public function withInterlanguageGeneration(string $page, string $generation, callable $handoff): bool {
+		if (!preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return false; }
+		$dir = $this->pageDirectory($page, false);
+		$lock = @fopen($dir . '/page.lock', 'r');
+		if (!$lock) { return false; }
+		try {
+			if (!@flock($lock, LOCK_SH | LOCK_NB) ||
+				@file_get_contents($dir . '/generation') !== $generation) {
+				return false;
+			}
+			return $handoff() === true;
 		} finally { fclose($lock); }
 	}
 
