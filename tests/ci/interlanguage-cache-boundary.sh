@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "4203aeba9d19dc24d04c445414b0db801826d0af"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "060d28d463ab85b4f89c462d86578e1bc5fecfc5"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
@@ -45,6 +45,7 @@ if ( is_file( __DIR__ . '/boundary-read-denied' ) ) {
 $wgDebugLogGroups['ParserCache'] = __DIR__ . '/boundary-parser.log';
 require_once "$IP/extensions/Wikidebates/src/ArgumentGraph/GraphRenderCache.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php";
+require_once "$IP/extensions/Wikidebates/src/Reading/InterlanguageFinalOutputWitness.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/FileSecurityFence.php";
 require_once "$IP/extensions/Wikidebates/src/Reading/InterlanguageReplayFence.php";
 // The minimal Interlanguage lab does not load the full Core extension.
@@ -248,6 +249,47 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 			$witness::captureDirectInterlanguageSources( $copy, $out->getTitle(), $pair ) === null;
 		$pairProjection['local-sources-bad-property-refused'] =
 			$witness::captureDirectInterlanguageSources( $badProperty, $out->getTitle(), $pair ) === null;
+		// Track the selected OutputPage's exact original producer. This outer
+		// buffer is installed before OutputPage::output starts its own buffer.
+		// Observe the bytes AFTER native skin, WikiSEO and final-output hooks.
+		$final = new \MediaWiki\Extension\Wikidebates\Reading\InterlanguageFinalOutputWitness( $out, $pair );
+		$final->observe( $po );
+		$mixedFinal = new \MediaWiki\Extension\Wikidebates\Reading\InterlanguageFinalOutputWitness( $out, $pair );
+		$mixedFinal->observe( $po );
+		$mixedFinal->observe( $po );
+		$routes = $GLOBALS['wgWikiSeoInterlanguageArticleUrls'];
+		if ( $routes['en']['article'] !== 'http://127.0.0.1:18781/index.php?title=$1' ||
+			$routes['fr']['article'] !== 'http://127.0.0.1:18782/index.php?title=$1' ) {
+			throw new RuntimeException( 'Unexpected disposable canonical routes' );
+		}
+		$canonical = str_replace( '$1', wfUrlencode( $pair['title'] ), $routes['en']['article'] );
+		$peerUrl = str_replace( '$1', wfUrlencode( $pair['source']['title'] ), $routes['fr']['article'] );
+		$modePath = __DIR__ . '/boundary-final-output-mode';
+		$mode = is_file( $modePath ) ? trim( file_get_contents( $modePath ) ) : 'valid';
+		if ( !in_array( $mode, [ 'valid', 'late-html', 'late-metadata' ], true ) ) {
+			throw new RuntimeException( 'Unexpected final-output fixture mode' );
+		}
+		$finalState = (object)[ 'complete' => false, 'partial' => false, 'mode' => $mode ];
+		$out->setProperty( 'wd-ci-final-state', $finalState );
+		if ( !ob_start( static function ( $html, $phase ) use (
+			$final, $mixedFinal, $finalState, $canonical, $peerUrl
+		) {
+			if ( !( $phase & PHP_OUTPUT_HANDLER_FINAL ) ) {
+				$finalState->partial = true;
+				return $html;
+			}
+			$complete = $finalState->complete && !$finalState->partial && !( $phase & PHP_OUTPUT_HANDLER_CLEAN );
+			$witness = $complete ? $final->finish( $html, $canonical, $peerUrl ) : null;
+			file_put_contents( __DIR__ . '/boundary-final-output.json', json_encode( [
+				'complete' => $complete, 'mode' => $finalState->mode,
+				'body_sha256' => hash( 'sha256', $html ), 'witness' => $witness,
+				'mixed_refused' => $complete && $mixedFinal->finish( $html, $canonical, $peerUrl ) === null,
+				'single_use' => $complete && $final->finish( $html, $canonical, $peerUrl ) === null,
+			], JSON_THROW_ON_ERROR ) );
+			return $html;
+		} ) ) {
+			throw new RuntimeException( 'Disposable final buffer unavailable' );
+		}
 		$pairProjection['original-unchanged'] = $beforePair === $snapshot();
 		if ( in_array( false, $pairProjection, true ) ) {
 			throw new RuntimeException( 'Original pair projection control failed' );
@@ -380,6 +422,33 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 		'debug_suffixes' => $out->getProperty( 'wd-ci-debug-suffixes' ) ?? []
 	], JSON_THROW_ON_ERROR ) );
 	return true;
+};
+$wgHooks['AfterFinalPageOutput'][] = static function ( $out ): void {
+	$state = $out->getProperty( 'wd-ci-final-state' );
+	if ( $state === null ) { return; }
+	// Guard the late mutation controls identically to the original-pair lab.
+	if ( PHP_SAPI !== 'cli-server' || getenv( 'CI' ) !== 'true' ||
+		getenv( 'GITHUB_ACTIONS' ) !== 'true' || getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+		\MediaWiki\WikiMap\WikiMap::getCurrentWikiId() !== 'ill_ci_en' ||
+		$out->getTitle()?->getDBkey() !== 'WD_cache_boundary_producer_peer_old' ||
+		!is_file( __DIR__ . '/boundary-original-direct-pair.json' ) ) {
+		throw new RuntimeException( 'Wrong disposable final-output context' );
+	}
+	if ( $state->mode === 'late-html' ) {
+		// A genuine native final-output hook adds a conflicting language link.
+		// The witness must see these altered bytes, not BeforePageDisplay.
+		$html = ob_get_clean();
+		if ( !is_string( $html ) || substr_count( $html, '</head>' ) !== 1 ) {
+			throw new RuntimeException( 'Unexpected disposable final HTML' );
+		}
+		ob_start();
+		echo str_replace( '</head>',
+			'<link rel="alternate" hreflang="de" href="http://127.0.0.1:18783/index.php?title=Unexpected">' .
+			'</head>', $html );
+	} elseif ( $state->mode === 'late-metadata' ) {
+		$out->setProperty( 'interlanguage_pages', [ 'Unexpected' => true ] );
+	}
+	$state->complete = true;
 };
 PHP
 done
@@ -757,7 +826,7 @@ print('WD_INTERLANGUAGE_NATIVE_DEBUG_OBSERVER=PASS', flush=True)
 
 def observe(lang, name, skin):
 	directory = root / lang
-	for file in ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log', 'boundary-disk-input.log'):
+	for file in ('boundary-output.json', 'boundary-parser.log', 'boundary-parses.log', 'boundary-disk-input.log', 'boundary-final-output.json'):
 		(directory / file).unlink(missing_ok=True)
 	url = f'http://127.0.0.1:{ports[lang]}/index.php?' + urllib.parse.urlencode({
 		'title': name.replace('_', ' '), 'useskin': skin
@@ -792,6 +861,10 @@ def observe(lang, name, skin):
 	facts['disk_anchors'] = sorted(head.disk_anchors)
 	facts['content_hashes'] = head.content_hashes
 	facts['content_blocks'] = head.content_blocks
+	final_path = directory / 'boundary-final-output.json'
+	if final_path.is_file():
+		facts['final_output'] = json.loads(final_path.read_text())
+		assert facts['final_output']['body_sha256'] == hashlib.sha256(html.encode()).hexdigest(), facts['final_output']
 	return facts
 
 def sql(wiki, query):
@@ -2223,7 +2296,24 @@ try:
 			assert 'Public original local source' in ''.join(facts['content_blocks']), facts
 			captured_local_sources = row['pair_local_sources']
 			assert facts['final_links'] == ['fr:' + producer_name] and 'fr' in facts['hreflang'], facts
+			final = facts['final_output']
+			assert final['complete'] and final['mixed_refused'] and final['single_use'] and final['mode'] == 'valid', final
+			assert final['witness'] == {'body_sha256': final['body_sha256'],
+				'local_sources': row['pair_local_sources']}, (skin, final, facts['alternate_urls'])
+			assert facts['hreflang'] == ['en', 'fr'], facts['alternate_urls']
 		print('WD_INTERLANGUAGE_ORIGINAL_DIRECT_PAIR_PROJECTION=PASS', flush=True)
+		mode_path = root / 'en' / 'boundary-final-output-mode'
+		try:
+			for mode in ('late-html', 'late-metadata'):
+				mode_path.write_text(mode)
+				facts = observe('en', old_peer_name, 'vector')
+				final = facts['final_output']
+				assert final['complete'] and final['mode'] == mode and final['witness'] is None, final
+				assert final['mixed_refused'] and final['single_use'], final
+				assert facts['hreflang'] == (['de', 'en', 'fr'] if mode == 'late-html' else ['en', 'fr']), facts
+		finally:
+			mode_path.unlink(missing_ok=True)
+		print('WD_INTERLANGUAGE_FINAL_OUTPUT_WITNESS=PASS', flush=True)
 	finally:
 		projection_path.unlink()
 	# Check the actual original local manifest, not a reconstruction from a
