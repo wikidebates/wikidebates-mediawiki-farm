@@ -293,6 +293,69 @@ echo 'WD_LOCAL_VISIBILITY_RESULT ' . json_encode( [
 	'permission' => $permission,
 ], JSON_THROW_ON_ERROR ) . "\n";
 PHP
+# Exercise actual MediaWiki revision-deletion logic on one synthetic
+# historical revision. No direct mutation of revision flags or job drain.
+cat > "$config/fr/revdel-fixture.php" <<'PHP'
+<?php
+use MediaWiki\Context\RequestContext;
+use MediaWiki\MediaWikiServices;
+use MediaWiki\Revision\RevisionRecord;
+use MediaWiki\Title\Title;
+use MediaWiki\WikiMap\WikiMap;
+
+if ( PHP_SAPI !== 'cli' || getenv( 'CI' ) !== 'true' ||
+	getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+	getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+	WikiMap::getCurrentWikiId() !== 'ill_ci_fr' ) {
+	throw new RuntimeException( 'Wrong disposable RevDel context' );
+}
+$id = getenv( 'WD_CI_REVDEL_ID' );
+$action = getenv( 'WD_CI_REVDEL_ACTION' );
+if ( !ctype_digit( $id ) || (int)$id <= 0 ||
+	!in_array( $action, [ 'hide', 'show' ], true ) ) {
+	throw new RuntimeException( 'Invalid fixture revision operation' );
+}
+$id = (int)$id;
+$title = Title::makeTitleSafe( NS_MAIN, 'WD_cache_boundary_central' );
+$services = MediaWikiServices::getInstance();
+$db = $services->getConnectionProvider()->getPrimaryDatabase();
+$row = $db->selectRow(
+	[ 'p' => 'page', 'r' => 'revision' ],
+	[ 'p.page_latest', 'r.rev_deleted' ],
+	[ 'p.page_namespace' => NS_MAIN, 'p.page_title' => $title->getDBkey(), 'r.rev_id' => $id ],
+	__METHOD__, [],
+	[ 'r' => [ 'JOIN', 'r.rev_page = p.page_id' ] ]
+);
+$expected = $action === 'hide' ? 0 : RevisionRecord::DELETED_TEXT;
+if ( !$row || (int)$row->page_latest === $id || (int)$row->rev_deleted !== $expected ) {
+	throw new RuntimeException( 'Not the expected historical fixture revision' );
+}
+$user = $services->getUserFactory()->newFromName( 'Admin' );
+if ( !$user || !$user->isRegistered() || !$services->getPermissionManager()->userHasRight( $user, 'deleterevision' ) ) {
+	throw new RuntimeException( 'Missing disposable revision-deletion right' );
+}
+$context = RequestContext::getMain();
+$context->setUser( $user );
+$context->setTitle( $title );
+$list = RevisionDeleter::createList( 'revision', $context, $title, [ $id ] );
+$status = $list->setVisibility( [
+	'value' => [
+		RevisionRecord::DELETED_TEXT => $action === 'hide' ? 1 : 0,
+		RevisionRecord::DELETED_COMMENT => -1,
+		RevisionRecord::DELETED_USER => -1,
+		RevisionRecord::DELETED_RESTRICTED => -1,
+	],
+	'comment' => 'Disposable historical source visibility',
+	'tags' => [],
+] );
+if ( !$status->isGood() || $status->successCount !== 1 ) {
+	throw new RuntimeException( 'Native revision deletion did not succeed' );
+}
+echo "WD_NATIVE_REVDEL=PASS\n";
+PHP
+# Grant the already installed synthetic Admin only the fixture right
+# needed for the native operation. No production config is involved.
+printf '\n$wgGroupPermissions["sysop"]["deleterevision"] = true;\n' >> "$config/fr/LocalSettings.php"
 # Independent HTTP processes, no fabricated proof, no cache admission change.
 export WD_BOUNDARY_CONFIG="$config"
 python3 - <<'PY'
@@ -739,5 +802,72 @@ print('WD_INTERLANGUAGE_VISIBILITY_BOUNDARY ' + json.dumps({
 	'cross_wiki_admission_authorized': False,
 }, separators=(',', ':')), flush=True)
 print('WD_INTERLANGUAGE_VISIBILITY_BOUNDARY=PASS', flush=True)
+# A current-page visibility observation cannot authorize a historical
+# source revision. Make the previously observed source historical while
+# preserving the mapping, then hide its text using native RevDel.
+source_revision = central_public['revision']
+subprocess.run([
+	'php', 'maintenance/run.php', 'edit', '--user', 'Admin',
+	'--summary', 'Disposable new source revision', 'WD cache boundary central'
+], input='French source new revision [[en:WD cache boundary replacement]]\n', text=True,
+	env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True)
+live_public = visibility('fr')
+assert live_public['state'] == 'observed-public' and live_public['revision'] != source_revision, live_public
+assert live_public['pageid'] == central_public['pageid']
+assert inspect('replacement') == mapping_before_visibility
+historical_query = (
+	'SELECT rev_deleted FROM revision WHERE rev_id=' + str(source_revision) +
+	' AND rev_page=' + str(live_public['pageid'])
+)
+assert sql('fr', historical_query) == '0'
+
+def revdel(action):
+	result = subprocess.run(
+		['php', 'maintenance/run.php', 'eval'],
+		input="require getenv('WD_CI_REVDEL_FILE');\n", text=True,
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php'),
+			WD_CI_REVDEL_FILE=str(root / 'fr' / 'revdel-fixture.php'),
+			WD_CI_REVDEL_ACTION=action, WD_CI_REVDEL_ID=str(source_revision)),
+		capture_output=True, timeout=30)
+	assert result.returncode == 0 and 'WD_NATIVE_REVDEL=PASS' in result.stdout, (action, result.stdout, result.stderr)
+
+revdel('hide')
+try:
+	assert sql('fr', historical_query) == '1', 'Native RevDel did not hide historical text'
+	assert visibility('fr') == live_public, 'Latest public revision unexpectedly changed'
+	assert inspect('replacement') == mapping_before_visibility, 'Mapping changed on historical RevDel'
+finally:
+	revdel('show')
+assert sql('fr', historical_query) == '0'
+assert visibility('fr') == live_public
+assert inspect('replacement') == mapping_before_visibility
+print('WD_INTERLANGUAGE_HISTORICAL_REVOCATION ' + json.dumps({
+	'native_revdel': True, 'historical_source_hidden_then_restored': True,
+	'latest_public_observation_unchanged': True, 'mapping_unchanged': True,
+	'original_producer_revision_witness_available': False,
+	'cross_wiki_admission_authorized': False,
+}, separators=(',', ':')), flush=True)
+print('WD_INTERLANGUAGE_HISTORICAL_REVOCATION=PASS', flush=True)
+
+# The fresh resolver must track the actual source page identity and title,
+# not a historical title. Do not drain remote purge jobs.
+new_title = 'WD cache boundary moved'
+subprocess.run([
+	'php', 'maintenance/run.php', 'moveBatch', '--u', 'Admin', '--noredirects'
+], input='WD cache boundary central|' + new_title + '\n', text=True,
+	env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True)
+moved = inspect('replacement')
+assert moved['state'] == 'native' and moved['central']['pageid'] == live_public['pageid'], moved
+assert moved['central']['title'] == 'WD_cache_boundary_moved', moved
+assert moved['centralTitle'].replace(' ', '_') == 'WD_cache_boundary_moved', moved
+assert visibility('fr')['state'] == 'refused', 'Old source title still admitted'
+subprocess.run([
+	'php', 'maintenance/run.php', 'deleteBatch', '--u', 'Admin'
+], input=new_title + '\n', text=True,
+	env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True)
+assert sql('fr', 'SELECT COUNT(*) FROM page WHERE page_id=' + str(live_public['pageid'])) == '0'
+assert inspect('replacement') == {'state': 'no-match'}
+assert visibility('en') == dependent_public
+print('WD_INTERLANGUAGE_SOURCE_LIFECYCLE=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
 PY
