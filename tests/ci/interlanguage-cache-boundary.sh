@@ -55,7 +55,7 @@ require_once "$IP/extensions/Wikidebates/src/Reading/InterlanguageReplayFence.ph
 // The minimal Interlanguage lab does not load the full Core extension.
 // Register its EXACT handler, not a substitute guard, in both runtimes.
 $wgWikidebatesInterlanguageReplayFence = false;
-if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
+if ( in_array( $wgDBname, [ 'ill_ci_fr', 'ill_ci_en' ], true ) && is_file( __DIR__ . '/boundary-full-core' ) ) {
 	if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
 		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
 		!in_array( PHP_SAPI, [ 'cli', 'cli-server' ], true ) ) {
@@ -66,7 +66,7 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 	// Same explicit synthetic administrative review as the existing native
 	// Core HTTP fixture. Never manufacture a ParserOutput stamp or graph row.
 	$wgWikidebatesNativeGraphReadReview = [
-		'language' => 'en', 'campaign_id' => str_repeat( 'd', 32 ),
+		'language' => $wgLanguageCode, 'campaign_id' => str_repeat( 'd', 32 ),
 		'database_sha256' => str_repeat( 'b', 64 ), 'capture_sha256' => str_repeat( 'c', 64 ),
 		'producer_runtime_sha256' => str_repeat( 'd', 64 ), 'maintenance_runtime_sha256' => str_repeat( 'e', 64 ),
 		'review_sha256' => str_repeat( 'f', 64 ), 'web_deployment_sha256' => str_repeat( 'a', 64 ),
@@ -85,6 +85,7 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 	$wgMinervaFileCacheDirectory = __DIR__ . '/boundary-ordinary-graph-cache';
 	$wgMinervaFileCacheEpoch = '1';
 	$wgMinervaFileCacheMaxBytes = 8388608;
+	$wgMinervaFileCacheDebugHeaders = true;
 	$wgWikidebatesNativeGraphParentFileRetention = true;
 	$wgWikidebatesNativeGraphFileReplayReview = [ 'security_epoch' => str_repeat( 'd', 64 ), 'legacy_sources' => [] ];
 	$wgWikidebatesNativeGraphIndirectFileRetention = str_repeat( 'd', 64 );
@@ -129,8 +130,15 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 	$wgFileCacheDirectory = __DIR__ . '/boundary-native-file-cache';
 	$wgDefaultSkin = 'vector';
 	$wgMFAutodetectMobileView = true;
-	require_once "$IP/tests/ci/interlanguage-real-graph-store.php";
-	$wgHooks['BeforeInitialize'][] = 'wdTestRealGraphStoreStart';
+	if ( $wgDBname === 'ill_ci_en' ) {
+		require_once "$IP/tests/ci/interlanguage-real-graph-store.php";
+		$wgHooks['BeforeInitialize'][] = 'wdTestRealGraphStoreStart';
+	} else {
+		// Native central output uses its ordinary local source witness.
+		// No dependent pair config, no private source client, no forged proof.
+		$wgMinervaFileCacheTTL = 0;
+		$wgWikidebatesNativeGraphIndependentFileDeadline = str_repeat( 'd', 64 );
+	}
 	// Genuine native veto, independent of the old manual scope fixture.
 	$wgHooks['BeforePageDisplay'][] = static function ( $out ) {
 		if ( is_file( __DIR__ . '/boundary-pair-publication-veto' ) &&
@@ -998,8 +1006,8 @@ def boundary_request(lang, name, skin, native_graph=False):
 	params = {'title': name.replace('_', ' ')}
 	headers = {}
 	if native_graph:
-		assert lang == 'en' and skin in ('vector', 'minerva')
-		headers = {'Accept-Language': 'en', 'User-Agent': (
+		assert lang in ('fr', 'en') and skin in ('vector', 'minerva')
+		headers = {'Accept-Language': lang, 'User-Agent': (
 			'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36'
 			if skin == 'minerva' else
 			'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36'
@@ -3378,6 +3386,94 @@ try:
 		standard_flag.unlink(missing_ok=True)
 		profile_review.unlink(missing_ok=True)
 		publication_veto.unlink(missing_ok=True)
+
+	# Exercise the central role with full Core AFTER the dependent tests.
+	# Explicit native links in the local ParserOutput are not foreign DB
+	# payloads. Do not force them through the dependent positive-pair format.
+	# Supplemental additions from the actual central LanguageLinks hook must
+	# still prevent ordinary V3 publication; no blanket module exemption.
+	fr_root = root / 'fr'
+	fr_full = fr_root / 'boundary-full-core'
+	for cache_name in ('boundary-ordinary-graph-cache', 'boundary-native-file-cache',
+		'boundary-reading-cache'):
+		(fr_root / cache_name).mkdir(mode=0o700, exist_ok=True)
+	fr_full.touch()
+	fr_standard = fr_root / 'boundary-standard-pair'
+	fr_standard.touch()
+	try:
+		subprocess.run(['php', 'maintenance/run.php', 'update', '--quick'],
+			env=dict(os.environ, MW_CONFIG_FILE=str(fr_root / 'LocalSettings.php')),
+			check=True, timeout=120)
+		assert pair_eval('fr', r"\MediaWiki\Registration\ExtensionRegistry::getInstance()->isLoaded( 'Interlanguage' ) && \MediaWiki\Registration\ExtensionRegistry::getInstance()->isLoaded( 'Wikidebates' ) && \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphRenderCache::enabled()") is True
+		assert pair_eval('fr', r"\MediaWiki\Extension\Wikidebates\Reading\FileSecurityFence::rotate( \MediaWiki\MediaWikiServices::getInstance()->getMainConfig()->get('MinervaFileCacheDirectory'), 'ill_ci_fr', null, str_repeat('d', 64) )") is True
+		assert pair_eval('fr', r"(function () { \MediaWiki\Extension\Wikidebates\Reading\ReviewedCacheCoverage::verifyRelease(); return true; })()") is True
+		fr_store = fr_root / 'boundary-ordinary-graph-cache'
+		def central_files(subject):
+			digest = hashlib.sha256(subject.encode()).hexdigest()
+			return {str(path): (path.stat().st_ino, path.stat().st_mtime_ns,
+				hashlib.sha256(path.read_bytes()).hexdigest())
+				for path in fr_store.glob('*/' + digest[:2] + '/' + digest + '/*.reviewed.cache')}
+		def central_http(subject, skin, expected):
+			body, http = boundary_http('fr', subject, skin, native_graph=True)
+			assert http['status'] == 200 and http['cache_control'] == ['private, no-store, max-age=0'], http
+			assert http['diagnostic'] == expected, (subject, skin, http)
+			assert b'WD central public fixture' in body
+			if expected == 'HIT':
+				log = fr_root / 'boundary-parses.log'
+				assert not log.exists() or not any(json.loads(line)['title'] == subject
+					for line in log.read_text().splitlines()), 'Central HIT parsed subject'
+			return body
+		fr_subjects = {
+			'WD_cache_boundary_fr_native_none': '',
+			'WD_cache_boundary_fr_native_one': '[[en:WD central native peer]]',
+			'WD_cache_boundary_fr_native_multiple': '[[en:WD central native peer]][[de:WD central native peer]]',
+		}
+		fr_originals = {}
+		for subject, links in fr_subjects.items():
+			edit_disk('fr', subject, 'WD central public fixture\n\n== Summary ==\nText\n\n== Parent debates ==\n' + links)
+			assert not central_files(subject)
+			for skin in ('vector', 'minerva'):
+				central_http(subject, skin, 'MISS')
+				facts = json.loads((fr_root / 'boundary-output.json').read_text())
+				assert len(facts['outputs']) == 1 and facts['outputs'][0]['output_boundary'] is True, facts
+				assert not facts['outputs'][0]['module'], facts
+			original = central_files(subject)
+			assert len(original) == 2, original
+			for path in original:
+				entry = json.loads(gzip.decompress(pathlib.Path(path).read_bytes()))
+				assert entry['identity']['format'] == 'WikidebatesReviewedGraphHTML-1', entry['identity']
+				assert entry['retention']['version'] == 3 and entry['expires'] > entry['publication_source_expires'], subject
+				assert entry['reviewed_proof']['stamp']['epoch'] is None, subject
+			for skin in ('vector', 'minerva'):
+				central_http(subject, skin, 'HIT')
+			assert central_files(subject) == original
+			fr_originals[subject] = original
+		print('WD_INTERLANGUAGE_CENTRAL_NATIVE_DURABLE=PASS', flush=True)
+		# This is a deliberately different source: a real central supplemental
+		# row added in the disposable DB, not a native link in ParserOutput.
+		supplemental = 'WD_cache_boundary_fr_supplemental'
+		edit_disk('fr', supplemental, 'WD central public fixture supplemental')
+		pid = int(sql('fr', "SELECT page_id FROM page WHERE page_namespace=0 AND page_title='" + supplemental + "'"))
+		assert pid > 0
+		sql('fr', "INSERT INTO interlanguage_links (ill_from,ill_lang,ill_title) VALUES (" +
+			str(pid) + ",'en','WD central supplemental peer')")
+		try:
+			for skin in ('vector', 'minerva'):
+				body, http = boundary_http('fr', supplemental, skin, native_graph=True)
+				assert http['status'] == 200 and http['diagnostic'] != 'HIT', http
+				facts = json.loads((fr_root / 'boundary-output.json').read_text())
+				assert len(facts['outputs']) == 1 and facts['outputs'][0]['links'] == [] and facts['outputs'][0]['output_boundary'] is False, facts
+			for path in central_files(supplemental):
+				entry = json.loads(gzip.decompress(pathlib.Path(path).read_bytes()))
+				assert 'retention' not in entry and 'publication_source_expires' not in entry, 'Unwitnessed supplemental output acquired durable seal'
+			for subject, original in fr_originals.items():
+				assert central_files(subject) == original
+			print('WD_INTERLANGUAGE_CENTRAL_SUPPLEMENTAL_REFUSAL=PASS', flush=True)
+		finally:
+			sql('fr', 'DELETE FROM interlanguage_links WHERE ill_from=' + str(pid))
+	finally:
+		fr_standard.unlink(missing_ok=True)
+		fr_full.unlink(missing_ok=True)
 finally:
 	# Bounded fixed diagnostic codes, never raw request/response or logs.
 	php_log = private_root / 'php.log'
