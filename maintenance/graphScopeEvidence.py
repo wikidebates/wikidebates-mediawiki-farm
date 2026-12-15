@@ -108,9 +108,9 @@ def invalid_constant(_):
 	raise Refused("RECEIPT_JSON")
 
 
-def json_record(fd, name):
+def json_record(fd, name, maximum=MAX_JSON):
 	try:
-		record = json.loads(read_private(fd, name, MAX_JSON).decode("utf-8"),
+		record = json.loads(read_private(fd, name, maximum).decode("utf-8"),
 			object_pairs_hook=unique_object, parse_constant=invalid_constant)
 	except Refused:
 		raise
