@@ -15,7 +15,7 @@ php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
 test "$(git hash-object "$root/extensions/MinervaFileCache/src/Store.php")" = "3c30abcec399bd37b0c0d02fe74b752af077a66e"
 php -l "$root/extensions/MinervaFileCache/src/Store.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "2d848335962a8098daa5ffb650cfa96a3b76d93e"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "eeddb6e1ff8a7867eda3ac8bfc94deacc07ae0e6"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -198,7 +198,54 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 			}
 		}
 	}
+	$pairProjection = null;
+	$pairFile = __DIR__ . '/boundary-original-direct-pair.json';
+	if ( $name === 'WD_cache_boundary_producer_peer_old' && is_file( $pairFile ) ) {
+		if ( PHP_SAPI !== 'cli-server' || getenv( 'CI' ) !== 'true' ||
+			getenv( 'GITHUB_ACTIONS' ) !== 'true' || getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+			\MediaWiki\WikiMap\WikiMap::getCurrentWikiId() !== 'ill_ci_en' || $original !== null || $rows !== [] ) {
+			throw new RuntimeException( 'Wrong disposable original projection context' );
+		}
+		$pair = json_decode( file_get_contents( $pairFile ), true, 16, JSON_THROW_ON_ERROR );
+		$matches = static fn ( $p, $v ) => InterlanguageDirectPairObservation::matchesOriginalProjection(
+			$p, $out->getTitle(), $v
+		);
+		$snapshot = static fn () => [
+			$po->getPageProperties(), $po->getExtensionData( InterlanguageExtension::ORIGIN_DATA ),
+			$po->getExtensionData( InterlanguageExtension::ORIGIN_UI_DATA ), $po->getModules(),
+			$po->getLanguageLinks(), hash( 'sha256', $po->getRawText() ),
+		];
+		$beforePair = $snapshot();
+		$badSource = $pair;
+		$badSource['source']['pageid']++;
+		$badTitle = $pair;
+		$badTitle['source']['title'] .= '_changed';
+		$wrongRevision = $pair;
+		$wrongRevision['revision']++;
+		$foreignRevision = $pair;
+		$foreignRevision['source']['revision']++;
+		$copy = clone $po;
+		$copy->appendExtensionData( InterlanguageExtension::ORIGIN_DATA, 'magic' );
+		$badProperty = clone $po;
+		$badProperty->setPageProperty( 'wikirouge-langlinks', 'fixture-inconsistent' );
+		$pairProjection = [
+			'original' => $matches( $po, $pair ),
+			'wrong-source-id-refused' => !$matches( $po, $badSource ),
+			'wrong-source-title-refused' => !$matches( $po, $badTitle ),
+			'wrong-local-revision-refused' => !$matches( $po, $wrongRevision ),
+			'wrong-wiki-refused' => !$matches( $po, array_replace( $pair, [ 'wiki' => 'other' ] ) ),
+			'mixed-origin-refused' => !$matches( $copy, $pair ),
+			'changed-property-refused' => !$matches( $badProperty, $pair ),
+			'foreign-revision-not-attested' => $matches( $po, $foreignRevision ),
+			'ordinary-capture-still-refuses' => $witness::capture( $po ) === null,
+		];
+		$pairProjection['original-unchanged'] = $beforePair === $snapshot();
+		if ( in_array( false, $pairProjection, true ) ) {
+			throw new RuntimeException( 'Original pair projection control failed' );
+		}
+	}
 	$rows[] = [
+		'pair_projection' => $pairProjection,
 		'origin' => $origin,
 		'ui_binding' => $bindingTokens,
 		'ui_binding_state' => $bindingState,
@@ -2117,6 +2164,23 @@ try:
 	rotate_pair('fr')
 	assert transport_case('valid') == replacement_peer
 	assert transport_case('store') == replacement_peer
+	# The authenticated observation is not a lease on the following HTTP
+	# request. Test projection correspondence only, never replay authority.
+	projection_path = root / 'en' / 'boundary-original-direct-pair.json'
+	fd = os.open(projection_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+	with os.fdopen(fd, 'w') as stream:
+		json.dump(replacement_peer, stream)
+	try:
+		for skin in ('vector', 'minerva'):
+			facts = observe('en', old_peer_name, skin)
+			row, = facts['outputs']
+			assert row['pair_projection'] and all(row['pair_projection'].values()), facts
+			assert row['ui_binding_state'] == 'native' and row['revision'] == replacement_peer['revision'], facts
+			assert row['capture'] is False and row['output_boundary'] is False, facts
+			assert facts['final_links'] == ['fr:' + producer_name] and 'fr' in facts['hreflang'], facts
+		print('WD_INTERLANGUAGE_ORIGINAL_DIRECT_PAIR_PROJECTION=PASS', flush=True)
+	finally:
+		projection_path.unlink()
 	assert_local_markers()
 finally:
 	key_path.unlink()
