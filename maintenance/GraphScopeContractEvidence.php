@@ -127,7 +127,7 @@ final class GraphScopeContractEvidence {
 		}
 		self::require( count( $rows ) === 5 );
 		$instance = $db->query( 'SELECT DATABASE() AS db,CURRENT_USER() AS account,@@hostname AS host,' .
-			'@@port AS port,@@socket AS socket,@@server_id AS server_id', __METHOD__ )->fetchRow();
+			'@@port AS port,@@socket AS socket,@@server_id AS server_id', __METHOD__ )->fetchObject();
 		self::require( is_object( $instance ) || is_array( $instance ) );
 		$instance = (array)$instance;
 		self::require( array_keys( $instance ) === [ 'db', 'account', 'host', 'port', 'socket', 'server_id' ] &&
@@ -139,6 +139,7 @@ final class GraphScopeContractEvidence {
 		self::require( self::configured() === $first &&
 			GraphDependencyMutationGuard::identitySource( $db ) === $identity &&
 			GraphChangeJournal::epoch( $db ) === $epoch && !GraphChangeJournal::pending( $db, 1 ) &&
+			GraphChangeJournal::matchesFence( $db, $contract, time() + 10 ) &&
 			GraphReadReview::currentEpochMatches( $contract, $epoch, time() + 10 ) && !$db->trxLevel() );
 		return $first + [
 			'format' => 'graph-scope-observation-v1',

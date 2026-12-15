@@ -241,3 +241,48 @@ durability boundary prevents the corresponding receipt/acknowledgement.
 The journal adapter must not acknowledge an error or retry a claimed
 replacement; the tests include a response lost after the real rename
 and a failure to sync the live file/directory before receipt publication.
+
+## Native contract and runtime evidence
+
+`GraphScopeContractEvidence.php` is a private callable library, not a
+public endpoint or installed maintenance command. Its CLI-only derivation
+calls the actual staged, independently reviewed Core
+GraphReadReview::readerContract(), including native PHP serialization.
+It reports the canonical ASCII descriptor digest and resulting exact
+contract without loading a new review into MediaWiki. The trusted caller
+must verify the loaded candidate source and descriptor; this calculation
+is not review or permission.
+
+The observation method uses actual configured reader/scope functions,
+a clean autocommit primary, the native restricted identity relation,
+the complete five-table physical identity set, a hashed database
+instance, epoch, pending journal and global fence (including an
+independent primary recheck). It refuses direct/unreviewed identity
+access, malformed scope values, an incompatible legacy pilot,
+dirty/expired fences, extra/missing identities or unexpected
+publication rows. It returns private scalar evidence only. No repair,
+OPcache operation, configuration change or network handler is added.
+
+`graphScopeObservation.py` checks exact descriptors and identity
+reviews, SAPI labels, actual literal/enabled equality and matching
+physical instance, table IDs and epoch. The conservative provisional
+freshness window is 20 seconds; slower or changing observations refuse,
+rather than treating a cached diagnostic as current. A fresh native
+dependency status is bracketed by matching authenticated SAPI pairs:
+the native status does not carry an independent epoch or timestamp.
+The trusted adapter records its actual call completion time and
+language; no assertion supplied by MCP can stand in for that command.
+Both independent seals must be current. A predecessor which was
+disabled stays disabled; a stale literal does not prove a prior opt-in.
+The historic predecessor witness must be authenticated and bound by
+the common approved plan before recovery.
+
+The PHP tests execute the actual pinned Core contract/configuration
+methods with synthetic MediaWiki service/database fixtures, and the
+Python tests cover paired observations and seal brackets. The existing
+mandatory baseline fetches only the exact public Core gitlink for these
+PHP tests when the relevant PHP sources change; no new workflow or
+full deployment campaign is required. Native SQL execution, a real FPM
+worker, source attestation, authenticated transport, staged/installed
+hook integration, binding the predecessor witness to the common
+authorization, and narrow OPcache invalidation are still required.

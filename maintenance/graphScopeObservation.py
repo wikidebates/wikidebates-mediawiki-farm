@@ -4,7 +4,7 @@ No HTTP endpoint, transport, configuration mutation, or approval. A
 trusted adapter supplies the actual authenticated CLI and FPM results,
 staged derivation and native dependency status; these are not MCP input.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from graphScopeContinuity import LANGUAGES, require, valid_hex
 from graphScopeRecovery import Observation
@@ -83,7 +83,8 @@ def seal_current(status):
 	if type(status) is not dict or type(status.get("seal")) is not dict:
 		return False
 	seal = status["seal"]
-	return (status.get("format") == "dependency-observation-v1" and
+	return (status.get("event") == "dependency-observation" and
+		status.get("format") == "dependency-observation-v1" and
 		status.get("action") == "status" and status.get("authoritative") is False and
 		status.get("coverage_certified") is False and status.get("readers_enabled") is False and
 		status.get("ready") is True and status.get("generation_matches_observed") is True and
@@ -94,14 +95,45 @@ def seal_current(status):
 		seal.get("audit_parked") is False and seal.get("binding_available") is True)
 
 
-def preserved_opt_in(before, next_derivation, *, lang, previous_review, next_review):
+@dataclass(frozen=True)
+class SealWitness:
+	witness: ScopeWitness = field(repr=False)
+	observed_at: int
+	current: bool
+
+
+def fresh(witness, now):
+	return (isinstance(witness, ScopeWitness) and type(now) is int and
+		type(witness.observed_at) is int and 0 <= now - witness.observed_at <= MAX_AGE)
+
+
+def same_witness(first, second):
+	return (isinstance(first, ScopeWitness) and isinstance(second, ScopeWitness) and
+		replace(first, observed_at=0) == replace(second, observed_at=0))
+
+
+def bracket_seal(before, status, after, *, observed_at, now):
+	"""Bind a native status call between authenticated same-epoch SAPI pairs.
+
+	The native report has no independent epoch or timestamp field. The
+	trusted adapter records completion time of the exact status command
+	for this language under the same locks, and re-observes both SAPIs.
+	No receipt cached from a prior invocation can establish this witness.
+	"""
+	require(fresh(before, now) and fresh(after, now) and same_witness(before, after) and
+		type(observed_at) is int and before.observed_at <= observed_at <= after.observed_at,
+		"SCOPE_SEAL_BRACKET")
+	return SealWitness(after, observed_at, seal_current(status))
+
+
+def preserved_opt_in(before, next_derivation, *, lang, previous_review, next_review, now):
 	"""Return a classification and the native derived successor contract.
 
 	Disabled stays disabled. A stale literal is not proof of opt-in at
 	the predecessor. This checks only observation/derivation; callers
 	still verify lineage, exact configuration and review/approval.
 	"""
-	require(isinstance(before, ScopeWitness) and before.language == lang and
+	require(fresh(before, now) and before.language == lang and
 		before.descriptor_sha256 == previous_review, "SCOPE_PREDECESSOR")
 	contract = derived_contract(next_derivation, lang, next_review)
 	if before.scope_value is False and not before.scope_enabled:
@@ -112,24 +144,36 @@ def preserved_opt_in(before, next_derivation, *, lang, previous_review, next_rev
 
 
 def recovery_observation(*, plan, installed, operation_digest, journal_operation_digest,
-		authorized, review_matches, witness, expected_review, predecessor_witness,
-		statuses, live_configuration):
+		authorized, review_matches, witness, expected_reviews, predecessor_witness,
+		seals, live_configuration, now):
 	"""Project the verified actual SAPI pair into the existing reducer.
 
-	The adapter supplies freshly observed native status for *both* wikis
+	The adapter supplies freshly bracketed native status for *both* wikis
 	under the same locks, authenticated journal and consent, and fresh
-	actual review/installation checks. Do not expose this as a user input.
+	actual review/installation checks. The historic predecessor witness
+	must be bound by the approved plan. These are not user inputs.
 	"""
-	require(isinstance(witness, ScopeWitness) and isinstance(predecessor_witness, ScopeWitness) and
+	require(type(expected_reviews) is dict and set(expected_reviews) == set(LANGUAGES) and
+		all(valid_hex(value) for value in expected_reviews.values()), "SCOPE_EXPECTED_BINDING")
+	require(fresh(witness, now) and isinstance(predecessor_witness, ScopeWitness) and
 		witness.language == predecessor_witness.language == plan.language and
-		witness.descriptor_sha256 == expected_review and witness.contract == plan.reviewed_contract and
+		witness.descriptor_sha256 == expected_reviews[plan.language] and
+		witness.contract == plan.reviewed_contract and
 		predecessor_witness.contract == plan.previous_contract and predecessor_witness.scope_enabled is True and
 		predecessor_witness.scope_value == plan.previous_contract and
 		(witness.identity_review, witness.physical_sha256, witness.instance_sha256) ==
 		(predecessor_witness.identity_review, predecessor_witness.physical_sha256,
 			predecessor_witness.instance_sha256), "SCOPE_RUNTIME_BINDING")
-	require(type(statuses) is dict and set(statuses) == set(LANGUAGES), "SCOPE_NATIVE_STATUS")
+	require(type(seals) is dict and set(seals) == set(LANGUAGES), "SCOPE_NATIVE_STATUS")
+	for lang in LANGUAGES:
+		seal = seals[lang]
+		require(isinstance(seal, SealWitness) and fresh(seal.witness, now) and
+			type(seal.observed_at) is int and 0 <= now - seal.observed_at <= MAX_AGE and
+			seal.observed_at <= seal.witness.observed_at and
+			seal.witness.language == lang and seal.witness.descriptor_sha256 == expected_reviews[lang],
+			"SCOPE_NATIVE_STATUS")
+	require(same_witness(seals[plan.language].witness, witness), "SCOPE_NATIVE_STATUS")
 	return Observation(installed, operation_digest, journal_operation_digest, authorized,
-		review_matches, all(seal_current(statuses[lang]) for lang in LANGUAGES),
+		review_matches, all(seals[lang].current is True for lang in LANGUAGES),
 		witness.contract, witness.contract, witness.scope_value, witness.scope_value,
 		live_configuration)
