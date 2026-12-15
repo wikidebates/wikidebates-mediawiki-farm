@@ -2504,7 +2504,7 @@ http {{
 		assert stat.S_ISSOCK(path.stat().st_mode)
 		path.chmod(0o600)
 		assert proc.poll() is None
-	start([shutil.which('php-fpm8.4') or '/usr/sbin/php-fpm8.4', '-F', '-y', str(fpm)],
+	start([os.environ['WD_CI_PRIVATE_FPM'], '-F', '-y', str(fpm)],
 		fpm_socket, 'fpm-start.log')
 	start([shutil.which('nginx') or '/usr/sbin/nginx', '-p', str(private_root) + '/', '-c', str(nginx)],
 		http_socket, 'nginx-start.log')

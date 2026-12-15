@@ -84,9 +84,9 @@
 					}
 				},
 				{
-					"name": "Install disposable private source FPM and Unix HTTP gateway",
+					"name": "Verify setup-php FPM and provision disposable Unix HTTP gateway",
 					"if": "env.WD_INTERLANGUAGE_CACHE_BOUNDARY == '1'",
-					"run": "set -euo pipefail\nsudo apt-get update -qq\nsudo apt-get install -y --no-install-recommends nginx php8.4-fpm\n/usr/sbin/php-fpm8.4 -v\n/usr/sbin/nginx -v"
+					"run": "set -euo pipefail\n# setup-php's PHP builder includes FPM. The newer PHP package need\n# not exist in Ubuntu's apt catalog. Never replace the reviewed PHP\n# runtime with the distro's older PHP version.\nfpm=/usr/sbin/php-fpm8.4\nif [[ ! -x \"$fpm\" ]]; then\n\tfpm=/usr/sbin/php-fpm\nfi\ntest -x \"$fpm\"\n\"$fpm\" -v | tee /tmp/wd-ci-fpm-version\ngrep -Eq '^PHP 8\\.4\\.[0-9]+ \\(fpm-fcgi\\)' /tmp/wd-ci-fpm-version\n# Require matching CLI/FPM versions, not just the same major version.\ntest \"$(php -r 'echo PHP_VERSION;')\" = \"$(awk '/^PHP / {print $2; exit}' /tmp/wd-ci-fpm-version)\"\nif [[ ! -x /usr/sbin/nginx ]]; then\n\tsudo apt-get update -qq\n\tsudo apt-get install -y --no-install-recommends nginx\nfi\n/usr/sbin/nginx -v\nprintf 'WD_CI_PRIVATE_FPM=%s\\n' \"$fpm\" >> \"$GITHUB_ENV\""
 				},
 				{
 					"name": "Install the farm's pinned Composer dependencies",
