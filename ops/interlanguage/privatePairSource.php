@@ -1,6 +1,6 @@
 <?php
 /**
- * Draft private FR source entrypoint, NOT a public MediaWiki route.
+ * Private FR source entrypoint, NOT a public MediaWiki route.
  * Provision a reviewed COPY outside the installation/document root and
  * set WD_INTERLANGUAGE_SOURCE_CONFIG only in its dedicated FPM pool.
  * A fixed local gateway must enforce the route, method, request length,
@@ -170,32 +170,6 @@ try {
 	// challenge. Ordinary negative observation is not an incident.
 	if ( $wdPairPhase !== 'refused' ) {
 		error_log( 'WD_PRIVATE_PAIR_SOURCE_FAILURE phase=' . $wdPairPhase );
-		// In the disposable CI only, record the exact public tracked
-		// source location and exception class, never messages or traces.
-		if ( getenv( 'WD_CI_PAIR_SOURCE_TEST', true ) === 'fixture-v1' &&
-			$wdPairLocal['source_wiki'] === 'ill_ci_fr' && $wdPairLocal['dependent_wiki'] === 'ill_ci_en' ) {
-			// FPM's INI parser can coerce bare boolean words. Check
-			// exact synthetic guard values without exposing environment.
-			error_log( 'WD_PRIVATE_PAIR_CI_ENV ci=' . (int)( getenv( 'CI' ) === 'true' ) .
-				' actions=' . (int)( getenv( 'GITHUB_ACTIONS' ) === 'true' ) .
-				' boundary=' . (int)( getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) === '1' ) );
-			$file = $error->getFile();
-			$prefix = MW_INSTALL_PATH . '/';
-			$site = str_starts_with( $file, $prefix ) ? substr( $file, strlen( $prefix ) ) : '';
-			if ( $file === __FILE__ ) {
-				$site = 'private-entrypoint';
-			} elseif ( $file === MW_CONFIG_FILE ) {
-				$site = 'fixture-settings';
-			} elseif ( !preg_match( '~\A(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.php\z~D', $site ) ||
-				strlen( $site ) > 220 ) {
-				$site = 'other';
-			}
-			$type = str_replace( '\\', '.', get_class( $error ) );
-			if ( !preg_match( '~\A[A-Za-z_][A-Za-z0-9_.]{0,180}\z~D', $type ) ) { $type = 'unknown'; }
-			// Class and line remain visible even for a non-installation file.
-			// Do not log paths to local/private files or exception text.
-			error_log( 'WD_PRIVATE_PAIR_CI_EXCEPTION ' . $site . ':' . $error->getLine() . ' ' . $type );
-		}
 	}
 	wdPrivatePairRefuse( 503 );
 } finally {

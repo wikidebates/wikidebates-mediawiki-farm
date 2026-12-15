@@ -3649,6 +3649,45 @@ try:
 				'MISS; source=interlanguage'), facts['graph_http']
 			assert not dependent_files(group), 'Multi-group projection published outside reviewed pair scope'
 		print('WD_INTERLANGUAGE_DEPENDENT_MULTIGROUP_REFUSAL=PASS', flush=True)
+		# A retained no-match HTML is historical, not a proof of current
+		# absence. Observe a real central edit that introduces a mapping
+		# without editing the dependent subject or draining remote jobs.
+		absent_original = dependent_files(no_match)
+		absent_entries = [json.loads(gzip.decompress(pathlib.Path(path).read_bytes()))
+			for path in absent_original]
+		absent_bodies = {entry['identity']['skin']: hashlib.sha256(entry['body'].encode()).hexdigest()
+			for entry in absent_entries}
+		absent_revision = int(sql('en', "SELECT page_latest FROM page WHERE page_namespace=0 AND page_title='" + no_match + "'"))
+		new_source = 'WD_cache_boundary_durable_absent_new_source'
+		edit_disk('fr', new_source, 'New central translation [[en:WD cache boundary durable absent]]')
+		new_mapping = inspect('durable absent')
+		assert new_mapping['state'] == 'native' and sorted(row['lang'] for row in new_mapping['links']) == ['fr'], new_mapping
+		assert int(sql('en', "SELECT page_latest FROM page WHERE page_namespace=0 AND page_title='" + no_match + "'")) == absent_revision
+		for skin in ('vector', 'minerva'):
+			body, http = boundary_http('en', no_match, skin, native_graph=True)
+			# The existing P2 ordinary retention policy intentionally
+			# preserves original bytes on foreign editorial changes. This
+			# does NOT attest a current menu or a positive pair.
+			original_skin = next(entry['identity']['skin'] for entry in absent_entries
+				if (entry['identity']['skin'] == 'minerva') == (skin == 'minerva'))
+			assert http['diagnostic'] == 'HIT' and http['body_sha256'] == absent_bodies[original_skin], http
+			head = Head(body.decode())
+			head.feed(body.decode())
+			head.close()
+			assert 'fr' not in head.alternates, 'Historical response unexpectedly rewrote language projection'
+		assert dependent_files(no_match) == absent_original
+		print('WD_INTERLANGUAGE_HISTORICAL_EMPTY_UI_AFTER_MAPPING=PASS', flush=True)
+		# A real subject edit must fence these historical files. The new
+		# native response is now expected to contain the current mapping.
+		edit_disk('en', no_match, 'WD dependent public fixture, revised subject')
+		assert int(sql('en', "SELECT page_latest FROM page WHERE page_namespace=0 AND page_title='" + no_match + "'")) != absent_revision
+		assert not dependent_files(no_match), 'Own edit did not remove old HTML variants'
+		for skin in ('vector', 'minerva'):
+			facts = observe('en', no_match, skin, native_graph=True)
+			assert sorted(facts['final_links']) == sorted(structured_links(new_mapping)), facts
+			assert 'fr' in facts['hreflang'], facts
+			assert facts['graph_http']['body_sha256'] not in absent_bodies.values()
+		print('WD_INTERLANGUAGE_CURRENT_UI_AFTER_SUBJECT_EDIT=PASS', flush=True)
 	finally:
 		for flag in (serve_flag, produce_flag, durable_flag, standard_flag, profile_review):
 			flag.unlink(missing_ok=True)
