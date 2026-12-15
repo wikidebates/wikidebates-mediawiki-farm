@@ -41,6 +41,9 @@ use Wikimedia\Rdbms\LBFactory;
  */
 abstract class RevDelList extends RevisionListBase {
 
+	/** The independent interwiki visibility hook runs before the native mutation. */
+	public const WIKIDEBATES_INTERLANGUAGE_VISIBILITY_GUARD_VERSION = 1;
+
 	/** Flag used for suppression, depending on the type of log */
 	protected const SUPPRESS_BIT = RevisionRecord::DELETED_RESTRICTED;
 
@@ -240,6 +243,18 @@ abstract class RevDelList extends RevisionListBase {
 				in_array( $namespace, [ NS_MEDIAWIKI, NS_FILE ], true ) &&
 				!\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
 					'WikidebatesBeforeSourceVisibilityReduction', [ $namespace ]
+				)
+			) {
+				$itemStatus->error( 'wikidebates-file-security-fence-unavailable' );
+				$status->failCount++;
+				continue;
+			}
+
+			// Independent interwiki scope: any newly hidden bit, in any
+			// namespace. The original interface/media guard above is unchanged.
+			if ( ( $newBits & ~$oldBits ) !== 0 &&
+				!\MediaWiki\MediaWikiServices::getInstance()->getHookContainer()->run(
+					'WikidebatesBeforeInterlanguageVisibilityReduction', []
 				)
 			) {
 				$itemStatus->error( 'wikidebates-file-security-fence-unavailable' );

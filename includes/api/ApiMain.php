@@ -76,6 +76,9 @@ use Wikimedia\Timestamp\TimestampException;
  * @ingroup API
  */
 class ApiMain extends ApiBase {
+	/** Reviewed external JSON serialization boundary for the optional Reading cache. */
+	public const WIKIDEBATES_READING_HANDOFF_VERSION = 1;
+
 	/**
 	 * When no format parameter is given, this format will be used
 	 */
@@ -1972,6 +1975,18 @@ class ApiMain extends ApiBase {
 			$this->setupExternalResponse( $module, $params );
 		}
 
+		// Only the explicitly reviewed external JSON module can use this
+		// companion. Keep all normal CORS/assert/permission/maxlag/format
+		// checks above, and all ordinary/internal execution below.
+		if ( !$this->mInternalMode && $params['format'] === 'json' &&
+			get_class( $module ) === \MediaWiki\Extension\Wikidebates\Reading\ApiReadingFragment::class &&
+			method_exists( $module, 'tryWikidebatesReadingReplay' ) &&
+			get_class( $this->mPrinter ) === ApiFormatJson::class && !$this->mPrinter->getIsHtml() &&
+			$this->getConfig()->get( MainConfigNames::DebugAPI ) === false &&
+			$this->tryWikidebatesReadingReplay( $module ) ) {
+			return;
+		}
+
 		$module->execute();
 		$this->getHookRunner()->onAPIAfterExecute( $module );
 
@@ -1981,6 +1996,69 @@ class ApiMain extends ApiBase {
 			MWDebug::appendDebugInfoToApiResult( $this->getContext(), $this->getResult() );
 
 			$this->printResult();
+		}
+	}
+
+	/**
+	 * Native printer, not a second JSON implementation. Capture its output
+	 * privately while the extension owns the visibility leases. The final
+	 * generation CAS hands off those exact bytes to the normal outer API
+	 * response buffer. No hooks, SQL or serializer under the short lock.
+	 * A late failure must go through the ordinary error handler, with a
+	 * NEW printer (the old formatter may still contain private bytes).
+	 */
+	private function tryWikidebatesReadingReplay( ApiBase $module ): bool {
+		if ( headers_sent() || ob_get_level() === 0 ) {
+			return false;
+		}
+		$started = false;
+		$finished = false;
+		$level = ob_get_level();
+		try {
+			$handled = $module->tryWikidebatesReadingReplay(
+				function () use ( $module, &$started, $level ): string {
+					if ( $started || ob_get_level() !== $level ) {
+						throw new \RuntimeException( 'Invalid Reading serialization scope' );
+					}
+					$started = true;
+					ob_start();
+					try {
+						$this->getHookRunner()->onAPIAfterExecute( $module );
+						$this->reportUnusedParams();
+						MWDebug::appendDebugInfoToApiResult( $this->getContext(), $this->getResult() );
+						$this->printResult();
+						if ( ob_get_level() !== $level + 1 || headers_sent() ) {
+							throw new \RuntimeException( 'Reading printer escaped private buffer' );
+						}
+						$bytes = ob_get_contents();
+						if ( !is_string( $bytes ) || $bytes === '' ) {
+							throw new \RuntimeException( 'Empty Reading JSON response' );
+						}
+						return $bytes;
+					} finally {
+						while ( ob_get_level() > $level ) {
+							ob_end_clean();
+						}
+					}
+				},
+				static function ( string $bytes ) use ( &$started, &$finished, $level ): void {
+					if ( !$started || $finished || ob_get_level() !== $level || headers_sent() ) {
+						throw new \RuntimeException( 'Invalid Reading response handoff' );
+					}
+					$finished = true;
+					echo $bytes;
+				}
+			);
+			if ( $handled !== $finished || ( $started && !$finished ) ) {
+				throw new \RuntimeException( 'Incomplete Reading response handoff' );
+			}
+			return $handled;
+		} catch ( Throwable $e ) {
+			// Even a failure during native formatting may have populated
+			// the result or printer. Never reuse that printer for errors.
+			$this->mPrinter = null;
+			header_remove( 'X-Wikidebates-Reading-Cache' );
+			throw $e;
 		}
 	}
 
