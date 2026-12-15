@@ -7,12 +7,22 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "3ed071296461466bba0949373bd26dd8a54deee4"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "7478856c97f3a12e79a1735c9fc9a6cab84d50a5"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
 // Test-only change of the central wiki's native anonymous read policy.
 // The dependent's mapping reader and SQL credentials stay unchanged.
+if ( is_file( __DIR__ . '/boundary-peer-read-denied' ) ) {
+	if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+		!in_array( PHP_SAPI, [ 'cli', 'cli-server' ], true ) ||
+		$wgDBname !== 'ill_ci_en' ) {
+		throw new RuntimeException( 'Wrong disposable peer visibility context' );
+	}
+	$wgGroupPermissions['*']['read'] = false;
+	$wgWhitelistRead = [];
+}
 if ( is_file( __DIR__ . '/boundary-read-denied' ) ) {
 	if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
 		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
@@ -1675,6 +1685,70 @@ def dependency_revdel(action):
 			WD_CI_REVDEL_DEPENDENCY='1'), capture_output=True, timeout=30)
 	assert result.returncode == 0 and 'WD_NATIVE_REVDEL=PASS' in result.stdout, (action, result.stdout, result.stderr)
 
+# Minimal source observation is transferred only through this private
+# CI process. EN has no SQL read grants on the FR register or revisions.
+peer_name = 'WD_cache_boundary_producer_peer_new'
+peer_title = peer_name.replace('_', ' ')
+edit_disk('en', peer_name, 'Public peer of the native source')
+
+def pair_eval(lang, code, **values):
+	result = subprocess.run(
+		['php', 'maintenance/run.php', 'eval'],
+		input="echo 'WD_DIRECT_PAIR ' . json_encode( " + code + ", JSON_THROW_ON_ERROR ) . \"\\n\";\n",
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / lang / 'LocalSettings.php'),
+			**values), text=True, capture_output=True, check=True, timeout=30)
+	lines = [line.removeprefix('WD_DIRECT_PAIR ') for line in result.stdout.splitlines()
+		if line.startswith('WD_DIRECT_PAIR ')]
+	assert len(lines) == 1, (result.stdout, result.stderr)
+	return json.loads(lines[0])
+
+def pair_source(target=peer_title):
+	return pair_eval('fr',
+		"InterlanguageDirectPairObservation::source( (int)getenv( 'WD_CI_PAIR_PAGE' ), 'en', getenv( 'WD_CI_PAIR_TARGET' ) )",
+		WD_CI_PAIR_PAGE=str(pageid), WD_CI_PAIR_TARGET=target)
+
+def pair_dependent(source, subject=peer_title):
+	return pair_eval('en',
+		"InterlanguageDirectPairObservation::dependent( json_decode( getenv( 'WD_CI_PAIR_SOURCE' ), true, 16, JSON_THROW_ON_ERROR ), \\MediaWiki\\Title\\Title::newFromText( getenv( 'WD_CI_PAIR_SUBJECT' ) ) )",
+		WD_CI_PAIR_SOURCE=json.dumps(source, separators=(',', ':')), WD_CI_PAIR_SUBJECT=subject)
+
+source_observation = pair_source()
+assert source_observation == {
+	'version': 1, 'wiki': 'ill_ci_fr', 'language': 'fr',
+	'pageid': pageid, 'revision': historical_witness['revision'],
+	'title': producer_name, 'peer_language': 'en', 'peer_title': peer_title,
+}, source_observation
+peer_identity = sql('en', "SELECT CONCAT(page_id,':',page_latest) FROM page WHERE page_namespace=0 AND page_title='" + peer_name + "'")
+assert re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', peer_identity), peer_identity
+peer_id, peer_revision = map(int, peer_identity.split(':'))
+peer_observation = pair_dependent(source_observation)
+assert peer_observation == {
+	'wiki': 'ill_ci_en', 'pageid': peer_id, 'revision': peer_revision,
+	'namespace': 0, 'title': peer_name, 'source': source_observation,
+}, peer_observation
+assert pair_source('Other subject') is None
+assert pair_dependent(source_observation, 'Other subject') is None
+assert pair_dependent(dict(source_observation, revision=source_observation['revision'] + 1)) is None
+assert pair_dependent(dict(source_observation, sources=[])) is None
+peer_flag = root / 'en' / 'boundary-peer-read-denied'
+peer_flag.touch()
+try:
+	assert pair_source() == source_observation
+	assert pair_dependent(source_observation) is None
+finally:
+	peer_flag.unlink()
+assert pair_dependent(source_observation) == peer_observation
+deny_flag.touch()
+try:
+	assert pair_source() is None
+	# Do not attempt to serve with the old receipt. EN alone cannot
+	# establish current FR rights. An authenticated live revocation
+	# fence will still be needed to coordinate the two runtimes.
+finally:
+	deny_flag.unlink()
+assert pair_source() == source_observation
+print('WD_INTERLANGUAGE_DIRECT_PAIR_PERMISSIONS=PASS', flush=True)
+
 dependency_revdel('hide')
 try:
 	assert sql('fr', query) == '1'
@@ -1683,6 +1757,7 @@ try:
 	assert register_row(pageid) == stable_register
 	assert not producer_current(historical_witness), 'Hidden historical template revision must refuse'
 	assert register_call(pageid) is None, 'Committed register must not bypass historical source visibility'
+	assert pair_source() is None, 'No source observation while historical dependency is hidden'
 	assert sql('fr', 'SELECT HEX(inw_payload) FROM interlanguage_native_witness WHERE inw_page=' + str(pageid)) == stable_payload
 finally:
 	dependency_revdel('show')
@@ -1702,6 +1777,29 @@ print('WD_INTERLANGUAGE_NATIVE_HISTORICAL_SOURCES ' + json.dumps({
 	'cross_wiki_admission_authorized': False,
 }, separators=(',', ':')), flush=True)
 print('WD_INTERLANGUAGE_NATIVE_HISTORICAL_SOURCES=PASS', flush=True)
+assert pair_source() == source_observation
+assert pair_dependent(source_observation) == peer_observation
+# A native remap after observation must invalidate the old identity,
+# without allowing the target to consult the source's private register.
+old_peer_name = 'WD_cache_boundary_producer_peer_old'
+edit_disk('fr', producer_name, 'Direct replacement [[en:WD cache boundary producer peer old]]')
+assert producer_identity()[1] != source_observation['revision']
+assert pair_source() is None and pair_dependent(source_observation) is None
+edit_disk('en', old_peer_name, 'Public replacement peer')
+replacement = pair_source(old_peer_name.replace('_', ' '))
+assert replacement is not None and replacement['revision'] != source_observation['revision']
+assert pair_dependent(replacement, old_peer_name.replace('_', ' ')) is not None
+print('WD_INTERLANGUAGE_DIRECT_PAIR_OBSERVATION ' + json.dumps({
+	'source_and_target_checked_in_own_runtime': True,
+	'private_manifest_not_transferred': True,
+	'wrong_subject_and_revision_refused': True,
+	'both_local_permissions_checked': True,
+	'historical_dependency_revocation_refused': True,
+	'native_remap_invalidates_old_observation': True,
+	'production_transport_or_fence_present': False,
+	'cross_wiki_admission_authorized': False,
+}, separators=(',', ':')), flush=True)
+print('WD_INTERLANGUAGE_DIRECT_PAIR_OBSERVATION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
