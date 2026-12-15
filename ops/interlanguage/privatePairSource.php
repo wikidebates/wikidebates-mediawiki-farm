@@ -135,7 +135,9 @@ try {
 	$wdPairDependent = $wdPairLocal['dependent_wiki'];
 	if ( WikiMap::getCurrentWikiId() !== $wdPairSource ||
 		$wdPairConfig->get( 'LanguageCode' ) !== $wdPairLocal['source_language'] ||
-		!is_array( $wdPairReview ) ) {
+		!is_array( $wdPairReview ) ||
+		!class_exists( InterlanguageNativeWitnessProducer::class ) ||
+		!InterlanguageNativeWitnessProducer::enabled() ) {
 		throw new RuntimeException( 'source role' );
 	}
 	$wdPairPhase = 'lease';
