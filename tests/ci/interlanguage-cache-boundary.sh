@@ -9,10 +9,11 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "7c7507b0c288e26001b82fe881521c68d2f5bcc9"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "f2c89011448444ac61d6b35456bd168b0c845252"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
+php -l "$root/tests/ci/interlanguage-real-graph-store.php"
 test "$(git hash-object "$root/extensions/MinervaFileCache/src/Store.php")" = "3c30abcec399bd37b0c0d02fe74b752af077a66e"
 php -l "$root/extensions/MinervaFileCache/src/Store.php"
 test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "eeddb6e1ff8a7867eda3ac8bfc94deacc07ae0e6"
@@ -52,8 +53,39 @@ require_once "$IP/extensions/Wikidebates/src/Reading/InterlanguageReplayFence.ph
 // The minimal Interlanguage lab does not load the full Core extension.
 // Register its EXACT handler, not a substitute guard, in both runtimes.
 $wgWikidebatesInterlanguageReplayFence = false;
-$wgHooks['WikidebatesBeforeInterlanguageVisibilityReduction'][] =
-	[ \MediaWiki\Extension\Wikidebates\Reading\InterlanguageReplayFence::class, 'onBeforeVisibilityReduction' ];
+if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
+	if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+		!in_array( PHP_SAPI, [ 'cli', 'cli-server' ], true ) ) {
+		throw new RuntimeException( 'Wrong disposable full-Core context' );
+	}
+	wfLoadExtension( 'Wikidebates' );
+	wfLoadExtension( 'MinervaFileCache' );
+	// Same explicit synthetic administrative review as the existing native
+	// Core HTTP fixture. Never manufacture a ParserOutput stamp or graph row.
+	$wgWikidebatesNativeGraphReadReview = [
+		'language' => 'en', 'campaign_id' => str_repeat( 'd', 32 ),
+		'database_sha256' => str_repeat( 'b', 64 ), 'capture_sha256' => str_repeat( 'c', 64 ),
+		'producer_runtime_sha256' => str_repeat( 'd', 64 ), 'maintenance_runtime_sha256' => str_repeat( 'e', 64 ),
+		'review_sha256' => str_repeat( 'f', 64 ), 'web_deployment_sha256' => str_repeat( 'a', 64 ),
+		'reader_review_sha256' => str_repeat( '9', 64 ),
+		'schema_sha256' => [
+			'wk_argument_graph_change' => str_repeat( '1', 64 ),
+			'wk_argument_graph_edge' => str_repeat( '2', 64 ),
+			'wk_argument_graph_page' => str_repeat( '3', 64 ),
+		],
+	];
+	$wgWikidebatesNativeGraphCacheReuse = true;
+	$wgWikidebatesNativeGraphHtmlCacheReuse = false;
+	$wgMinervaFileCacheEnabled = false;
+	$wgMinervaFileCacheEpoch = '1';
+	$wgUseFileCache = false;
+	require_once "$IP/tests/ci/interlanguage-real-graph-store.php";
+	$wgHooks['BeforeInitialize'][] = 'wdTestRealGraphStoreStart';
+} else {
+	$wgHooks['WikidebatesBeforeInterlanguageVisibilityReduction'][] =
+		[ \MediaWiki\Extension\Wikidebates\Reading\InterlanguageReplayFence::class, 'onBeforeVisibilityReduction' ];
+}
 if ( is_file( dirname( __DIR__ ) . '/boundary-pair-fence.json' ) ) {
 	if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
 		getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
@@ -267,7 +299,7 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 		$peerUrl = str_replace( '$1', wfUrlencode( $pair['source']['title'] ), $routes['fr']['article'] );
 		$modePath = __DIR__ . '/boundary-final-output-mode';
 		$mode = is_file( $modePath ) ? trim( file_get_contents( $modePath ) ) : 'valid';
-		if ( !in_array( $mode, [ 'valid', 'late-html', 'late-metadata', 'fresh', 'fresh-late-html' ], true ) ) {
+		if ( !in_array( $mode, [ 'valid', 'late-html', 'late-metadata', 'fresh', 'fresh-late-html', 'fresh-graph' ], true ) ) {
 			throw new RuntimeException( 'Unexpected final-output fixture mode' );
 		}
 		$scope = null;
@@ -283,10 +315,12 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 			if ( $scope !== null ) { $scope->observe( $po ); }
 		}
 		$finalState = (object)[ 'complete' => false, 'partial' => false, 'mode' => $mode,
-			'scope' => $scope, 'scope_composed' => false, 'stale_refused' => $staleRefused ];
+			'scope' => $scope, 'scope_composed' => false, 'stale_refused' => $staleRefused,
+			'native_stamp' => $po->getExtensionData( \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphRenderCache::DATA_KEY ),
+			'native_deadline' => (int)wfTimestamp( TS_UNIX, $po->getCacheTime() ) + $po->getCacheExpiry() ];
 		$out->setProperty( 'wd-ci-final-state', $finalState );
 		if ( !ob_start( static function ( $html, $phase ) use (
-			$final, $mixedFinal, $finalState, $canonical, $peerUrl
+			$final, $mixedFinal, $finalState, $canonical, $peerUrl, $out
 		) {
 			if ( !( $phase & PHP_OUTPUT_HANDLER_FINAL ) ) {
 				$finalState->partial = true;
@@ -299,7 +333,15 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 			if ( $finalState->scope !== null ) {
 				try {
 					if ( $complete ) {
-						$scopeResult = $finalState->scope->finish( $html, $canonical, $peerUrl );
+						if ( $finalState->mode === 'fresh-graph' ) {
+							$scopeResult = $finalState->scope->finishGraphCandidate( $html, $canonical, $peerUrl );
+							if ( $scopeResult !== null ) {
+								wdTestRealGraphStoreCapture( $out, $html, $scopeResult, $finalState->native_stamp,
+									$finalState->native_deadline );
+							}
+						} else {
+							$scopeResult = $finalState->scope->finish( $html, $canonical, $peerUrl );
+						}
 					}
 				} finally {
 					$finalState->scope->close();
@@ -2304,6 +2346,9 @@ def transport_case(case):
 	if case == 'store':
 		assert result.stdout.splitlines().count('WD_AUTH_PAIR_STORE_ENVELOPE=PASS') == 1
 		print('WD_INTERLANGUAGE_NATIVE_STORAGE_ENVELOPE=PASS', flush=True)
+	if case == 'real-store':
+		assert result.stdout.splitlines().count('WD_AUTH_PAIR_REAL_GRAPH_STORE=PASS') == 1
+		print('WD_INTERLANGUAGE_ACTUAL_GRAPH_ATOMIC_STORE=PASS', flush=True)
 	return json.loads(lines[0])
 try:
 	assert transport_case('valid') == replacement_peer
@@ -2450,6 +2495,73 @@ try:
 	assert_withdrawn('en')
 	assert_local_markers()
 	print('WD_INTERLANGUAGE_ORIGINAL_LOCAL_SOURCES=PASS', flush=True)
+	# Convergence phase: load the complete Core in the actual dependent
+	# runtime, with its native ParserAfterParse producer. First use a real
+	# graph-independent (neutral) stamp; do not forge a nonempty graph proof
+	# or issue a global checkpoint over the unrelated fixture pages.
+	rotate_pair('en')
+	full_core = root / 'en' / 'boundary-full-core'
+	full_core.touch()
+	subprocess.run(['php', 'maintenance/run.php', 'update', '--quick'],
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'en' / 'LocalSettings.php')),
+		check=True, timeout=120)
+	edit_disk('en', old_peer_name, 'Public full Core neutral source using {{WD cache boundary peer template}}')
+	assert pair_eval('en', "\\MediaWiki\\Registration\\ExtensionRegistry::getInstance()->isLoaded( 'Wikidebates' ) && \\MediaWiki\\Extension\\Wikidebates\\ArgumentGraph\\GraphRenderCache::enabled()") is True
+	real_store = pair_root / 'real-graph-store'
+	real_store.mkdir(mode=0o700)
+	real_key = pair_root / 'real-graph-seal-key'
+	fd = os.open(real_key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+	with os.fdopen(fd, 'wb') as stream:
+		stream.write(secrets.token_bytes(32))
+	ready.unlink(missing_ok=True)
+	release.unlink(missing_ok=True)
+	holder = subprocess.Popen(['php', 'maintenance/run.php', 'eval'],
+		env=pair_env('en', 'hold'), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+		stderr=subprocess.PIPE, text=True)
+	try:
+		holder.stdin.write("require getenv('WD_CI_PAIR_NATIVE_FILE');\n")
+		holder.stdin.close()
+		holder.stdin = None
+		deadline = time.monotonic() + 15
+		while not ready.is_file():
+			assert holder.poll() is None and time.monotonic() < deadline, 'Full Core holder did not acquire'
+			time.sleep(0.02)
+		before = transport_case('valid')
+		assert before is not None and before['source'] == replacement_peer['source'] and before['revision'] != replacement_peer['revision']
+		projection_path.write_text(json.dumps(before))
+		mode_path.write_text('fresh-graph')
+		try:
+			for skin in ('vector', 'minerva'):
+				assert transport_case('valid') == before and holder.poll() is None
+				facts = observe('en', old_peer_name, skin)
+				final = facts['final_output']
+				assert final['complete'] and final['scope_started'] and final['scope_composed'] and final['scope_closed'], final
+				candidate = final['scope_result']
+				assert candidate is not None and candidate['observation'] == before, (skin, final)
+				assert candidate['identity']['skin'] == skin and candidate['identity']['revision'] == before['revision'], candidate
+				assert candidate['stamp']['reason'] == 'page-view' and candidate['stamp']['epoch'] is None and candidate['stamp']['nodes'] == [], candidate
+				assert candidate['local_sources'] == [{'pageid': local_template_id, 'revision': live_revision,
+					'namespace': 10, 'title': local_template_key}], candidate
+				assert 'New local source revision' in ''.join(facts['content_blocks']), facts
+				assert facts['hreflang'] == ['en', 'fr'], facts
+				# Authenticate the source again AND publish under the same
+				# continuously held external bilateral lease. The transport
+				# helper owns its own additional pair lease through writing.
+				assert transport_case('real-store') == before and holder.poll() is None
+			print('WD_INTERLANGUAGE_FULL_CORE_ORIGINAL_GRAPH_STAMP=PASS', flush=True)
+		finally:
+			projection_path.unlink(missing_ok=True)
+			mode_path.unlink(missing_ok=True)
+	finally:
+		release.touch()
+		try:
+			stdout, stderr = holder.communicate(timeout=10)
+		except subprocess.TimeoutExpired:
+			holder.kill()
+			stdout, stderr = holder.communicate()
+			raise
+		assert holder.returncode == 0 and 'WD_PAIR_NATIVE true' in stdout, (stdout, stderr)
+		real_key.unlink(missing_ok=True)
 finally:
 	key_path.unlink()
 print('WD_INTERLANGUAGE_PRIVATE_AUTHENTICATED_TRANSPORT=PASS', flush=True)

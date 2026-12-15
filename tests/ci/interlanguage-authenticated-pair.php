@@ -83,7 +83,7 @@ try {
 		if ( $lease !== null ) {
 			$case = getenv( 'WD_CI_AUTH_PAIR_CASE' );
 			if ( !in_array( $case, [ 'valid', 'tampered-request', 'duplicate-request',
-				'tampered-response', 'wrong-title', 'stale-epoch', 'store' ], true ) ) {
+				'tampered-response', 'wrong-title', 'stale-epoch', 'store', 'real-store' ], true ) ) {
 				throw new RuntimeException( 'Unknown disposable transport case' );
 			}
 			$pageid = (int)getenv( 'WD_CI_AUTH_PAIR_PAGE' );
@@ -173,6 +173,12 @@ try {
 					}
 					require __DIR__ . '/interlanguage-store-envelope.php';
 					wdTestPairStorageEnvelope( $observed, $review, $lease );
+				} elseif ( $case === 'real-store' ) {
+					if ( $observed === null ) {
+						throw new RuntimeException( 'No actual dependent observation for real storage' );
+					}
+					require_once __DIR__ . '/interlanguage-real-graph-store.php';
+					wdTestPublishRealGraphStore( $observed, $review, $lease );
 				}
 			} finally {
 				foreach ( $pipes as $pipe ) {
