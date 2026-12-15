@@ -653,6 +653,95 @@ try {
 	echo "HTML_INDIRECT_GENERATION=PASS\n";
 	echo "HTML_SEALED_CANDIDATE=PASS\n";
 
+
+	// Separate experimental format. Structural fake seal only: this
+	// test does NOT authenticate or authorize an interlanguage replay.
+	$pairStore = new Store($dir, 'pair-candidate-wiki', 0, 16384);
+	$pairId = ['format' => Store::INTERLANGUAGE_FORMAT, 'revision' => 1,
+		'touched' => '20261215010000', 'skin' => 'vector-2022'];
+	$oldId = array_replace($pairId, ['format' => 'WikidebatesReviewedGraphHTML-1']);
+	$pairBody = '<html>Preassembled public pair fixture</html>';
+	$oldBody = '<html>Original reviewed fixture</html>';
+	$pairProof = ['stamp' => ['version' => 2], 'body_sha256' => hash('sha256', $pairBody),
+		'interlanguage' => ['version' => 1, 'source' => ['fixture' => true], 'dependent' => ['fixture' => true]]];
+	$oldProof = ['stamp' => ['version' => 3], 'body_sha256' => hash('sha256', $oldBody)];
+	$pairSeal = static fn ($entry) => ['version' => 3, 'security_epoch' => str_repeat('a', 64),
+		'transclusions' => [], 'mac' => str_repeat('b', 64)];
+	$noSeal = static fn ($entry) => null;
+	$v2Seal = static fn ($entry) => ['version' => 2, 'security_epoch' => str_repeat('a', 64), 'mac' => str_repeat('b', 64)];
+	$pairDeadline = time() + 300;
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null &&
+		$pairStore->statistics()['pages'] === 0, 'Candidate cold observation creates no storage');
+	$shot = $pairStore->readIfPresent('Pair', 'vector', $oldId);
+	check(!$pairStore->publish('Pair', 'vector', $pairId, $shot['generation'], $pairBody, [],
+		$pairDeadline, true), 'Ordinary publish cannot write new format even as legacy');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $shot['generation'],
+		$pairBody, [], $pairDeadline, true, $pairProof, $noSeal), 'No strict-only fallback on seal refusal');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $shot['generation'],
+		$pairBody, [], $pairDeadline, true, $pairProof, $v2Seal), 'No V2 fallback');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $shot['generation'],
+		'bad body', [], $pairDeadline, true, $pairProof, $pairSeal), 'Mismatched body refused');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $shot['generation'],
+		$pairBody, [], time() - 1, true, $pairProof, $pairSeal), 'Expired source refused');
+	check($pairStore->publish('Pair', 'vector', $oldId, $shot['generation'], $oldBody, [],
+		$pairDeadline, true, $oldProof, $pairSeal), 'Legacy reviewed publication unchanged');
+	$oldOriginal = $pairStore->readSealedCandidate('Pair', 'vector');
+	$g = $shot['generation'];
+	check($pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $g, $pairBody, [],
+		$pairDeadline, false, $pairProof, $pairSeal), 'New distinct candidate published atomically');
+	$pairOriginal = $pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId);
+	check($pairOriginal['body'] === $pairBody && $pairOriginal['reviewed_proof'] === $pairProof &&
+		$pairOriginal['expires'] === $pairDeadline && !isset($pairOriginal['publication_source_expires']),
+		'Original strict deadline and proof preserved');
+	check($pairStore->read('Pair', 'vector', $pairId)['entry'] === null &&
+		$pairStore->readSealedCandidate('Pair', 'vector', true) === $oldOriginal &&
+		$pairStore->read('Pair', 'vector', $oldId)['entry'] === $oldOriginal,
+		'Ordinary reviewed paths never see new representation');
+	check($pairStore->readInterlanguageCandidate('Pair', 'minerva', $pairId) === null &&
+		$pairStore->readInterlanguageCandidate('Pair', 'vector', $oldId) === null &&
+		$pairStore->readInterlanguageCandidate('Pair', 'vector', array_replace($pairId, ['revision' => 2])) === null,
+		'Exact identity and variant required');
+	$pairPath = glob($dir . '/' . hash('sha256', 'pair-candidate-wiki') . '/*/*/*.interlanguage.reviewed.cache')[0];
+	$pairFacts = static function ($path) {
+		clearstatcache(true, $path);
+		return [file_get_contents($path), fileinode($path), filemtime($path)];
+	};
+	$facts = $pairFacts($pairPath);
+	$shorter = new Store($dir, 'pair-candidate-wiki', 1, 16384);
+	check($shorter->prune(true) === 0 && $pairStore->prune(true) === 0 &&
+		$pairFacts($pairPath) === $facts, 'Cleanup preserves live candidate bytes and original deadline');
+	$forged = $pairOriginal;
+	$forged['body'] = 'altered';
+	file_put_contents($pairPath, gzencode(json_encode($forged), 3));
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null, 'Body tampering fails structure');
+	$forged = $pairOriginal;
+	unset($forged['retention']);
+	file_put_contents($pairPath, gzencode(json_encode($forged), 3));
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null, 'Missing seal refuses');
+	file_put_contents($pairPath, $facts[0]);
+	touch($pairPath, $facts[2]);
+	$pairStore->invalidateIndirect('Pair');
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null &&
+		$pairFacts($pairPath) === $facts, 'Indirect invalidation fences exact new candidate without rewrite');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $g, $pairBody, [],
+		$pairDeadline, false, $pairProof, $pairSeal), 'Old writer fenced');
+	$g = $pairStore->readIfPresent('Pair', 'vector', $pairId)['generation'];
+	check($pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $g, $pairBody, [],
+		$pairDeadline, false, $pairProof, $pairSeal), 'New generation can publish exact new candidate');
+	check(!isset($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId)['retained_generation']),
+		'No indirect-generation permission attached');
+	$newBytes = file_get_contents($pairPath);
+	$pairStore->invalidate('Pair');
+	check(!file_exists($pairPath), 'Hard invalidation removes distinct format');
+	file_put_contents($pairPath, $newBytes);
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null,
+		'Copied-back candidate cannot cross hard generation');
+	$expired = $pairOriginal;
+	$expired['expires'] = time() - 1;
+	file_put_contents($pairPath, gzencode(json_encode($expired), 3));
+	check($pairStore->prune(true) === 1 && !file_exists($pairPath), 'Expired candidate pruned with unlimited TTL');
+	echo "HTML_INTERLANGUAGE_CANDIDATE_STORE=PASS\n";
+
 	echo json_encode(['assertions' => $assertions, 'result' => 'PASS']) . "\n";
 } finally {
 	$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
