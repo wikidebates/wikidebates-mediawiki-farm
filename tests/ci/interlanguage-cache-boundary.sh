@@ -16,7 +16,8 @@ php -l "$root/tests/ci/interlanguage-store-envelope.php"
 php -l "$root/tests/ci/interlanguage-real-graph-store.php"
 test "$(git hash-object "$root/extensions/MinervaFileCache/src/Store.php")" = "3c30abcec399bd37b0c0d02fe74b752af077a66e"
 php -l "$root/extensions/MinervaFileCache/src/Store.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "eeddb6e1ff8a7867eda3ac8bfc94deacc07ae0e6"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "15860c4f5579bf7c298b49bb2ed9b62290254c64"
+php -l "$root/ops/interlanguage/privatePairSource.php"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -803,6 +804,8 @@ import pathlib
 import re
 import subprocess
 import secrets
+import shutil
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -2367,17 +2370,17 @@ try:
 finally:
 	os.close(fd)
 transport_helper = str(pathlib.Path('tests/ci/interlanguage-authenticated-pair.php').resolve())
-def transport_case(case):
+def transport_case(case, private=False):
 	env = dict(os.environ, MW_CONFIG_FILE=str(root / 'en' / 'LocalSettings.php'),
 		WD_CI_AUTH_PAIR_FILE=transport_helper, WD_CI_AUTH_PAIR_ROLE='dependent',
-		WD_CI_AUTH_PAIR_CASE=case, WD_CI_AUTH_PAIR_PAGE=str(pageid),
+		WD_CI_AUTH_PAIR_CASE=('socket-' + case if private else case), WD_CI_AUTH_PAIR_PAGE=str(pageid),
 		WD_CI_AUTH_PAIR_TITLE=replacement_title)
 	result = subprocess.run(['php', 'maintenance/run.php', 'eval'],
 		input="require getenv('WD_CI_AUTH_PAIR_FILE');\n", text=True, env=env,
 		capture_output=True, timeout=15)
 	# Only the final observation (synthetic public identity), not the
 	# secret, challenge or signed response, leaves the private pipes.
-	assert result.returncode == 0, (case, result.returncode)
+	assert result.returncode == 0, (case, result.returncode, result.stderr[-2000:])
 	lines = [line.removeprefix('WD_AUTH_PAIR ') for line in result.stdout.splitlines()
 		if line.startswith('WD_AUTH_PAIR ')]
 	assert len(lines) == 1, (case, 'missing result')
@@ -2388,7 +2391,131 @@ def transport_case(case):
 		assert result.stdout.splitlines().count('WD_AUTH_PAIR_REAL_GRAPH_STORE=PASS') == 1
 		print('WD_INTERLANGUAGE_ACTUAL_GRAPH_ATOMIC_STORE=PASS', flush=True)
 	return json.loads(lines[0])
+# Actual private gateway + dedicated static FPM pool. Provision the copy
+# outside the MediaWiki installation. Never forward a client-selected
+# script, wiki config, FastCGI parameter, header, or request URI.
+private_processes = []
+private_root = root / 'private-pair-http'
+private_root.mkdir(mode=0o700)
+def start_private_source():
+	install = pathlib.Path.cwd().resolve()
+	entry = private_root / 'source.php'
+	shutil.copyfile(install / 'ops/interlanguage/privatePairSource.php', entry)
+	entry.chmod(0o600)
+	descriptor = private_root / 'source.json'
+	descriptor.write_text(json.dumps({
+		'install': str(install), 'settings': str(root / 'fr' / 'LocalSettings.php'),
+		'source_wiki': 'ill_ci_fr', 'source_language': 'fr',
+		'dependent_wiki': 'ill_ci_en', 'dependent_language': 'en',
+		'key_path': str(key_path),
+	}, separators=(',', ':')))
+	descriptor.chmod(0o600)
+	fpm_socket = private_root / 'fpm.sock'
+	http_socket = private_root / 'pair.sock'
+	fpm = private_root / 'fpm.conf'
+	fpm.write_text(f'''[global]
+pid = {private_root}/fpm.pid
+error_log = {private_root}/fpm.log
+daemonize = no
+[source]
+listen = {fpm_socket}
+listen.mode = 0600
+pm = static
+pm.max_children = 2
+pm.max_requests = 100
+request_terminate_timeout = 2s
+clear_env = yes
+env[WD_INTERLANGUAGE_SOURCE_CONFIG] = {descriptor}
+env[CI] = true
+env[GITHUB_ACTIONS] = true
+env[WD_INTERLANGUAGE_CACHE_BOUNDARY] = 1
+php_admin_value[output_buffering] = 0
+php_admin_flag[display_errors] = off
+php_admin_flag[log_errors] = on
+php_admin_value[error_log] = {private_root}/php.log
+php_admin_flag[opcache.validate_timestamps] = on
+php_admin_value[opcache.revalidate_freq] = 0
+''')
+	nginx = private_root / 'nginx.conf'
+	nginx.write_text(f'''worker_processes 1;
+master_process off;
+daemon off;
+pid {private_root}/nginx.pid;
+error_log {private_root}/nginx.log error;
+events {{ worker_connections 16; }}
+http {{
+	access_log off;
+	client_body_temp_path {private_root}/body;
+	proxy_temp_path {private_root}/proxy;
+	fastcgi_temp_path {private_root}/fastcgi;
+	uwsgi_temp_path {private_root}/uwsgi;
+	scgi_temp_path {private_root}/scgi;
+	server {{
+		listen unix:{http_socket};
+		server_name localhost;
+		client_max_body_size 4k;
+		client_body_buffer_size 4k;
+		client_body_timeout 1s;
+		client_header_timeout 1s;
+		keepalive_timeout 0;
+		location = /wd-interlanguage-pair-v1 {{
+			if ($request_method != POST) {{ return 405; }}
+			if ($args != "") {{ return 404; }}
+			if ($http_transfer_encoding != "") {{ return 400; }}
+			fastcgi_pass_request_headers off;
+			fastcgi_pass_request_body on;
+			fastcgi_param SCRIPT_FILENAME {entry};
+			fastcgi_param SCRIPT_NAME /wd-interlanguage-pair-v1;
+			fastcgi_param REQUEST_URI /wd-interlanguage-pair-v1;
+			fastcgi_param REQUEST_METHOD POST;
+			fastcgi_param QUERY_STRING "";
+			fastcgi_param CONTENT_TYPE $content_type;
+			fastcgi_param CONTENT_LENGTH $content_length;
+			fastcgi_param SERVER_PROTOCOL HTTP/1.1;
+			fastcgi_param SERVER_NAME 127.0.0.1;
+			fastcgi_param HTTP_HOST 127.0.0.1:18782;
+			fastcgi_param SERVER_PORT 18782;
+			fastcgi_param REMOTE_ADDR 127.0.0.1;
+			fastcgi_param SERVER_ADDR 127.0.0.1;
+			fastcgi_param REDIRECT_STATUS 200;
+			fastcgi_connect_timeout 100ms;
+			fastcgi_send_timeout 1s;
+			fastcgi_read_timeout 1s;
+			fastcgi_pass unix:{fpm_socket};
+		}}
+		location / {{ return 404; }}
+	}}
+}}
+''')
+	def start(command, path, log_name):
+		with (private_root / log_name).open('wb') as log:
+			proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+		private_processes.append(proc)
+		deadline = time.monotonic() + 10
+		while not path.exists():
+			assert proc.poll() is None and time.monotonic() < deadline, 'Private service did not start: ' + log_name
+			time.sleep(0.02)
+		assert stat.S_ISSOCK(path.stat().st_mode)
+		path.chmod(0o600)
+		assert proc.poll() is None
+	start([shutil.which('php-fpm8.4') or '/usr/sbin/php-fpm8.4', '-F', '-y', str(fpm)],
+		fpm_socket, 'fpm-start.log')
+	start([shutil.which('nginx') or '/usr/sbin/nginx', '-p', str(private_root) + '/', '-c', str(nginx)],
+		http_socket, 'nginx-start.log')
+
 try:
+	start_private_source()
+	assert transport_case('valid', private=True) == replacement_peer, 'Actual private source FPM observation'
+	for case in ('wrong-title', 'wrong-key', 'stale-epoch'):
+		assert transport_case(case, private=True) is None, case
+	assert configuration_withdraw('fr') is True
+	assert_withdrawn('fr')
+	assert transport_case('valid', private=True) is None
+	rotate_pair('fr')
+	assert transport_case('valid', private=True) == replacement_peer
+	assert all(proc.poll() is None for proc in private_processes)
+	print('WD_INTERLANGUAGE_PRIVATE_SOURCE_FPM=PASS', flush=True)
+	# Keep earlier wire-level negatives on the independent pipe transport.
 	assert transport_case('valid') == replacement_peer
 	for case in ('tampered-request', 'duplicate-request', 'tampered-response', 'wrong-title', 'stale-epoch'):
 		assert transport_case(case) is None, case
@@ -2398,7 +2525,7 @@ try:
 	assert transport_case('valid') is None, 'Revoked pair must not start transport'
 	rotate_pair('fr')
 	assert transport_case('valid') == replacement_peer
-	assert transport_case('store') == replacement_peer
+	assert transport_case('store', private=True) == replacement_peer
 	# The authenticated observation is not a lease on the following HTTP
 	# request. Test projection correspondence only, never replay authority.
 	projection_path = root / 'en' / 'boundary-original-direct-pair.json'
@@ -2567,7 +2694,7 @@ try:
 			while not ready.is_file():
 				assert holder.poll() is None and time.monotonic() < deadline, 'Full Core holder did not acquire'
 				time.sleep(0.02)
-			before = transport_case('valid')
+			before = transport_case('valid', private=True)
 			assert before is not None and before['source'] == replacement_peer['source'] and before['revision'] != replacement_peer['revision']
 			projection_path.write_text(json.dumps(before))
 			mode_path.write_text('fresh-graph')
@@ -2581,11 +2708,11 @@ try:
 					assert veto_final['graph_capture_error'] == 'Real graph store fixture: native public cache veto', veto_final
 					assert veto_final['scope_result'] is None and not (root / 'en' / 'real-graph-candidate.json').exists()
 					assert veto['graph_http']['diagnostic'] == 'BYPASS; reason=not-public', veto['graph_http']
-					assert transport_case('valid') == before and holder.poll() is None
+					assert transport_case('valid', private=True) == before and holder.poll() is None
 					print('WD_INTERLANGUAGE_NATIVE_LOCAL_CACHE_VETO=PASS', flush=True)
 					mode_path.write_text('fresh-graph')
 				for skin in ('vector', 'minerva'):
-					assert transport_case('valid') == before and holder.poll() is None
+					assert transport_case('valid', private=True) == before and holder.poll() is None
 					facts = observe('en', old_peer_name, skin, native_graph=True)
 					assert 'final_output' in facts, (skin, 'missing final buffer', facts['outputs'])
 					final = facts['final_output']
@@ -2612,7 +2739,7 @@ try:
 					# Authenticate the source again AND publish under the same
 					# continuously held external bilateral lease. The transport
 					# helper owns its own additional pair lease through writing.
-					assert transport_case('real-store') == before and holder.poll() is None
+					assert transport_case('real-store', private=True) == before and holder.poll() is None
 				print('WD_INTERLANGUAGE_FULL_CORE_ORIGINAL_GRAPH_STAMP=PASS' if graph is None else
 					'WD_INTERLANGUAGE_FULL_CORE_NON_NEUTRAL_GRAPH_STAMP=PASS', flush=True)
 			finally:
@@ -2649,6 +2776,14 @@ try:
 	finally:
 		real_key.unlink(missing_ok=True)
 finally:
+	for proc in reversed(private_processes):
+		if proc.poll() is None:
+			proc.terminate()
+			try:
+				proc.wait(timeout=5)
+			except subprocess.TimeoutExpired:
+				proc.kill()
+				proc.wait(timeout=5)
 	key_path.unlink()
 print('WD_INTERLANGUAGE_PRIVATE_AUTHENTICATED_TRANSPORT=PASS', flush=True)
 print('WD_INTERLANGUAGE_PAIR_NATIVE_FENCE=PASS', flush=True)

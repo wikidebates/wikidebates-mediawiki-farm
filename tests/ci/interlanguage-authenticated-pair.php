@@ -82,6 +82,33 @@ try {
 		$observed = null;
 		if ( $lease !== null ) {
 			$case = getenv( 'WD_CI_AUTH_PAIR_CASE' );
+			if ( in_array( $case, [ 'socket-valid', 'socket-wrong-title', 'socket-stale-epoch',
+				'socket-wrong-key', 'socket-real-store', 'socket-store' ], true ) ) {
+				$socket = $root . '/private-pair-http/pair.sock';
+				$pageid = (int)getenv( 'WD_CI_AUTH_PAIR_PAGE' );
+				$peerTitle = (string)getenv( 'WD_CI_AUTH_PAIR_TITLE' );
+				$challengePair = $pair;
+				if ( $case === 'socket-stale-epoch' ) {
+					$challengePair['source_epoch'] = str_repeat( '0', 64 );
+				}
+				$source = InterlanguagePrivatePairTransport::observe( $socket, $challengePair, $pageid,
+					$case === 'socket-wrong-title' ? 'Wrong disposable target' : $peerTitle,
+					$case === 'socket-wrong-key' ? str_repeat( 'x', 32 ) : $key );
+				$observed = $source === null ? null : InterlanguageDirectPairObservation::dependent(
+					$source, Title::newFromText( $peerTitle )
+				);
+				if ( $case === 'socket-store' ) {
+					if ( $observed === null ) { throw new RuntimeException( 'No private source observation' ); }
+					require __DIR__ . '/interlanguage-store-envelope.php';
+					wdTestPairStorageEnvelope( $observed, $review, $lease );
+				} elseif ( $case === 'socket-real-store' ) {
+					if ( $observed === null ) { throw new RuntimeException( 'No private source observation' ); }
+					require_once __DIR__ . '/interlanguage-real-graph-store.php';
+					wdTestPublishRealGraphStore( $observed, $review, $lease );
+				}
+				echo 'WD_AUTH_PAIR ' . $encode( $observed ) . "\n";
+				return;
+			}
 			if ( !in_array( $case, [ 'valid', 'tampered-request', 'duplicate-request',
 				'tampered-response', 'wrong-title', 'stale-epoch', 'store', 'real-store' ], true ) ) {
 				throw new RuntimeException( 'Unknown disposable transport case' );

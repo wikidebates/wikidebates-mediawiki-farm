@@ -79,9 +79,14 @@
 					"with": {
 						"php-version": "8.4",
 						"coverage": "none",
-						"extensions": "mysqli, intl, mbstring",
+						"extensions": "mysqli, intl, mbstring, curl",
 						"tools": "composer:v2"
 					}
+				},
+				{
+					"name": "Install disposable private source FPM and Unix HTTP gateway",
+					"if": "env.WD_INTERLANGUAGE_CACHE_BOUNDARY == '1'",
+					"run": "set -euo pipefail\nsudo apt-get update -qq\nsudo apt-get install -y --no-install-recommends nginx php8.4-fpm\n/usr/sbin/php-fpm8.4 -v\n/usr/sbin/nginx -v"
 				},
 				{
 					"name": "Install the farm's pinned Composer dependencies",
