@@ -1,5 +1,4 @@
 """Real temporary Git repositories and private receipt directories; no wiki."""
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path

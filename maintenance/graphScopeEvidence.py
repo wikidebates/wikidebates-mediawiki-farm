@@ -112,7 +112,9 @@ def json_record(fd, name):
 	try:
 		record = json.loads(read_private(fd, name, MAX_JSON).decode("utf-8"),
 			object_pairs_hook=unique_object, parse_constant=invalid_constant)
-	except (UnicodeError, json.JSONDecodeError, RecursionError):
+	except Refused:
+		raise
+	except (ValueError, UnicodeError, RecursionError):
 		raise Refused("RECEIPT_JSON") from None
 	require(type(record) is dict, "RECEIPT_JSON")
 	return record

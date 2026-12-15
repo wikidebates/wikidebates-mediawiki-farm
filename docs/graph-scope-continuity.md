@@ -64,3 +64,33 @@ successor callback in the fixtures is a model of the trusted interface,
 not actual Git or production proof. Real Git/MediaWiki/MariaDB and
 CLI/FPM interruption tests, authenticated inventory loading, independent
 approval and the authorized adapter remain required for #944 acceptance.
+
+## Local evidence reader
+
+`maintenance/graphScopeEvidence.py` implements the read-only local
+portion of the adapter: the caller supplies the authenticated campaign
+root and the configured Farm checkout, with both existing locks held.
+The reader uses descriptor-relative, no-follow opens; requires private
+owner-only directories and singly linked owner-only regular files;
+bounds bytes and directory enumeration; rejects duplicate JSON keys,
+unexpected receipt fields, incomplete/restored attempts, unsupported
+reserved names and metadata or identity changes during reads. It never
+searches another campaign or silently omits a failed receipt. Language
+inventories remain independently recoverable. Filesystem ownership and
+internal hash consistency do not authenticate the approval or historical
+anchor; these remain external prerequisites.
+
+The Git evidence verifier checks exact repository roots and local commit
+objects for both predecessor and successor pairs, exact Farm gitlinks
+and actual ancestor relationships in both histories. It refuses shallow
+and configured partial clones, uses fixed read-only Git builtins with
+bounded time and no transport, and ignores inherited Git overrides,
+replacement refs and grafts. The adapter still checks the exact installed
+HEADs and tracked-tree cleanliness, current reviewed descriptors and
+authorization. No repository discovery, fetch, checkout or mutation.
+
+The mandatory baseline includes tests using real temporary Git
+repositories (including forged ancestry, changed gitlinks and Core
+rewind) and actual synthetic private receipt directories. These are
+not MediaWiki/FPM or production tests. The new reader is not wired to
+a live adapter, and does not change the existing updater.
