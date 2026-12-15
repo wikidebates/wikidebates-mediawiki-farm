@@ -650,3 +650,22 @@ there is no separate experimental Core SHA. The coordinator requires both
 public FR/EN jobs on subsequent Core and Vector candidates. The exact private
 Minerva FR/EN verification remains a separate release prerequisite. This
 validation does not itself activate any production reviewed reader or cache.
+
+
+### Experimental interlanguage candidate (draft, #398)
+
+The explicit `publishInterlanguageCandidate` and `readInterlanguageCandidate`
+methods reserve `WikidebatesInterlanguageGraphHTML-1` in a distinct
+`.interlanguage.reviewed.cache` filename. No ordinary reader/producer calls
+them. They share the original page lock, fill lock, atomic publication and
+write generation. A structural V3 seal is mandatory; a failed seal cannot
+become strict-only HTML. The Core caller must authenticate the distinct MAC,
+prove original source/HTML correspondence, and independently authorize all
+current local and foreign sources. The initial adapter permits exact identity,
+variant and generation only, and the original strict deadline. No independent
+source deadline or indirect-generation reuse. Prune handles the new suffix
+without changing live bytes or mtime; hard invalidation removes it. Older
+binaries never select this format and may prune the unrecognized suffix on
+rollback. Raw file counts are not admission/durability evidence. The pinned
+Core coverage reader and native HTTP/Reading/preparation callers require
+separate review before any activation. No setting or serving path is enabled.

@@ -653,6 +653,179 @@ try {
 	echo "HTML_INDIRECT_GENERATION=PASS\n";
 	echo "HTML_SEALED_CANDIDATE=PASS\n";
 
+
+	// Separate experimental format. Structural fake seal only: this
+	// test does NOT authenticate or authorize an interlanguage replay.
+	$pairStore = new Store($dir, 'pair-candidate-wiki', 0, 16384);
+	$pairId = ['format' => Store::INTERLANGUAGE_FORMAT, 'revision' => 1,
+		'touched' => '20261215010000', 'skin' => 'vector-2022', 'contract' => str_repeat('c', 64)];
+	$oldId = array_replace($pairId, ['format' => 'WikidebatesReviewedGraphHTML-1']);
+	$pairBody = '<html>Preassembled public pair fixture</html>';
+	$oldBody = '<html>Original reviewed fixture</html>';
+	$pairProof = ['stamp' => ['version' => 2], 'body_sha256' => hash('sha256', $pairBody),
+		'interlanguage' => ['version' => 1, 'source' => ['fixture' => true], 'dependent' => ['fixture' => true]]];
+	$oldProof = ['stamp' => ['version' => 3], 'body_sha256' => hash('sha256', $oldBody)];
+	$pairSeal = static fn ($entry) => ['version' => 3, 'security_epoch' => str_repeat('a', 64),
+		'transclusions' => [], 'mac' => str_repeat('b', 64)];
+	$noSeal = static fn ($entry) => null;
+	$v2Seal = static fn ($entry) => ['version' => 2, 'security_epoch' => str_repeat('a', 64), 'mac' => str_repeat('b', 64)];
+	$pairDeadline = time() + 300;
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null &&
+		$pairStore->statistics()['pages'] === 0, 'Candidate cold observation creates no storage');
+	$shot = $pairStore->readIfPresent('Pair', 'vector', $oldId);
+	check(!$pairStore->publish('Pair', 'vector', $pairId, $shot['generation'], $pairBody, [],
+		$pairDeadline, true), 'Ordinary publish cannot write new format even as legacy');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $shot['generation'],
+		$pairBody, [], $pairDeadline, true, $pairProof, $noSeal), 'No strict-only fallback on seal refusal');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $shot['generation'],
+		$pairBody, [], $pairDeadline, true, $pairProof, $v2Seal), 'No V2 fallback');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $shot['generation'],
+		'bad body', [], $pairDeadline, true, $pairProof, $pairSeal), 'Mismatched body refused');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $shot['generation'],
+		$pairBody, [], time() - 1, true, $pairProof, $pairSeal), 'Expired source refused');
+	check($pairStore->publish('Pair', 'vector', $oldId, $shot['generation'], $oldBody, [],
+		$pairDeadline, true, $oldProof, $pairSeal), 'Legacy reviewed publication unchanged');
+	$oldOriginal = $pairStore->readSealedCandidate('Pair', 'vector');
+	check(is_array($oldOriginal) && $oldOriginal['body'] === $oldBody, 'Original legacy sealed candidate admitted structurally before new publication');
+	$g = $shot['generation'];
+	check($pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $g, $pairBody, [],
+		$pairDeadline, false, $pairProof, $pairSeal), 'New distinct candidate published atomically');
+	$pairOriginal = $pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId);
+	check($pairOriginal['body'] === $pairBody && $pairOriginal['reviewed_proof'] === $pairProof &&
+		$pairOriginal['expires'] === $pairDeadline && !isset($pairOriginal['publication_source_expires']),
+		'Original strict deadline and proof preserved');
+	check($pairStore->read('Pair', 'vector', $pairId)['entry'] === null &&
+		$pairStore->readSealedCandidate('Pair', 'vector', true) === $oldOriginal &&
+		$pairStore->read('Pair', 'vector', $oldId)['entry'] === $oldOriginal,
+		'Ordinary reviewed paths never see new representation');
+	check($pairStore->readInterlanguageCandidate('Pair', 'minerva', $pairId) === null &&
+		$pairStore->readInterlanguageCandidate('Pair', 'vector', $oldId) === null &&
+		$pairStore->readInterlanguageCandidate('Pair', 'vector', array_replace($pairId, ['revision' => 2])) === null,
+		'Exact identity and variant required');
+	$pairPath = glob($dir . '/' . hash('sha256', 'pair-candidate-wiki') . '/*/*/*.interlanguage.reviewed.cache')[0];
+	$pairFacts = static function ($path) {
+		clearstatcache(true, $path);
+		return [file_get_contents($path), fileinode($path), filemtime($path)];
+	};
+	$facts = $pairFacts($pairPath);
+	$handed = 0;
+	$lockPath = dirname($pairPath) . '/page.lock';
+	$tryExclusive = static function () use ($lockPath): bool {
+		$other = fopen($lockPath, 'r+');
+		try { return flock($other, LOCK_EX | LOCK_NB); }
+		finally { fclose($other); }
+	};
+	$handoff = static function () use (&$handed, $tryExclusive): bool {
+		check(!$tryExclusive(), 'Generation lock spans synchronous handoff');
+		$handed++;
+		return true;
+	};
+	check(!$pairStore->withInterlanguageGeneration('Pair', str_repeat('0', 32), $handoff) &&
+		!$pairStore->withInterlanguageGeneration('missing', $g, $handoff) &&
+		!$pairStore->withInterlanguageGeneration('Pair', 'bad', $handoff) && $handed === 0,
+		'Wrong, missing and malformed generation never call handoff');
+	$busy = fopen($lockPath, 'r+');
+	check(flock($busy, LOCK_EX | LOCK_NB), 'Disposable writer lock');
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null &&
+		!$pairStore->withInterlanguageGeneration('Pair', $g, $handoff) && $handed === 0,
+		'Busy reader refuses without waiting');
+	fclose($busy);
+	check($pairStore->withInterlanguageGeneration('Pair', $g, $handoff) && $handed === 1 &&
+		$tryExclusive(), 'Exact handoff releases generation lock');
+	try {
+		$pairStore->withInterlanguageGeneration('Pair', $g, static function (): never {
+			throw new LogicException('disposable handoff exception');
+		});
+		throw new RuntimeException('Handoff exception was swallowed');
+	} catch (LogicException $error) {
+		check($error->getMessage() === 'disposable handoff exception' && $tryExclusive(),
+			'Exception propagates and releases lock');
+	}
+	check($pairFacts($pairPath) === $facts, 'No original file change on handoff');
+	$shorter = new Store($dir, 'pair-candidate-wiki', 1, 16384);
+	check($shorter->prune(true) === 0 && $pairStore->prune(true) === 0 &&
+		$pairFacts($pairPath) === $facts, 'Cleanup preserves live candidate bytes and original deadline');
+	$forged = $pairOriginal;
+	$forged['body'] = 'altered';
+	file_put_contents($pairPath, gzencode(json_encode($forged), 3));
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null, 'Body tampering fails structure');
+	$forged = $pairOriginal;
+	unset($forged['retention']);
+	file_put_contents($pairPath, gzencode(json_encode($forged), 3));
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null, 'Missing seal refuses');
+	file_put_contents($pairPath, $facts[0]);
+	touch($pairPath, $facts[2]);
+	$pairStore->invalidateIndirect('Pair');
+	check(!$pairStore->withInterlanguageGeneration('Pair', $g, $handoff) && $handed === 1,
+		'Indirect purge between admission and handoff refuses old generation');
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null &&
+		$pairFacts($pairPath) === $facts, 'Indirect invalidation fences exact new candidate without rewrite');
+	check(!$pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $g, $pairBody, [],
+		$pairDeadline, false, $pairProof, $pairSeal), 'Old writer fenced');
+	$g = $pairStore->readIfPresent('Pair', 'vector', $pairId)['generation'];
+	check($pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $g, $pairBody, [],
+		$pairDeadline, false, $pairProof, $pairSeal), 'New generation can publish exact new candidate');
+	check(!isset($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId)['retained_generation']),
+		'No indirect-generation permission attached');
+	$newBytes = file_get_contents($pairPath);
+	$pairStore->invalidate('Pair');
+	check(!file_exists($pairPath), 'Hard invalidation removes distinct format');
+	file_put_contents($pairPath, $newBytes);
+	check($pairStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null,
+		'Copied-back candidate cannot cross hard generation');
+	$expired = $pairOriginal;
+	$expired['expires'] = time() - 1;
+	file_put_contents($pairPath, gzencode(json_encode($expired), 3));
+	check($pairStore->prune(true) === 1 && !file_exists($pairPath), 'Expired candidate pruned with unlimited TTL');
+	echo "HTML_INTERLANGUAGE_CANDIDATE_STORE=PASS\n";
+
+	// Newly published durable bytes alone carry an explicit retained
+	// generation. Old strict predecessors cannot cross an indirect purge.
+	$durableStore = new Store($dir, 'pair-durable-wiki', 1800, 16384);
+	$shot = $durableStore->readIfPresent('Pair', 'vector', $pairId);
+	$dg = $shot['generation'];
+	check(!$durableStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $dg,
+		$pairBody, [], $pairDeadline, true, $pairProof, $noSeal, true),
+		'Durable candidate cannot downgrade after seal refusal');
+	check($durableStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $dg,
+		$pairBody, [], $pairDeadline, true, $pairProof, $pairSeal, true), 'Explicit durable publication');
+	$ds = $durableStore->readInterlanguageSnapshot('Pair', 'vector', $pairId, true);
+	$de = $ds['entry'];
+	check($ds['generation'] === $dg && $de['generation'] === $dg && $de['retained_generation'] === $dg &&
+		$de['publication_source_expires'] === $pairDeadline &&
+		$de['expires'] === $de['created'] + 1800, 'Both original deadlines and retained generation recorded');
+	check($durableStore->readInterlanguageCandidate('Pair', 'vector', $pairId) === null &&
+		$durableStore->read('Pair', 'vector', $pairId)['entry'] === null &&
+		$durableStore->readSealedCandidate('Pair', 'vector', true) === null,
+		'Strict and ordinary readers cannot consume durable format');
+	$dpath = glob($dir . '/' . hash('sha256', 'pair-durable-wiki') . '/*/*/*.interlanguage.reviewed.cache')[0];
+	$dfacts = $pairFacts($dpath);
+	$durableStore->invalidateIndirect('Pair');
+	$touched = array_replace($pairId, ['touched' => '20261215020000']);
+	$ds2 = $durableStore->readInterlanguageSnapshot('Pair', 'vector', $touched, true);
+	check($ds2['entry'] === $de && $ds2['generation'] !== $dg &&
+		$pairFacts($dpath) === $dfacts, 'Indirect touch preserves original identity and bytes');
+	$emit = static fn (): bool => true;
+	check(!$durableStore->withInterlanguageGeneration('Pair', $dg, $emit, $dg) &&
+		!$durableStore->withInterlanguageGeneration('Pair', $ds2['generation'], $emit, str_repeat('0', 32)) &&
+		$durableStore->withInterlanguageGeneration('Pair', $ds2['generation'], $emit, $dg),
+		'Final handoff requires both observed current write and signed retained generations');
+	foreach (['revision' => 2, 'skin' => 'minerva', 'contract' => str_repeat('d', 64)] as $field => $value) {
+		check($durableStore->readInterlanguageSnapshot('Pair', 'vector',
+			array_replace($touched, [$field => $value]), true) === null, 'Durable lookup refuses ' . $field);
+	}
+	$durableStore->invalidateIndirect('Pair');
+	check(!$durableStore->withInterlanguageGeneration('Pair', $ds2['generation'], $emit, $dg),
+		'Second indirect purge during observation fences handoff');
+	$reduced = new Store($dir, 'pair-durable-wiki', 1, 16384);
+	check($reduced->prune(true) === 0 && $pairFacts($dpath) === $dfacts, 'Prune keeps original independent file lifetime');
+	$durableStore->invalidate('Pair');
+	file_put_contents($dpath, $dfacts[0]);
+	check($durableStore->readInterlanguageSnapshot('Pair', 'vector', $touched, true) === null,
+		'Copied-back durable entry cannot cross hard invalidation');
+	unlink($dpath);
+	echo "HTML_INTERLANGUAGE_DURABLE_STORE=PASS\n";
+
 	echo json_encode(['assertions' => $assertions, 'result' => 'PASS']) . "\n";
 } finally {
 	$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
