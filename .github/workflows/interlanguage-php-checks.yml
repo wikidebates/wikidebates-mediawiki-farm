@@ -17,7 +17,9 @@
 				"skins/MinervaNeue",
 				"ops/interlanguage/**",
 				"includes/Defines.php",
-				"tests/ci/prepareMediaWikiRelease.py"
+				"tests/ci/prepareMediaWikiRelease.py",
+				"tests/ci/interlanguage-cache-boundary.sh",
+				"tests/ci/interlanguage-*.php"
 			]
 		},
 		"pull_request": {
@@ -33,7 +35,9 @@
 				"skins/MinervaNeue",
 				"ops/interlanguage/**",
 				"includes/Defines.php",
-				"tests/ci/prepareMediaWikiRelease.py"
+				"tests/ci/prepareMediaWikiRelease.py",
+				"tests/ci/interlanguage-cache-boundary.sh",
+				"tests/ci/interlanguage-*.php"
 			]
 		},
 		"workflow_dispatch": null
