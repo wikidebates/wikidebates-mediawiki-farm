@@ -7,7 +7,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "dddfd273abc4fae636f6c181e3578885cca980d3"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "b862d2675609581208e969b2366630db2550c612"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -332,7 +332,7 @@ if ( PHP_SAPI !== 'cli' || getenv( 'CI' ) !== 'true' ||
 	throw new RuntimeException( 'Wrong disposable inspection context' );
 }
 $name = getenv( 'WD_INSPECTION_SUBJECT' );
-if ( !in_array( $name, [ 'dependent', 'fallback', 'magic', 'unlinked', 'replacement', 'unregistered' ], true ) ) {
+if ( !in_array( $name, [ 'dependent', 'fallback', 'magic', 'unlinked', 'replacement', 'unregistered', 'disk new' ], true ) ) {
 	throw new RuntimeException( 'Unexpected synthetic subject' );
 }
 $title = \MediaWiki\Title\Title::newFromText( 'WD cache boundary ' . $name );
@@ -1435,15 +1435,67 @@ def producer_current(witness):
 	assert len(lines) == 1 and lines[0] in ('true', 'false'), (result.stdout, result.stderr)
 	return lines[0] == 'true'
 
+# The preceding fixture used broad read grants on the central database.
+# Narrow ONLY the disposable EN account before creating a private table.
+# No production privilege changes or production migration are authorized.
+sql('fr', "REVOKE SELECT ON ill_ci_fr.* FROM 'ill_client_en'@'%'")
+for table in ('page', 'redirect', 'langlinks', 'interlanguage_links'):
+	sql('fr', "GRANT SELECT ON ill_ci_fr." + table + " TO 'ill_client_en'@'%'")
+assert inspect('disk new')['state'] == 'native'
+schema = pathlib.Path('extensions/Interlanguage/sql/mysql/tables-generated-native-witness.sql')
+sql('fr', schema.read_text())
+denied = subprocess.run([
+	'mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=ill_client_en',
+	'--batch', 'ill_ci_fr', '-e', 'SELECT COUNT(*) FROM interlanguage_native_witness',
+], env=dict(os.environ, MYSQL_PWD='ci-only-ill-client'), capture_output=True, text=True)
+assert denied.returncode != 0 and '1142' in denied.stderr, (denied.returncode, denied.stderr)
+print('WD_INTERLANGUAGE_NATIVE_REGISTER_PRIVATE=PASS', flush=True)
+
+def register_call(pageid, generation=None):
+	if generation is None:
+		code = "InterlanguageNativeWitnessStore::readObserved( (int)getenv( 'WD_CI_REGISTER_PAGE' ) )"
+	else:
+		code = "InterlanguageNativeWitnessStore::complete( (int)getenv( 'WD_CI_REGISTER_PAGE' ), getenv( 'WD_CI_REGISTER_GENERATION' ) )"
+	result = subprocess.run(
+		['php', 'maintenance/run.php', 'eval'],
+		input="echo 'WD_NATIVE_REGISTER_RESULT ' . json_encode( " + code + ", JSON_THROW_ON_ERROR ) . \"\\n\";\n",
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php'),
+			WD_CI_REGISTER_PAGE=str(pageid), WD_CI_REGISTER_GENERATION=generation or ''),
+		text=True, capture_output=True, check=True, timeout=30)
+	lines = [line.removeprefix('WD_NATIVE_REGISTER_RESULT ') for line in result.stdout.splitlines()
+		if line.startswith('WD_NATIVE_REGISTER_RESULT ')]
+	assert len(lines) == 1, (result.stdout, result.stderr)
+	return json.loads(lines[0])
+
+def register_row(pageid):
+	raw = sql('fr', 'SELECT inw_state, inw_generation FROM interlanguage_native_witness WHERE inw_page=' + str(pageid))
+	assert re.fullmatch(r'[01]\t[a-f0-9]{32}', raw), raw
+	state, token = raw.split('\t')
+	return int(state), token
+
+def assert_stored_witness(witness):
+	stored = register_call(witness['pageid'])
+	assert stored is not None, witness
+	for key in ('wiki', 'pageid', 'revision', 'namespace', 'title', 'native_sha256'):
+		assert stored[key] == witness[key], (stored, witness)
+	records = [json.loads(line) for line in producer_log.read_text().splitlines()]
+	assert any(row['witness'] == stored and not row['held'] for row in records), stored
+	return stored
+
 edit_disk('fr', producer_name, 'Original central producer [[en:WD cache boundary producer peer old]]')
 old_witness = producer_capture(False)
 old_rows = native_producer_rows(old_witness['pageid'])
 assert old_rows.replace('_', ' ') == 'en\tWD cache boundary producer peer old', old_rows
 assert producer_current(old_witness)
+assert_stored_witness(old_witness)
+first_register_row = register_row(old_witness['pageid'])
+assert first_register_row[0] == 1
 deny_flag = root / 'fr' / 'boundary-read-denied'
 deny_flag.touch()
 try:
 	assert not producer_current(old_witness), 'Central native permission denial did not refuse producer'
+	assert register_call(old_witness['pageid']) is None
+	assert register_row(old_witness['pageid']) == first_register_row
 	assert producer_identity() == (old_witness['pageid'], old_witness['revision'])
 	assert native_producer_rows(old_witness['pageid']) == old_rows
 finally:
@@ -1464,6 +1516,8 @@ assert new_witness['native_sha256'] != old_witness['native_sha256']
 assert native_producer_rows(old_witness['pageid']) == old_rows, 'The fixture did not create an actual mapping lag'
 assert not producer_current(old_witness), 'Old producer must refuse even with identical old SQL mapping'
 assert not producer_current(new_witness), 'New producer must refuse before its SQL mapping is present'
+assert register_call(old_witness['pageid']) is None
+assert register_row(old_witness['pageid']) == first_register_row
 print('WD_INTERLANGUAGE_NATIVE_PRODUCER_GAP ' + json.dumps({
 	'latest_revision_changed': True, 'old_native_rows_unchanged': True,
 	'old_producer_refused': True, 'new_producer_refused': True,
@@ -1484,6 +1538,61 @@ assert not producer_current(old_witness)
 assert producer_current(new_witness) and producer_current(refreshed)
 print('WD_INTERLANGUAGE_NATIVE_PRODUCER_GAP=PASS', flush=True)
 print('WD_INTERLANGUAGE_NATIVE_PRODUCER_WITNESS=PASS', flush=True)
+assert_stored_witness(refreshed)
+current_register_row = register_row(pageid)
+assert current_register_row[0] == 1 and current_register_row[1] != first_register_row[1]
+
+def refresh_producer():
+	subprocess.run([
+		'php', 'maintenance/run.php', 'refreshLinks', '--namespace=0', '--e='+str(pageid), str(pageid)
+	], env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True, timeout=30)
+
+# Hold the register completion after two actual native post-commit
+# callbacks, with the SAME revision and native row set. These are
+# sequential independent processes, not a simultaneous DB race.
+completion_log = root / 'fr' / 'boundary-native-register.log'
+completion_flag = root / 'fr' / 'boundary-hold-native-completion'
+completion_flag.touch()
+try:
+	refresh_producer()
+	pending1 = register_row(pageid)
+	assert pending1[0] == 0 and register_call(pageid) is None
+	refresh_producer()
+	pending2 = register_row(pageid)
+	assert pending2[0] == 0 and pending1[1] != pending2[1] and register_call(pageid) is None
+finally:
+	completion_flag.unlink()
+receipts = [json.loads(line) for line in completion_log.read_text().splitlines()]
+for token in (pending1[1], pending2[1]):
+	assert any(row['pageid'] == pageid and row['generation'] == token and row['held'] and
+		not row['completed'] for row in receipts), receipts
+assert native_producer_rows(pageid) == new_rows
+assert register_call(pageid, pending1[1]) is False
+assert register_row(pageid) == pending2 and register_call(pageid) is None
+# The latest token corresponds to an actual completed native update.
+assert register_call(pageid, pending2[1]) is True
+assert register_call(pageid, pending2[1]) is False
+assert register_row(pageid) == (1, pending2[1])
+assert_stored_witness(producer_capture(False))
+print('WD_INTERLANGUAGE_NATIVE_REGISTER_STALE_COMPLETION=PASS', flush=True)
+
+# An update with no recorded producer invalidates, even though its
+# exact native rows and revision are unchanged.
+unwitnessed_flag = root / 'fr' / 'boundary-unwitnessed-native-update'
+unwitnessed_flag.touch()
+try:
+	refresh_producer()
+finally:
+	unwitnessed_flag.unlink()
+unknown = register_row(pageid)
+assert unknown[0] == 0 and register_call(pageid) is None
+assert register_call(pageid, unknown[1]) is False
+assert native_producer_rows(pageid) == new_rows
+refresh_producer()
+assert_stored_witness(producer_capture(False))
+assert register_row(pageid)[0] == 1
+print('WD_INTERLANGUAGE_NATIVE_REGISTER_UNWITNESSED=PASS', flush=True)
+print('WD_INTERLANGUAGE_NATIVE_WITNESS_REGISTER=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')

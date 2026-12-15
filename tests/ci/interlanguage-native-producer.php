@@ -16,7 +16,11 @@ if ( getenv( 'CI' ) !== 'true' || getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
 	throw new RuntimeException( 'Wrong disposable native producer context' );
 }
 
-$wgHooks['RevisionDataUpdates'][] = static function ( $title, $rendered, &$updates ) {
+// Only this synthetic source participates in the private SQL register.
+$candidates = new WeakMap();
+$generations = new WeakMap();
+
+$wgHooks['RevisionDataUpdates'][] = static function ( $title, $rendered, &$updates ) use ( $candidates ) {
 	if ( $title->getNamespace() !== NS_MAIN ||
 		$title->getDBkey() !== 'WD_cache_boundary_producer_central' ) {
 		return true;
@@ -60,6 +64,46 @@ $wgHooks['RevisionDataUpdates'][] = static function ( $title, $rendered, &$updat
 		}
 		unset( $updates[array_key_first( $matching )] );
 		$updates = array_values( $updates );
+	}
+	if ( !$hold && $witness !== null && count( $matching ) === 1 &&
+		!is_file( $root . '/fr/boundary-unwitnessed-native-update' ) ) {
+		$candidates[reset( $matching )] = $witness;
+	}
+	return true;
+};
+
+$wgHooks['LinksUpdate'][] = static function ( $update ) use ( $candidates, $generations ) {
+	$title = $update->getTitle();
+	if ( $title->getNamespace() !== NS_MAIN ||
+		$title->getDBkey() !== 'WD_cache_boundary_producer_central' ) {
+		return true;
+	}
+	if ( PHP_SAPI !== 'cli' || WikiMap::getCurrentWikiId() !== 'ill_ci_fr' ) {
+		throw new RuntimeException( 'Wrong disposable register writer' );
+	}
+	$id = (int)$update->getPageId();
+	$witness = $candidates[$update] ?? null;
+	unset( $candidates[$update] );
+	$generation = InterlanguageNativeWitnessStore::begin( $id, $witness );
+	$generations[$update] = [ 'pageid' => $id, 'generation' => $generation ];
+	return true;
+};
+
+$wgHooks['LinksUpdateComplete'][] = static function ( $update, $ticket ) use ( $generations ) {
+	$record = $generations[$update] ?? null;
+	if ( $record === null ) {
+		return true;
+	}
+	unset( $generations[$update] );
+	$root = getenv( 'WD_BOUNDARY_CONFIG' );
+	$held = is_file( $root . '/fr/boundary-hold-native-completion' );
+	$record['held'] = $held;
+	$record['completed'] = !$held && InterlanguageNativeWitnessStore::complete(
+		$record['pageid'], $record['generation']
+	);
+	if ( file_put_contents( $root . '/fr/boundary-native-register.log',
+		json_encode( $record, JSON_THROW_ON_ERROR ) . "\n", FILE_APPEND | LOCK_EX ) === false ) {
+		throw new RuntimeException( 'Could not record disposable native completion' );
 	}
 	return true;
 };
