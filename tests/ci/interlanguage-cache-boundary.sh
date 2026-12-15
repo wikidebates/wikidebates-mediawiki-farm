@@ -7,7 +7,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "2dca286bf26f0f3485e77716e099fe4e4c323c32"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "3ed071296461466bba0949373bd26dd8a54deee4"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -463,13 +463,19 @@ if ( !ctype_digit( $id ) || (int)$id <= 0 ||
 	throw new RuntimeException( 'Invalid fixture revision operation' );
 }
 $id = (int)$id;
-$title = Title::makeTitleSafe( NS_MAIN, 'WD_cache_boundary_central' );
+$dependency = getenv( 'WD_CI_REVDEL_DEPENDENCY' );
+if ( $dependency !== false && $dependency !== '1' ) {
+	throw new RuntimeException( 'Unexpected disposable dependency selector' );
+}
+$title = $dependency === '1'
+	? Title::makeTitleSafe( NS_TEMPLATE, 'WD_cache_boundary_producer_template' )
+	: Title::makeTitleSafe( NS_MAIN, 'WD_cache_boundary_central' );
 $services = MediaWikiServices::getInstance();
 $db = $services->getConnectionProvider()->getPrimaryDatabase();
 $row = $db->selectRow(
 	[ 'p' => 'page', 'r' => 'revision' ],
 	[ 'p.page_latest', 'r.rev_deleted' ],
-	[ 'p.page_namespace' => NS_MAIN, 'p.page_title' => $title->getDBkey(), 'r.rev_id' => $id ],
+	[ 'p.page_namespace' => $title->getNamespace(), 'p.page_title' => $title->getDBkey(), 'r.rev_id' => $id ],
 	__METHOD__, [],
 	[ 'r' => [ 'JOIN', 'r.rev_page = p.page_id' ] ]
 );
@@ -1413,6 +1419,7 @@ def producer_capture(held):
 	witness = matches[-1]['witness']
 	assert witness['wiki'] == 'ill_ci_fr' and witness['pageid'] == pageid and witness['revision'] == revision, witness
 	assert witness['title'] == producer_name and witness['namespace'] == 0, witness
+	assert witness['version'] == 2 and isinstance(witness['sources'], list), witness
 	assert re.fullmatch(r'[0-9a-f]{64}', witness['native_sha256']), witness
 	assert all(row['witness']['native_sha256'] == witness['native_sha256'] for row in matches), matches
 	print('WD_INTERLANGUAGE_NATIVE_PRODUCER ' + json.dumps({
@@ -1477,7 +1484,7 @@ def register_row(pageid):
 def assert_stored_witness(witness):
 	stored = register_call(witness['pageid'])
 	assert stored is not None, witness
-	for key in ('wiki', 'pageid', 'revision', 'namespace', 'title', 'native_sha256'):
+	for key in ('version', 'wiki', 'pageid', 'revision', 'namespace', 'title', 'native_sha256', 'sources'):
 		assert stored[key] == witness[key], (stored, witness)
 	records = [json.loads(line) for line in producer_log.read_text().splitlines()]
 	assert any(row['witness'] == stored and not row['held'] for row in records), stored
@@ -1485,6 +1492,10 @@ def assert_stored_witness(witness):
 
 edit_disk('fr', producer_name, 'Original central producer [[en:WD cache boundary producer peer old]]')
 old_witness = producer_capture(False)
+assert old_witness['sources'] == [], old_witness
+legacy_witness = {key: value for key, value in old_witness.items() if key != 'sources'}
+legacy_witness['version'] = 1
+assert not producer_current(legacy_witness), 'Legacy source-free witness must refuse'
 old_rows = native_producer_rows(old_witness['pageid'])
 assert old_rows.replace('_', ' ') == 'en\tWD cache boundary producer peer old', old_rows
 assert producer_current(old_witness)
@@ -1612,6 +1623,85 @@ refresh_producer()
 assert_stored_witness(producer_capture(False))
 assert register_row(pageid)[0] == 1
 assert native_producer_rows(pageid) == new_rows
+
+# Reuse Core's historical transclusion witnesses on an actual native
+# language-link producer, not a fabricated ParserOutput or source list.
+template_key = 'WD_cache_boundary_producer_template'
+template_name = 'Template:' + template_key
+
+def template_identity():
+	value = sql('fr', "SELECT CONCAT(page_id,':',page_latest) FROM page WHERE page_namespace=10 AND page_title='" + template_key + "'")
+	assert re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', value), value
+	return tuple(map(int, value.split(':')))
+
+edit_disk('fr', template_name, '<includeonly>[[en:WD cache boundary producer peer new]]</includeonly>')
+template_id, historical_id = template_identity()
+# The link occurs ONLY in the template. The native LinksUpdate for the
+# central source must get it from the real transcluded revision.
+edit_disk('fr', producer_name, 'Central producer using {{WD cache boundary producer template}}')
+historical_witness = producer_capture(False)
+expected_source = {'pageid': template_id, 'revision': historical_id,
+	'namespace': 10, 'title': template_key}
+assert historical_witness['sources'] == [expected_source], historical_witness
+assert historical_witness['pageid'] == pageid
+assert native_producer_rows(pageid) == new_rows
+assert producer_current(historical_witness)
+assert assert_stored_witness(historical_witness) == historical_witness
+stable_identity = producer_identity()
+stable_register = register_row(pageid)
+stable_payload = sql('fr', 'SELECT HEX(inw_payload) FROM interlanguage_native_witness WHERE inw_page=' + str(pageid))
+assert stable_register[0] == 1 and stable_payload
+
+# Change the model without changing its language link. Do not refresh
+# the central producer, drain jobs, or rebuild its saved source witness.
+edit_disk('fr', template_name, '<includeonly>New public template revision [[en:WD cache boundary producer peer new]]</includeonly>')
+live_template_id, live_template_revision = template_identity()
+assert live_template_id == template_id and live_template_revision != historical_id
+assert producer_identity() == stable_identity
+assert native_producer_rows(pageid) == new_rows
+assert register_row(pageid) == stable_register
+assert producer_current(historical_witness)
+assert register_call(pageid) == historical_witness
+query = 'SELECT rev_deleted FROM revision WHERE rev_page=' + str(template_id) + ' AND rev_id=' + str(historical_id)
+assert sql('fr', query) == '0'
+
+def dependency_revdel(action):
+	result = subprocess.run(
+		['php', 'maintenance/run.php', 'eval'],
+		input="require getenv('WD_CI_REVDEL_FILE');\n", text=True,
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php'),
+			WD_CI_REVDEL_FILE=str(root / 'fr' / 'revdel-fixture.php'),
+			WD_CI_REVDEL_ACTION=action, WD_CI_REVDEL_ID=str(historical_id),
+			WD_CI_REVDEL_DEPENDENCY='1'), capture_output=True, timeout=30)
+	assert result.returncode == 0 and 'WD_NATIVE_REVDEL=PASS' in result.stdout, (action, result.stdout, result.stderr)
+
+dependency_revdel('hide')
+try:
+	assert sql('fr', query) == '1'
+	assert producer_identity() == stable_identity and template_identity() == (template_id, live_template_revision)
+	assert native_producer_rows(pageid) == new_rows
+	assert register_row(pageid) == stable_register
+	assert not producer_current(historical_witness), 'Hidden historical template revision must refuse'
+	assert register_call(pageid) is None, 'Committed register must not bypass historical source visibility'
+	assert sql('fr', 'SELECT HEX(inw_payload) FROM interlanguage_native_witness WHERE inw_page=' + str(pageid)) == stable_payload
+finally:
+	dependency_revdel('show')
+assert sql('fr', query) == '0'
+assert producer_identity() == stable_identity and native_producer_rows(pageid) == new_rows
+assert register_row(pageid) == stable_register
+assert producer_current(historical_witness)
+assert register_call(pageid) == historical_witness
+assert sql('fr', 'SELECT HEX(inw_payload) FROM interlanguage_native_witness WHERE inw_page=' + str(pageid)) == stable_payload
+print('WD_INTERLANGUAGE_NATIVE_HISTORICAL_SOURCES ' + json.dumps({
+	'actual_template_produced_native_mapping': True,
+	'original_template_revision_bound': True,
+	'live_template_revision_changed': True,
+	'root_revision_and_native_rows_unchanged': True,
+	'original_register_payload_unchanged': True,
+	'hidden_original_refused': True, 'public_control_restored': True,
+	'cross_wiki_admission_authorized': False,
+}, separators=(',', ':')), flush=True)
+print('WD_INTERLANGUAGE_NATIVE_HISTORICAL_SOURCES=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
