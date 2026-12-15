@@ -2212,7 +2212,33 @@ try:
 		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True, timeout=30)
 	assert sql('fr', 'SELECT COUNT(*) FROM page WHERE page_id=' + str(live_id)) == '0'
 	assert register_call(live_id) is None and live_observation() is None
-	assert register_row(live_id)[0] == 0
+	removed_generation = register_row(live_id)
+	assert removed_generation[0] == 0
+	# Restore through the real native path, not through an INSERT or
+	# copied register payload. A restored page can reuse its former ID.
+	subprocess.run(['php', 'maintenance/run.php', 'undelete', '--user', 'Admin',
+		moved_source.replace('_', ' ')],
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php')), check=True, timeout=30)
+	restored_id, restored_revision = live_identity(moved_source)
+	assert restored_revision == moved['revision'], (restored_id, restored_revision)
+	# If the restoration already materialized a valid witness, its
+	# generation must be new. Otherwise use the ordinary native refresh.
+	if restored_id == live_id:
+		assert register_call(restored_id, removed_generation[1]) is False
+	restored = register_call(restored_id)
+	if restored is not None:
+		assert restored['pageid'] == restored_id and restored['revision'] == restored_revision
+		assert register_row(restored_id)[0] == 1
+		assert register_row(restored_id)[1] != removed_generation[1]
+	live_id = restored_id
+	live_refresh()
+	restored = live_observation()
+	assert restored is not None and restored['pageid'] == restored_id
+	assert restored['revision'] == restored_revision and restored['title'] == moved_source
+	assert register_row(restored_id)[0] == 1
+	assert register_row(restored_id)[1] != removed_generation[1]
+	assert pair_dependent(restored, live_peer_title) is not None
+	print('WD_INTERLANGUAGE_PRODUCTION_WRITER_RESTORE=PASS', flush=True)
 	print('WD_INTERLANGUAGE_PRODUCTION_WRITER_LIFECYCLE=PASS', flush=True)
 finally:
 	writer_flag.unlink()
