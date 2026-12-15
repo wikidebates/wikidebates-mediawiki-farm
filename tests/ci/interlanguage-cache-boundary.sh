@@ -7,6 +7,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "19773d3891cd48b7937c0c0b3ecf41df508dc217"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -66,6 +67,8 @@ edit_page en 'WD cache boundary fallback' 'English fallback'
 edit_page en 'WD cache boundary unlinked' 'No central mapping'
 edit_page en 'WD cache boundary magic' '{{interlanguage:WD cache boundary central}}'
 edit_page en 'WD cache boundary replacement' 'Replacement peer'
+edit_page en 'WD cache boundary unregistered' 'Local page before central creation'
+edit_page fr 'WD cache boundary unregistered' 'Central page after local creation'
 test "$(sql ill_ci_fr -e "SELECT COUNT(*) FROM langlinks JOIN page ON page_id=ll_from WHERE page_title='WD_cache_boundary_central' AND ll_lang='en' AND ll_title='WD cache boundary dependent'")" = 1 || \
 	test "$(sql ill_ci_fr -e "SELECT COUNT(*) FROM langlinks JOIN page ON page_id=ll_from WHERE page_title='WD_cache_boundary_central' AND ll_lang='en' AND REPLACE(ll_title,'_',' ')='WD cache boundary dependent'")" = 1
 test "$(sql ill_ci_fr -e "SELECT COUNT(*) FROM interlanguage_links JOIN page ON page_id=ill_from WHERE page_title='WD_cache_boundary_fallback' AND ill_lang='en'")" = 1
@@ -77,6 +80,62 @@ for lang in fr en; do
 	curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
 		"http://127.0.0.1:${ports[$lang]}/api.php?action=query&meta=siteinfo&format=json" >/dev/null
 done
+# The read-only resolver is measured independently of the HTTP producer.
+cat > "$config/en/inspect-fixture.php" <<'PHP'
+<?php
+// This file is generated only by the disposable CI fixture, never deployed.
+if ( PHP_SAPI !== 'cli' || getenv( 'CI' ) !== 'true' ||
+	getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+	getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+	\MediaWiki\WikiMap\WikiMap::getCurrentWikiId() !== 'ill_ci_en' ||
+	$GLOBALS['wgInterlanguageExtensionDB'] !== 'ill_ci_fr' ) {
+	throw new RuntimeException( 'Wrong disposable inspection context' );
+}
+$name = getenv( 'WD_INSPECTION_SUBJECT' );
+if ( !in_array( $name, [ 'dependent', 'fallback', 'magic', 'unlinked', 'replacement', 'unregistered' ], true ) ) {
+	throw new RuntimeException( 'Unexpected synthetic subject' );
+}
+$title = \MediaWiki\Title\Title::newFromText( 'WD cache boundary ' . $name );
+$provider = \MediaWiki\MediaWikiServices::getInstance()->getConnectionProvider();
+$local = $provider->getPrimaryDatabase();
+$central = $provider->getPrimaryDatabase( 'ill_ci_fr' );
+foreach ( [ [ $local, 'ill_ci_en' ], [ $central, 'ill_ci_fr' ] ] as [ $db, $domain ] ) {
+	if ( $db->getDomainID() !== $domain || $db->getReferenceRole() !== \Wikimedia\Rdbms\ILoadBalancer::DB_PRIMARY ) {
+		throw new RuntimeException( 'Wrong fixture primary identity' );
+	}
+}
+$questions = static function ( $db ): int {
+	$row = $db->query( "SHOW SESSION STATUS LIKE 'Questions'", __METHOD__ )->fetchRow();
+	if ( !$row || !isset( $row[1] ) || !ctype_digit( (string)$row[1] ) ) {
+		throw new RuntimeException( 'Missing disposable statement counter' );
+	}
+	return (int)$row[1];
+};
+$extension = new InterlanguageExtension();
+$startLocal = $questions( $local );
+$startCentral = $questions( $central );
+$times = [];
+$observations = [];
+for ( $i = 0; $i < 5; $i++ ) {
+	$start = hrtime( true );
+	$observations[] = $extension->inspectAutomaticMapping( $local, $central, $title );
+	$times[] = (int)round( ( hrtime( true ) - $start ) / 1000 );
+}
+$localDelta = $questions( $local ) - $startLocal;
+$centralDelta = $questions( $central ) - $startCentral;
+foreach ( $observations as $observation ) {
+	if ( $observation !== $observations[0] ) {
+		throw new RuntimeException( 'Inconsistent stable fixture observations' );
+	}
+}
+sort( $times, SORT_NUMERIC );
+echo 'WD_INSPECTION_RESULT ' . json_encode( [
+	'observation' => $observations[0], 'samples' => count( $times ),
+	'median_us' => $times[2], 'max_us' => $times[4],
+	'local_session_questions_delta' => $localDelta,
+	'central_session_questions_delta' => $centralDelta,
+], JSON_THROW_ON_ERROR ) . "\n";
+PHP
 # Independent HTTP processes, no fabricated proof, no cache admission change.
 export WD_BOUNDARY_CONFIG="$config"
 python3 - <<'PY'
@@ -136,6 +195,43 @@ def observe(lang, name, skin):
 	facts['hreflang'] = sorted(x for x in head.alternates if x)
 	return facts
 
+def sql(wiki, query):
+	return subprocess.check_output([
+		'mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=root',
+		'--batch', '--skip-column-names', 'ill_ci_' + wiki, '-e', query
+	], text=True).strip()
+
+def mapping_rows():
+	return sql('fr', 'SELECT ill_from,HEX(ill_lang),HEX(ill_title) FROM interlanguage_links ORDER BY ill_from,ill_lang')
+
+def inspect(name):
+	before = mapping_rows()
+	result = subprocess.run([
+		'php', 'maintenance/run.php', 'eval'
+	], input="require getenv('WD_INSPECTION_FILE');\n", text=True,
+		env=dict(os.environ, MW_CONFIG_FILE=str(root / 'en' / 'LocalSettings.php'),
+			WD_INSPECTION_FILE=str(root / 'en' / 'inspect-fixture.php'),
+			WD_INSPECTION_SUBJECT=name), capture_output=True, check=True, timeout=30)
+	lines = [line.removeprefix('WD_INSPECTION_RESULT ') for line in result.stdout.splitlines()
+		if line.startswith('WD_INSPECTION_RESULT ')]
+	assert len(lines) == 1, (name, result.stdout, result.stderr)
+	facts = json.loads(lines[0])
+	assert before == mapping_rows(), 'Read-only inspection changed supplemental mappings'
+	observation = facts.pop('observation')
+	print('WD_INTERLANGUAGE_INSPECTION ' + json.dumps({
+		'subject': name, 'state': observation['state'], 'mapping_rows_unchanged': True,
+		**facts,
+	}, separators=(',', ':')), flush=True)
+	return observation
+
+def structured_links(observation):
+	return [row['lang'] + ':' + row['*'] for row in observation.get('links', [])]
+
+# A lookup alone must not create the missing supplemental row, even when
+# the same-title producer would register it on a subsequent normal parse.
+unregistered = inspect('unregistered')
+assert unregistered == {'state': 'same-title-unregistered'}, unregistered
+
 cases = [
 	('en', 'dependent', 'automatic'),
 	('en', 'fallback', 'automatic'),
@@ -173,15 +269,16 @@ for lang, subject, kind in cases:
 		# Native link UI and SEO are independently observed, not inferred
 		# from the module flag. A cache miss is never reported as a native hit.
 		assert any(warm['final_links']) if kind in ('automatic', 'native', 'supplemental') else True, warm
+		if lang == 'en' and skin == 'vector':
+			current = inspect(subject)
+			if kind == 'automatic':
+				assert current['state'] in ('native', 'supplemental', 'same-title'), current
+				assert structured_links(current) == warm['final_links'], (current, warm)
+			else:
+				assert current == {'state': 'no-match'}, current
 # Change only the central mapping through a real native edit. The
 # existing fixture keeps JobRunRate=0 and does not drain remote purge jobs.
 # Observe rather than presume what the dependent ParserCache/HTML retains.
-def sql(wiki, query):
-	return subprocess.check_output([
-		'mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=root',
-		'--batch', '--skip-column-names', 'ill_ci_' + wiki, '-e', query
-	], text=True).strip()
-
 subject = 'WD_cache_boundary_dependent'
 identity_query = "SELECT CONCAT(page_latest, ':', page_touched) FROM page WHERE page_namespace=0 AND page_title='" + subject + "'"
 before_identity = sql('en', identity_query)
@@ -201,6 +298,11 @@ mapping = sql('fr', "SELECT REPLACE(ll_title,'_',' ') FROM langlinks JOIN page O
 assert mapping == 'WD cache boundary replacement', mapping
 after = observe('en', subject, 'vector')
 new_after = observe('en', new_subject, 'vector')
+old_current = inspect('dependent')
+new_current = inspect('replacement')
+assert old_current == {'state': 'no-match'}, old_current
+assert new_current['state'] == 'native' and any(link.startswith('fr:') for link in structured_links(new_current)), new_current
+print('WD_INTERLANGUAGE_INSPECTION_REMAP=PASS', flush=True)
 def same_render(left, right):
 	# A matching body hash or one generic HIT log is insufficient.
 	a, = left['outputs']
@@ -244,6 +346,8 @@ assert not any(link.startswith('fr:') for link in old_refreshed['final_links']),
 assert any(row['module'] and not row['capture'] and not row['output_boundary'] for row in new_refreshed['outputs']), new_refreshed
 assert any(link.startswith('fr:') for link in new_refreshed['final_links']), new_refreshed
 assert not same_render(new_before, new_refreshed), new_refreshed
+assert structured_links(new_current) == new_refreshed['final_links'], (new_current, new_refreshed)
+assert structured_links(old_current) == old_refreshed['final_links'], (old_current, old_refreshed)
 print('WD_INTERLANGUAGE_REMAP ' + json.dumps({
 	'central_mapping_changed': True,
 	'dependent_identity_unchanged': before_identity == sql('en', identity_query),
