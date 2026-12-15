@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "60e89a21a1848ed0ea71ecc5ca294cdf192e84bf"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "746bf6e37ddfb4a8fe18aa85f1c4991816c03a23"
 php -l "$root/includes/api/ApiMain.php"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
@@ -108,7 +108,8 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 		];
 	}
 	// Reading uses its own disposable store and independent approval.
-	$wgWikidebatesReadingCacheDirectory = __DIR__ . '/boundary-reading-cache';
+	$wgWikidebatesReadingCacheDirectory = __DIR__ . ( is_file( __DIR__ . '/boundary-reading-cli-store' ) ?
+		'/boundary-reading-cli-cache' : '/boundary-reading-cache' );
 	$wgWikidebatesReadingCacheTTL = 0;
 	$wgWikidebatesReadingFragments = true;
 	$wgWikidebatesReadingSharedFragments = true;
@@ -3218,6 +3219,51 @@ try:
 					hidden.rename(original)
 			assert original_pair_files() == files
 			print('WD_INTERLANGUAGE_READING_NATIVE_MISS_HIT=PASS', flush=True)
+			# Separate disposable store for the actual nightly CLI job. The
+			# native API original remains untouched throughout this control.
+			cli_flag = root / 'en' / 'boundary-reading-cli-store'
+			cli_root = root / 'en' / 'boundary-reading-cli-cache'
+			cli_root.mkdir(mode=0o700, exist_ok=True)
+			def cli_facts():
+				return {str(path): (path.stat().st_ino, path.stat().st_mtime_ns,
+					hashlib.sha256(path.read_bytes()).hexdigest())
+					for path in cli_root.rglob('*.interlanguage.cache')}
+			def reading_job(expected):
+				for trace in boundary_traces:
+					(root / 'en' / trace).unlink(missing_ok=True)
+				serve_flag.touch()
+				try:
+					result = pair_eval('en', r"(function () { $t = \MediaWiki\Title\Title::newFromText( 'WD cache boundary producer peer old' ); $job = new \MediaWiki\Extension\Wikidebates\Reading\WarmFragmentsJob( $t ); return ['ok' => $job->run(), 'preparation' => $job->getPreparation()]; })()")
+					assert result == {'ok': True, 'preparation': expected}, result
+					parse_log = root / 'en' / 'boundary-parses.log'
+					assert not parse_log.exists() or not any(json.loads(line)['title'] == old_peer_name
+						for line in parse_log.read_text().splitlines()), 'Reading CLI reparsed subject'
+				finally:
+					serve_flag.unlink(missing_ok=True)
+			cli_flag.touch()
+			try:
+				assert not cli_facts()
+				reading_job({'status': 'created', 'source': 'vector-file'})
+				cli_original = cli_facts()
+				assert len(cli_original) == 1
+				assert reading_http('HIT; source=interlanguage')['html'] == reading_first['html']
+				moved = []
+				try:
+					for path in files:
+						original = pathlib.Path(path)
+						hidden = original.with_name(original.name + '.reading-cli-hit-control')
+						original.rename(hidden)
+						moved.append((hidden, original))
+					reading_job({'status': 'already-valid', 'source': 'fragment-cache'})
+					assert cli_facts() == cli_original
+				finally:
+					for hidden, original in moved:
+						hidden.rename(original)
+				assert original_pair_files() == files
+			finally:
+				cli_flag.unlink(missing_ok=True)
+			assert reading_facts() == reading_original
+			print('WD_INTERLANGUAGE_READING_CLI_PREWARM=PASS', flush=True)
 			# Use the actual MediaWiki purge and deferred-update path; the
 			# independently approved policy makes this an indirect touch.
 			query = "SELECT CONCAT(page_latest,':',page_touched) FROM page WHERE page_namespace=0 AND page_title='" + old_peer_name + "'"
