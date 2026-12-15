@@ -9,7 +9,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "04dad00f07437932e38cdbf7db0f2d8a24b1c941"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "4203aeba9d19dc24d04c445414b0db801826d0af"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
@@ -199,6 +199,7 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 		}
 	}
 	$pairProjection = null;
+	$pairLocalSources = null;
 	$pairFile = __DIR__ . '/boundary-original-direct-pair.json';
 	if ( $name === 'WD_cache_boundary_producer_peer_old' && is_file( $pairFile ) ) {
 		if ( PHP_SAPI !== 'cli-server' || getenv( 'CI' ) !== 'true' ||
@@ -239,6 +240,14 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 			'foreign-revision-not-attested' => $matches( $po, $foreignRevision ),
 			'ordinary-capture-still-refuses' => $witness::capture( $po ) === null,
 		];
+		$pairLocalSources = $witness::captureDirectInterlanguageSources( $po, $out->getTitle(), $pair );
+		$pairProjection['local-sources-captured'] = is_array( $pairLocalSources ) && $pairLocalSources !== [];
+		$pairProjection['local-sources-wrong-pair-refused'] =
+			$witness::captureDirectInterlanguageSources( $po, $out->getTitle(), $badSource ) === null;
+		$pairProjection['local-sources-mixed-refused'] =
+			$witness::captureDirectInterlanguageSources( $copy, $out->getTitle(), $pair ) === null;
+		$pairProjection['local-sources-bad-property-refused'] =
+			$witness::captureDirectInterlanguageSources( $badProperty, $out->getTitle(), $pair ) === null;
 		$pairProjection['original-unchanged'] = $beforePair === $snapshot();
 		if ( in_array( false, $pairProjection, true ) ) {
 			throw new RuntimeException( 'Original pair projection control failed' );
@@ -246,6 +255,7 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 	}
 	$rows[] = [
 		'pair_projection' => $pairProjection,
+		'pair_local_sources' => $pairLocalSources,
 		'origin' => $origin,
 		'ui_binding' => $bindingTokens,
 		'ui_binding_state' => $bindingState,
@@ -537,7 +547,7 @@ use MediaWiki\WikiMap\WikiMap;
 if ( PHP_SAPI !== 'cli' || getenv( 'CI' ) !== 'true' ||
 	getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
 	getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
-	WikiMap::getCurrentWikiId() !== 'ill_ci_fr' ) {
+	!in_array( WikiMap::getCurrentWikiId(), [ 'ill_ci_fr', 'ill_ci_en' ], true ) ) {
 	throw new RuntimeException( 'Wrong disposable RevDel context' );
 }
 $id = getenv( 'WD_CI_REVDEL_ID' );
@@ -548,12 +558,19 @@ if ( !ctype_digit( $id ) || (int)$id <= 0 ||
 }
 $id = (int)$id;
 $dependency = getenv( 'WD_CI_REVDEL_DEPENDENCY' );
-if ( $dependency !== false && $dependency !== '1' ) {
-	throw new RuntimeException( 'Unexpected disposable dependency selector' );
+if ( WikiMap::getCurrentWikiId() === 'ill_ci_en' ) {
+	if ( $dependency !== '2' ) {
+		throw new RuntimeException( 'Wrong disposable EN source selector' );
+	}
+	$title = Title::makeTitleSafe( NS_TEMPLATE, 'WD_cache_boundary_peer_template' );
+} else {
+	if ( $dependency !== false && $dependency !== '1' ) {
+		throw new RuntimeException( 'Unexpected disposable dependency selector' );
+	}
+	$title = $dependency === '1'
+		? Title::makeTitleSafe( NS_TEMPLATE, 'WD_cache_boundary_producer_template' )
+		: Title::makeTitleSafe( NS_MAIN, 'WD_cache_boundary_central' );
 }
-$title = $dependency === '1'
-	? Title::makeTitleSafe( NS_TEMPLATE, 'WD_cache_boundary_producer_template' )
-	: Title::makeTitleSafe( NS_MAIN, 'WD_cache_boundary_central' );
 $services = MediaWikiServices::getInstance();
 $db = $services->getConnectionProvider()->getPrimaryDatabase();
 $row = $db->selectRow(
@@ -599,7 +616,9 @@ echo "WD_NATIVE_REVDEL=PASS\n";
 PHP
 # Grant the already installed synthetic Admin only the fixture right
 # needed for the native operation. No production config is involved.
-printf '\n$wgGroupPermissions["sysop"]["deleterevision"] = true;\n' >> "$config/fr/LocalSettings.php"
+for lang in fr en; do
+	printf '\n$wgGroupPermissions["sysop"]["deleterevision"] = true;\n' >> "$config/$lang/LocalSettings.php"
+done
 # Independent HTTP processes, no fabricated proof, no cache admission change.
 export WD_BOUNDARY_CONFIG="$config"
 python3 - <<'PY'
@@ -1885,7 +1904,15 @@ old_peer_name = 'WD_cache_boundary_producer_peer_old'
 edit_disk('fr', producer_name, 'Direct replacement [[en:WD cache boundary producer peer old]]')
 assert producer_identity()[1] != source_observation['revision']
 assert pair_source() is None and pair_dependent(source_observation) is None
-edit_disk('en', old_peer_name, 'Public replacement peer')
+local_template_key = 'WD_cache_boundary_peer_template'
+local_template_name = 'Template:' + local_template_key
+edit_disk('en', local_template_name, '<includeonly>Public original local source</includeonly>')
+def local_template_identity():
+	raw = sql('en', "SELECT CONCAT(page_id,':',page_latest) FROM page WHERE page_namespace=10 AND page_title='" + local_template_key + "'")
+	assert re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', raw), raw
+	return tuple(map(int, raw.split(':')))
+local_template_id, local_historical_id = local_template_identity()
+edit_disk('en', old_peer_name, 'Public replacement peer using {{WD cache boundary peer template}}')
 replacement = pair_source(old_peer_name.replace('_', ' '))
 assert replacement is not None and replacement['revision'] != source_observation['revision']
 assert pair_dependent(replacement, old_peer_name.replace('_', ' ')) is not None
@@ -2177,11 +2204,45 @@ try:
 			assert row['pair_projection'] and all(row['pair_projection'].values()), facts
 			assert row['ui_binding_state'] == 'native' and row['revision'] == replacement_peer['revision'], facts
 			assert row['capture'] is False and row['output_boundary'] is False, facts
+			assert row['pair_local_sources'] == [{'pageid': local_template_id, 'revision': local_historical_id,
+				'namespace': 10, 'title': local_template_key}], facts
+			assert 'Public original local source' in ''.join(facts['content_blocks']), facts
+			captured_local_sources = row['pair_local_sources']
 			assert facts['final_links'] == ['fr:' + producer_name] and 'fr' in facts['hreflang'], facts
 		print('WD_INTERLANGUAGE_ORIGINAL_DIRECT_PAIR_PROJECTION=PASS', flush=True)
 	finally:
 		projection_path.unlink()
+	# Check the actual original local manifest, not a reconstruction from a
+	# later ParserOutput. Real RevDel on the disposable EN historical model.
+	def captured_local_public():
+		return pair_eval('en',
+			"\\MediaWiki\\Extension\\Wikidebates\\Reading\\FileTransclusionWitness::stillPublic( json_decode( getenv( 'WD_CI_LOCAL_SOURCES' ), true, 16, JSON_THROW_ON_ERROR ) )",
+			WD_CI_LOCAL_SOURCES=json.dumps(captured_local_sources, separators=(',', ':')))
+	assert captured_local_public() is True
+	edit_disk('en', local_template_name, '<includeonly>New local source revision</includeonly>')
+	live_id, live_revision = local_template_identity()
+	assert live_id == local_template_id and live_revision != local_historical_id
+	assert captured_local_public() is True
+	assert_approved()
+	def local_revdel(action):
+		result = subprocess.run(['php', 'maintenance/run.php', 'eval'],
+			input="require getenv('WD_CI_REVDEL_FILE');\n", text=True,
+			env=dict(os.environ, MW_CONFIG_FILE=str(root / 'en' / 'LocalSettings.php'),
+				WD_CI_REVDEL_FILE=str(root / 'fr' / 'revdel-fixture.php'),
+				WD_CI_REVDEL_ACTION=action, WD_CI_REVDEL_ID=str(local_historical_id),
+				WD_CI_REVDEL_DEPENDENCY='2'), capture_output=True, timeout=30)
+		assert result.returncode == 0 and 'WD_NATIVE_REVDEL=PASS' in result.stdout, (action, result.stdout, result.stderr)
+	local_query = 'SELECT rev_deleted FROM revision WHERE rev_page=' + str(local_template_id) + ' AND rev_id=' + str(local_historical_id)
+	local_revdel('hide')
+	try:
+		assert sql('en', local_query) == '1' and captured_local_public() is False
+		assert_withdrawn('en')
+	finally:
+		local_revdel('show')
+	assert sql('en', local_query) == '0' and captured_local_public() is True
+	assert_withdrawn('en')
 	assert_local_markers()
+	print('WD_INTERLANGUAGE_ORIGINAL_LOCAL_SOURCES=PASS', flush=True)
 finally:
 	key_path.unlink()
 print('WD_INTERLANGUAGE_PRIVATE_AUTHENTICATED_TRANSPORT=PASS', flush=True)
