@@ -17,7 +17,7 @@ php -l "$root/tests/ci/interlanguage-store-envelope.php"
 php -l "$root/tests/ci/interlanguage-real-graph-store.php"
 test "$(git hash-object "$root/extensions/MinervaFileCache/src/Store.php")" = "7e8cd8f7cda276379ac611c521e0858c9cb5dec4"
 php -l "$root/extensions/MinervaFileCache/src/Store.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "15860c4f5579bf7c298b49bb2ed9b62290254c64"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "da8937578abcfc2d8b503a8f45fe54f4a4104adc"
 php -l "$root/ops/interlanguage/privatePairSource.php"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
