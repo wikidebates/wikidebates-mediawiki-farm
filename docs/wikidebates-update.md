@@ -22,6 +22,17 @@ l'instantané fusionné figé au début de la commande. `--target SHA` reste
 facultatif si l'on souhaite imposer précisément la version revue. Les migrations
 non admises restent refusées même avec `--yes`.
 
+L'ajout exact et immuable du fichier de définition
+`extensions/Interlanguage/sql/mysql/tables-generated-native-witness.sql`
+est admis pour le checkout du composant Interlanguage uniquement. Son empreinte
+Git complète et son mode sont vérifiés dans le diff brut. Cette admission
+n'exécute aucune instruction SQL, n'autorise ni modification ni suppression de
+la définition et ne rend pas les autres migrations admissibles. La création
+de la table privée sur le wiki source, ses droits d'accès et l'activation du
+producteur restent une opération distincte, après validation explicite.
+Un ancien lanceur qui ne connaît pas cette admission ne doit pas être
+contourné avec `--yes` : utiliser d'abord un lanceur approuvé qui la contient.
+
 Une livraison Farm/Core strictement statique réutilise le coordinateur
 compatible existant : seuls les chemins explicitement admis par la politique
 statique existante et, le cas échéant, l'unique gitlink Core sont concernés.
