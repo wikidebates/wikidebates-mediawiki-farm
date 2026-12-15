@@ -14,7 +14,7 @@ import stat
 import subprocess
 
 from graphScopeContinuity import (
-	LANGUAGES, MAX_CONFIG, MAX_HISTORY, Receipt, Refused, checked_receipt, pair, require,
+	LANGUAGES, MAX_CONFIG, MAX_HISTORY, Receipt, Refused, checked_receipt, digest, pair, require,
 )
 
 MAX_STATE_ENTRIES = 4096
@@ -120,18 +120,23 @@ def json_record(fd, name):
 	return record
 
 
+def prepared_record(fd, *, activation):
+	p = json_record(fd, "prepared.json")
+	require(set(p) == (PREPARED if activation else PREPARED | REBIND_FIELDS) and
+		type(p["mode"]) is int and p["mode"] in (0o600, 0o640, 0o644) and all(
+			type(p[key]) is int and p[key] >= 0 for key in ("mtime_ns", "atime_ns", "gid")),
+		"RECEIPT_SHAPE")
+	return p
+
+
 def load_receipt(parent, name, lang, *, activation):
 	with directory(name, parent) as fd:
 		# A successful legacy operation has exactly these files. Never skip
 		# a restored, prepared-only or partially written operation in history.
 		require(names(fd, 16) == FILES, "RECEIPT_INCOMPLETE_OR_RESTORED")
-		p = json_record(fd, "prepared.json")
+		p = prepared_record(fd, activation=activation)
 		c = json_record(fd, "committed.json")
-		require(set(p) == (PREPARED if activation else PREPARED | REBIND_FIELDS) and
-			set(c) == COMMITTED and type(p["mode"]) is int and
-			p["mode"] in (0o600, 0o640, 0o644) and all(
-				type(p[key]) is int and p[key] >= 0 for key in ("mtime_ns", "atime_ns", "gid")),
-			"RECEIPT_SHAPE")
+		require(set(c) == COMMITTED, "RECEIPT_SHAPE")
 		record = Receipt(name, read_private(fd, "original.php", MAX_CONFIG), p, c, False)
 		checked_receipt(record, lang)
 		return record
@@ -163,6 +168,40 @@ def load_history(state, lang):
 			receipts = tuple(load_receipt(root, name, lang, activation=False) for name in history)
 			require(names(root, MAX_STATE_ENTRIES) == inventory, "PRIVATE_EVIDENCE_CHANGED")
 			return activation, receipts
+	except (OSError, RuntimeError):
+		raise Refused("PRIVATE_EVIDENCE_UNAVAILABLE") from None
+
+
+def load_target_receipt(state, lang, release):
+	"""Observe only the exact expected successor receipt for recovery.
+
+	Never use this to omit a directory from load_history(). A pending receipt
+	is not part of a proved lineage. The shared journal's authenticated
+	operation binding and a separately verified plan are required by the
+	recovery decision. Incomplete/extra files (including rollback remnants)
+	refuse; no directory or record is created, removed, or repaired here.
+	"""
+	require(lang in LANGUAGES, "INVALID_SCOPE")
+	farm, _ = pair(release)
+	name = "scope-rebind-v1-" + farm + "-" + lang
+	try:
+		with directory(canonical(state)) as root:
+			inventory = names(root, MAX_STATE_ENTRIES)
+			if name not in inventory:
+				return None
+			with directory(name, root) as fd:
+				files = names(fd, 16)
+				require(files in (FILES, FILES - {"committed.json"}),
+					"RECEIPT_INCOMPLETE_OR_RESTORED")
+				p = prepared_record(fd, activation=False)
+				c = json_record(fd, "committed.json") if files == FILES else None
+				original = read_private(fd, "original.php", MAX_CONFIG)
+				require(p["language"] == lang and (p["farm"], p["core"]) == release and
+					p["before_sha256"] == digest(original), "RECEIPT_TARGET_MISMATCH")
+				if c is not None:
+					require(set(c) == COMMITTED, "RECEIPT_SHAPE")
+					checked_receipt(Receipt(name, original, p, c, False), lang)
+				return Receipt(name, original, p, c, False)
 	except (OSError, RuntimeError):
 		raise Refused("PRIVATE_EVIDENCE_UNAVAILABLE") from None
 
