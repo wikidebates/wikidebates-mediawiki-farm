@@ -7,7 +7,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "b862d2675609581208e969b2366630db2550c612"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "2dca286bf26f0f3485e77716e099fe4e4c323c32"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -291,6 +291,7 @@ PHP
 done
 php -l "$root/tests/ci/interlanguage-disk-replay.php"
 php -l "$root/tests/ci/interlanguage-native-producer.php"
+php -l "$root/tests/ci/interlanguage-register-transaction.php"
 export WD_BOUNDARY_CONFIG="$config"
 printf '\nrequire_once "$IP/tests/ci/interlanguage-disk-replay.php";\n' >> "$config/en/LocalSettings.php"
 printf '\nrequire_once "$IP/tests/ci/interlanguage-native-producer.php";\n' >> "$config/fr/LocalSettings.php"
@@ -1593,6 +1594,24 @@ assert_stored_witness(producer_capture(False))
 assert register_row(pageid)[0] == 1
 print('WD_INTERLANGUAGE_NATIVE_REGISTER_UNWITNESSED=PASS', flush=True)
 print('WD_INTERLANGUAGE_NATIVE_WITNESS_REGISTER=PASS', flush=True)
+
+# The actual database, not a mock, must demonstrate an old snapshot
+# while the observation session sees a separately committed change.
+result = subprocess.run(
+	['php', 'maintenance/run.php', 'eval'],
+	input="require getenv('WD_CI_REGISTER_TRANSACTION_FILE');\n",
+	env=dict(os.environ, MW_CONFIG_FILE=str(root / 'fr' / 'LocalSettings.php'),
+		WD_CI_REGISTER_PAGE=str(pageid),
+		WD_CI_REGISTER_TRANSACTION_FILE=str(pathlib.Path('tests/ci/interlanguage-register-transaction.php').resolve())),
+	text=True, capture_output=True, check=True, timeout=30)
+assert 'WD_INTERLANGUAGE_NATIVE_REGISTER_AUTOCOMMIT=PASS' in result.stdout, (result.stdout, result.stderr)
+print('WD_INTERLANGUAGE_NATIVE_REGISTER_AUTOCOMMIT=PASS', flush=True)
+assert register_row(pageid)[0] == 0 and register_call(pageid) is None
+# Restore exclusively through a genuine native update, never re-sign.
+refresh_producer()
+assert_stored_witness(producer_capture(False))
+assert register_row(pageid)[0] == 1
+assert native_producer_rows(pageid) == new_rows
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
 print('WD_INTERLANGUAGE_BOUNDARY=PASS')
