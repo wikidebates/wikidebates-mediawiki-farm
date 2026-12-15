@@ -231,7 +231,7 @@ class Head(HTMLParser):
 		self.content_hashes = []
 		self.div_depth = 0
 		self.start = None
-	def offset(self):
+	def source_offset(self):
 		line, col = self.getpos()
 		return self.offsets[line - 1] + col
 	def handle_starttag(self, tag, attrs):
@@ -251,16 +251,27 @@ class Head(HTMLParser):
 				self.div_depth += 1
 			elif 'mw-parser-output' in a.get('class', '').split():
 				self.div_depth = 1
-				self.start = self.offset()
+				self.start = self.source_offset()
 	def handle_endtag(self, tag):
 		if tag == 'head':
 			self.in_head = False
 		if tag == 'div' and self.div_depth:
 			self.div_depth -= 1
 			if not self.div_depth:
-				end = self.html.index('>', self.offset()) + 1
+				end = self.html.index('>', self.source_offset()) + 1
 				self.content_hashes.append(hashlib.sha256(self.html[self.start:end].encode()).hexdigest())
 				self.start = None
+
+# HTMLParser owns an integer named offset. Exercise source offsets,
+# nesting and UTF-8 before making any HTTP assertions.
+sample_body = '<div class="mw-parser-output">é\n<div>nested</div></div>'
+sample = '<html>\n<head></head><body>\n' + sample_body + '</body></html>'
+sample_parser = Head(sample)
+sample_parser.feed(sample)
+sample_parser.close()
+assert sample_parser.content_hashes == [hashlib.sha256(sample_body.encode()).hexdigest()]
+assert sample_parser.div_depth == 0
+print('WD_INTERLANGUAGE_HTML_OBSERVER=PASS', flush=True)
 
 def observe(lang, name, skin):
 	directory = root / lang
