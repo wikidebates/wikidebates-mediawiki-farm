@@ -50,9 +50,69 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 		$row['output_boundary'] = $witness::matchesOutputBoundary( $out, $row['links'] );
 	}
 	unset( $row );
+	$composition = null;
+	if ( is_file( __DIR__ . '/boundary-compose' ) ) {
+		// Isolated experiment, not a production hook or a source witness.
+		// Only the two deliberately authored plain-text subjects qualify.
+		if ( PHP_SAPI !== 'cli-server' || getenv( 'CI' ) !== 'true' ||
+			getenv( 'GITHUB_ACTIONS' ) !== 'true' ||
+			getenv( 'WD_INTERLANGUAGE_CACHE_BOUNDARY' ) !== '1' ||
+			\MediaWiki\WikiMap\WikiMap::getCurrentWikiId() !== 'ill_ci_en' ||
+			$GLOBALS['wgInterlanguageExtensionDB'] !== 'ill_ci_fr' ) {
+			throw new RuntimeException( 'Wrong disposable composition context' );
+		}
+		if ( in_array( $name, [ 'WD_cache_boundary_dependent', 'WD_cache_boundary_replacement' ], true ) ) {
+			if ( count( $rows ) !== 1 || !$rows[0]['cacheable'] ||
+				$rows[0]['revision'] !== $out->getRevisionId() ||
+				!$out->isRevisionCurrent() || !$out->isArticle() ||
+				$out->getTitle()->getNamespace() !== NS_MAIN ||
+				$out->getContext()->getActionName() !== 'view' ||
+				!$out->getContext()->getUser()->isAnon() ||
+				$rows[0]['links'] !== [] || !$rows[0]['render_id'] ) {
+				throw new RuntimeException( 'Unexpected disposable content boundary' );
+			}
+			$provider = \MediaWiki\MediaWikiServices::getInstance()->getConnectionProvider();
+			$local = $provider->getPrimaryDatabase();
+			$central = $provider->getPrimaryDatabase( 'ill_ci_fr' );
+			foreach ( [ [ $local, 'ill_ci_en' ], [ $central, 'ill_ci_fr' ] ] as [ $db, $domain ] ) {
+				if ( $db->getDomainID() !== $domain ||
+					$db->getReferenceRole() !== \Wikimedia\Rdbms\ILoadBalancer::DB_PRIMARY ) {
+					throw new RuntimeException( 'Wrong disposable primary identity' );
+				}
+			}
+			$start = hrtime( true );
+			$resolved = ( new InterlanguageExtension() )->inspectAutomaticMapping( $local, $central, $out->getTitle() );
+			$resolveUs = (int)round( ( hrtime( true ) - $start ) / 1000 );
+			$links = [];
+			$pages = [];
+			if ( $resolved['state'] === 'native' &&
+				$resolved['central']['namespace'] === NS_MAIN &&
+				$resolved['central']['title'] === 'WD_cache_boundary_central' &&
+				count( $resolved['links'] ) === 1 &&
+				$resolved['links'][0]['lang'] === 'fr' ) {
+				$links[] = 'fr:' . $resolved['links'][0]['*'];
+				$pages[$resolved['centralTitle']] = true;
+			} elseif ( $resolved !== [ 'state' => 'no-match' ] ) {
+				throw new RuntimeException( 'Unexpected mapping observation in synthetic fixture' );
+			}
+			$before = hash( 'sha256', $out->getHTML() );
+			// This deliberately exercises the 1.43 OutputPage boundary
+			// before skin and SEO generation. setLanguageLinks is deprecated;
+			// this is not a proposed production API or a cache admission path.
+			$out->setLanguageLinks( $links );
+			$out->setProperty( 'interlanguage_pages', $pages );
+			$composition = [
+				'state' => $resolved['state'], 'resolve_us' => $resolveUs,
+				'body_unchanged' => $before === hash( 'sha256', $out->getHTML() ),
+			];
+		} else {
+			$composition = [ 'state' => 'outside-experiment' ];
+		}
+	}
 	file_put_contents( __DIR__ . '/boundary-output.json', json_encode( [
 		'title' => $name, 'skin' => $skin->getSkinName(),
-		'outputs' => $rows, 'final_links' => $witness::languageLinks( $out )
+		'outputs' => $rows, 'final_links' => $witness::languageLinks( $out ),
+		'composition' => $composition
 	], JSON_THROW_ON_ERROR ) );
 	return true;
 };
@@ -112,8 +172,13 @@ $questions = static function ( $db ): int {
 	return (int)$row[1];
 };
 $extension = new InterlanguageExtension();
+$connectionId = static function ( $db ): string {
+	return (string)$db->query( 'SELECT CONNECTION_ID()', __METHOD__ )->fetchRow()[0];
+};
+// These are local disposable schemas on the same MariaDB server.
+$sameSession = $connectionId( $local ) === $connectionId( $central );
 $startLocal = $questions( $local );
-$startCentral = $questions( $central );
+$startCentral = $sameSession ? null : $questions( $central );
 $times = [];
 $observations = [];
 for ( $i = 0; $i < 5; $i++ ) {
@@ -122,7 +187,7 @@ for ( $i = 0; $i < 5; $i++ ) {
 	$times[] = (int)round( ( hrtime( true ) - $start ) / 1000 );
 }
 $localDelta = $questions( $local ) - $startLocal;
-$centralDelta = $questions( $central ) - $startCentral;
+$centralDelta = $sameSession ? null : $questions( $central ) - $startCentral;
 foreach ( $observations as $observation ) {
 	if ( $observation !== $observations[0] ) {
 		throw new RuntimeException( 'Inconsistent stable fixture observations' );
@@ -134,11 +199,13 @@ echo 'WD_INSPECTION_RESULT ' . json_encode( [
 	'median_us' => $times[2], 'max_us' => $times[4],
 	'local_session_questions_delta' => $localDelta,
 	'central_session_questions_delta' => $centralDelta,
+	'shared_sql_session' => $sameSession,
 ], JSON_THROW_ON_ERROR ) . "\n";
 PHP
 # Independent HTTP processes, no fabricated proof, no cache admission change.
 export WD_BOUNDARY_CONFIG="$config"
 python3 - <<'PY'
+import hashlib
 import json
 import os
 import pathlib
@@ -151,19 +218,49 @@ root = pathlib.Path(os.environ['WD_BOUNDARY_CONFIG'])
 ports = {'fr': 18782, 'en': 18781}
 
 class Head(HTMLParser):
-	def __init__(self):
+	def __init__(self, html):
 		super().__init__()
+		self.html = html
+		self.offsets = [0]
+		for line in html.split('\n')[:-1]:
+			self.offsets.append(self.offsets[-1] + len(line) + 1)
 		self.in_head = False
 		self.alternates = []
+		self.alternate_urls = []
+		self.central_anchors = []
+		self.content_hashes = []
+		self.div_depth = 0
+		self.start = None
+	def offset(self):
+		line, col = self.getpos()
+		return self.offsets[line - 1] + col
 	def handle_starttag(self, tag, attrs):
 		a = dict(attrs)
 		if tag == 'head':
 			self.in_head = True
 		elif self.in_head and tag == 'link' and a.get('rel') == 'alternate':
 			self.alternates.append(a.get('hreflang'))
+			self.alternate_urls.append((a.get('hreflang'), a.get('href')))
+		if tag == 'a' and 'href' in a:
+			url = urllib.parse.urlparse(a['href'])
+			params = urllib.parse.parse_qs(url.query)
+			if url.netloc == '127.0.0.1:18782' and params.get('title', [''])[0].replace('_', ' ') == 'WD cache boundary central':
+				self.central_anchors.append(params.get('action', ['view'])[0])
+		if tag == 'div':
+			if self.div_depth:
+				self.div_depth += 1
+			elif 'mw-parser-output' in a.get('class', '').split():
+				self.div_depth = 1
+				self.start = self.offset()
 	def handle_endtag(self, tag):
 		if tag == 'head':
 			self.in_head = False
+		if tag == 'div' and self.div_depth:
+			self.div_depth -= 1
+			if not self.div_depth:
+				end = self.html.index('>', self.offset()) + 1
+				self.content_hashes.append(hashlib.sha256(self.html[self.start:end].encode()).hexdigest())
+				self.start = None
 
 def observe(lang, name, skin):
 	directory = root / lang
@@ -178,8 +275,9 @@ def observe(lang, name, skin):
 	facts = json.loads((directory / 'boundary-output.json').read_text())
 	assert facts['title'] == name and facts['skin'] == skin, facts
 	assert facts['outputs'], facts
-	head = Head()
+	head = Head(html)
 	head.feed(html)
+	assert head.content_hashes and not head.div_depth, (lang, name, skin)
 	log = directory / 'boundary-parser.log'
 	parses = directory / 'boundary-parses.log'
 	facts['native_hit_logged'] = log.exists() and 'ParserOutput cache found' in log.read_text()
@@ -193,6 +291,9 @@ def observe(lang, name, skin):
 		for row in records
 	)
 	facts['hreflang'] = sorted(x for x in head.alternates if x)
+	facts['alternate_urls'] = sorted(head.alternate_urls)
+	facts['central_anchors'] = sorted(head.central_anchors)
+	facts['content_hashes'] = head.content_hashes
 	return facts
 
 def sql(wiki, query):
@@ -327,6 +428,45 @@ print('WD_INTERLANGUAGE_REMAP_BEFORE_PURGE ' + json.dumps({
 	'new_target_parse_reasons': new_after['subject_parse_reasons'],
 }, separators=(',', ':')), flush=True)
 
+# Can we compose current automatic links into the same cached page body
+# before the skins and WikiSEO run? Test only on known synthetic subjects.
+skins = ('vector', 'minerva')
+subjects = (subject, new_subject)
+baseline = {(name, skin): observe('en', name, skin) for name in subjects for skin in skins}
+magic_name = 'WD_cache_boundary_magic'
+magic_baseline = {skin: observe('en', magic_name, skin) for skin in skins}
+mapping_before_compose = mapping_rows()
+identities_before_compose = {name: sql('en', "SELECT CONCAT(page_latest, ':', page_touched) FROM page WHERE page_namespace=0 AND page_title='" + name + "'") for name in subjects}
+flag = root / 'en' / 'boundary-compose'
+composed = {}
+flag.touch()
+try:
+	for name in subjects:
+		for skin in skins:
+			old = baseline[name, skin]
+			current = observe('en', name, skin)
+			composed[name, skin] = current
+			assert same_render(old, current), (old, current)
+			assert old['content_hashes'] == current['content_hashes'], (old, current)
+			assert current['composition']['body_unchanged'], current
+			assert not current['subject_page_view_parsed'], current
+			if name == subject:
+				assert current['composition']['state'] == 'no-match', current
+				assert current['final_links'] == [] and 'fr' not in current['hreflang'], current
+			else:
+				assert current['composition']['state'] == 'native', current
+				assert current['final_links'] == structured_links(new_current), current
+				assert 'fr' in current['hreflang'], current
+	for skin in skins:
+		magic = observe('en', magic_name, skin)
+		assert magic['composition'] == {'state': 'outside-experiment'}, magic
+		assert same_render(magic_baseline[skin], magic), magic
+		assert any(not row['capture'] for row in magic['outputs']), magic
+finally:
+	flag.unlink()
+assert mapping_rows() == mapping_before_compose
+assert all(identity == sql('en', "SELECT CONCAT(page_latest, ':', page_touched) FROM page WHERE page_namespace=0 AND page_title='" + name + "'") for name, identity in identities_before_compose.items())
+
 # Only the two synthetic subjects in this disposable local wiki. Do not
 # consume any cross-wiki purge jobs: this is a separate native control.
 request = urllib.request.Request(
@@ -348,6 +488,28 @@ assert any(link.startswith('fr:') for link in new_refreshed['final_links']), new
 assert not same_render(new_before, new_refreshed), new_refreshed
 assert structured_links(new_current) == new_refreshed['final_links'], (new_current, new_refreshed)
 assert structured_links(old_current) == old_refreshed['final_links'], (old_current, old_refreshed)
+# Compare actual skin anchors and actual SEO URLs to a normally refreshed
+# request, not just to the in-memory link list. A skin without legacy
+# server-rendered anchors is explicitly reported, not called a UI success.
+for name in subjects:
+	for skin in skins:
+		current = composed[name, skin]
+		fresh = observe('en', name, skin)
+		assert current['final_links'] == fresh['final_links'], (current, fresh)
+		assert current['alternate_urls'] == fresh['alternate_urls'], (current, fresh)
+		assert current['central_anchors'] == fresh['central_anchors'], (current, fresh)
+		assert current['content_hashes'] == fresh['content_hashes'], (current, fresh)
+		print('WD_INTERLANGUAGE_COMPOSITION ' + json.dumps({
+			'subject': 'old' if name == subject else 'new', 'skin': skin,
+			'original_render_reused': True, 'body_bytes_equal': True,
+			'no_subject_page_view_parse': True, 'mapping_rows_unchanged': True,
+			'language_links_match_refresh': True, 'seo_urls_match_refresh': True,
+			'central_anchors_match_refresh': True,
+			'central_view_anchors': current['central_anchors'].count('view'),
+			'central_formedit_anchors': current['central_anchors'].count('formedit'),
+			'resolve_us': current['composition']['resolve_us'],
+		}, separators=(',', ':')), flush=True)
+print('WD_INTERLANGUAGE_COMPOSITION=PASS', flush=True)
 print('WD_INTERLANGUAGE_REMAP ' + json.dumps({
 	'central_mapping_changed': True,
 	'dependent_identity_unchanged': before_identity == sql('en', identity_query),
