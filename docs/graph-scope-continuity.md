@@ -94,3 +94,54 @@ repositories (including forged ancestry, changed gitlinks and Core
 rewind) and actual synthetic private receipt directories. These are
 not MediaWiki/FPM or production tests. The new reader is not wired to
 a live adapter, and does not change the existing updater.
+
+## Recovery projection of the common delivery journal
+
+`graphScopeRecovery.py` adds a pure decision table, not a second
+journal. `load_target_receipt` reads only the exact successor's private
+receipt, accepting original+prepared or the full committed shape. It
+does not bypass `load_history`: a pending receipt is never credited as
+a proved historical rotation. An authenticated plan from before the
+handoff and its exact operation identity are prerequisites for recovery.
+
+Under the existing locks, the common authorized adapter projects its
+durable operation state into four phases:
+
+| Phase | Expected receipt and config | Next guarded action |
+| --- | --- | --- |
+| approved | absent receipt, original bytes | prepare receipt |
+| approved | prepared receipt, original bytes | acknowledge preparation |
+| prepared | prepared receipt, original bytes | claim attempted durably, then replace once in the same live invocation |
+| attempted | prepared receipt, exact candidate bytes | verify and commit receipt, without replacing config |
+| attempted | committed receipt, exact candidate bytes | verify and acknowledge completion |
+| committed | committed receipt, exact candidate bytes | no write; verify completion |
+
+An attempted phase with original bytes is ambiguous: interruption may
+have occurred before replacement, or after a replacement was restored.
+Never retry the write automatically. Other impossible phase/receipt/
+byte combinations, partial receipts, rollback remnants and unrelated
+file changes also refuse. Expired/revoked approval does not grant
+permission to finish or restore; report reconciliation required if an
+attempt occurred or the candidate may be live. This library cannot
+itself revoke an already installed literal or perform rollback.
+
+Before any recommended action the adapter must recheck the same exact
+operation and installed successor, the independent authorization, live
+file identity/bytes, review, both current seals and actual CLI/FPM
+reader and scope values. Both SAPIs must agree on the exact new reader
+contract; the scope remains the old literal before replacement and the
+new literal after it. Pending seals or SAPI disagreement do not permit
+another file replacement. Actual narrow OPcache invalidation, renewed
+SAPI observation and atomic writing of receipts must be integrated with
+the trusted adapter, not inferred from these decisions.
+
+The receipt and phase must be durably acknowledged through the common
+journal. In particular, the write claim must be atomic, persisted and
+exclusive, not derived from an in-memory recommendation or replayed
+after restart. FR/EN use independent states; completed or independently
+observed disabled/unchanged FR is skipped, unresolved FR blocks EN.
+Do not infer disabled from absent receipt. The new tests exercise
+interruption windows, exhaustive phase/receipt/byte combinations and
+actual temporary receipt/configuration file readback. The journal
+projection, authorization, seal and SAPI inputs are fixtures, not a
+real host recovery or approval. No production entry point is added.
