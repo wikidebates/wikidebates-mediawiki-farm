@@ -9,7 +9,8 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "f328f6269064d9ef80f1def37e5ab610b8f9820e"
+test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "60e89a21a1848ed0ea71ecc5ca294cdf192e84bf"
+php -l "$root/includes/api/ApiMain.php"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
 php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
 php -l "$root/tests/ci/interlanguage-store-envelope.php"
@@ -106,6 +107,23 @@ if ( $wgDBname === 'ill_ci_en' && is_file( __DIR__ . '/boundary-full-core' ) ) {
 			'key_path' => dirname( __DIR__ ) . '/boundary-pair-fence/transport-key',
 		];
 	}
+	// Reading uses its own disposable store and independent approval.
+	$wgWikidebatesReadingCacheDirectory = __DIR__ . '/boundary-reading-cache';
+	$wgWikidebatesReadingCacheTTL = 0;
+	$wgWikidebatesReadingFragments = true;
+	$wgWikidebatesReadingSharedFragments = true;
+	if ( is_file( __DIR__ . '/boundary-reading-review' ) ) {
+		$wgWikidebatesInterlanguageReadingReplay = str_repeat( 'd', 64 );
+	}
+	$wgHooks['APIAfterExecute'][] = static function ( $module ) {
+		if ( $module->getModuleName() !== 'wikidebatesreading' ||
+			!is_file( __DIR__ . '/boundary-reading-race' ) ) { return; }
+		// Race a real generation update after the native result was added,
+		// before the native JSON printer and final handoff.
+		\MediaWiki\Extension\Wikidebates\Reading\FragmentService::store()->invalidateIndirect(
+			'WD_cache_boundary_producer_peer_old'
+		);
+	};
 	$wgUseFileCache = true;
 	$wgFileCacheDirectory = __DIR__ . '/boundary-native-file-cache';
 	$wgDefaultSkin = 'vector';
@@ -2757,6 +2775,10 @@ try:
 	standard_flag = root / 'en' / 'boundary-standard-pair'
 	profile_review = root / 'en' / 'boundary-pair-profile-review'
 	publication_veto = root / 'en' / 'boundary-pair-publication-veto'
+	reading_flag = root / 'en' / 'boundary-reading-review'
+	reading_race = root / 'en' / 'boundary-reading-race'
+	reading_root = root / 'en' / 'boundary-reading-cache'
+	reading_root.mkdir(mode=0o700, exist_ok=True)
 	actual_candidates = {}
 	def original_pair_files():
 		# Compare the actual compressed payloads and immutable file facts,
@@ -3132,6 +3154,70 @@ try:
 			assert_maintenance_hits(True)
 			print('WD_INTERLANGUAGE_DURABLE_SHARED_SOURCE_DEADLINE=PASS', flush=True)
 			print('WD_INTERLANGUAGE_DURABLE_SOURCE_DEADLINE=PASS', flush=True)
+			# Native JSON MISS then HIT after the original source deadline.
+			# Neither request may use an API parser fallback to get its fragment.
+			def reading_facts():
+				return {str(path): (path.stat().st_ino, path.stat().st_mtime_ns,
+					hashlib.sha256(path.read_bytes()).hexdigest())
+					for path in reading_root.rglob('*.interlanguage.cache')}
+			def reading_http(expected=None, *, reject=False):
+				for trace in boundary_traces:
+					(root / 'en' / trace).unlink(missing_ok=True)
+				params = {'action': 'wikidebatesreading', 'page': old_peer_name.replace('_', ' '),
+					'format': 'json', 'formatversion': '2', 'uselang': 'en'}
+				request = urllib.request.Request(f'http://127.0.0.1:{ports["en"]}/api.php?' +
+					urllib.parse.urlencode(params), headers={'Accept-Language': 'en'})
+				serve_flag.touch()
+				try:
+					with urllib.request.urlopen(request, timeout=30) as response:
+						body = response.read()
+						diagnostic = response.headers.get('X-Wikidebates-Reading-Cache')
+						cache = response.headers.get('Cache-Control', '')
+					data = json.loads(body)
+					assert diagnostic == expected, (diagnostic, expected, list(data), data.get('error', {}).get('code'))
+					if reject:
+						assert 'wikidebatesreading' not in data and ('error' in data or 'errors' in data), list(data)
+						return None
+					if expected is None:
+						return data.get('wikidebatesreading')
+					assert 'private' in cache and ('max-age=0' in cache or 'no-store' in cache), cache
+					result = data['wikidebatesreading']
+					assert set(result) == {'title', 'pageid', 'revid', 'html', 'source'}, list(result)
+					assert result['title'] == old_peer_name.replace('_', ' ') and result['pageid'] > 0 and result['revid'] > 0
+					assert 'WD graph readable summary' in result['html'], 'Wrong extracted argument'
+					assert result['source'] == ('fragment-cache' if expected.startswith('HIT') else 'vector-file')
+					parse_log = root / 'en' / 'boundary-parses.log'
+					assert not parse_log.exists() or not any(json.loads(line)['title'] == old_peer_name
+						for line in parse_log.read_text().splitlines()), 'Reading reparsed subject'
+					return result
+				finally:
+					serve_flag.unlink(missing_ok=True)
+			reading_flag.touch()
+			assert not reading_facts()
+			reading_first = reading_http('MISS; source=interlanguage')
+			reading_original = reading_facts()
+			assert len(reading_original) == 1
+			reading_entry = json.loads(gzip.decompress(pathlib.Path(next(iter(reading_original))).read_bytes()))
+			assert reading_entry['body'] == reading_first['html'] and reading_entry['expires'] <= reading_entry['metadata']['_interlanguage_html']['file_expires']
+			assert reading_entry['metadata']['_interlanguage_html']['source_expires'] < time.time()
+			# The original HTML file may be absent entirely on a fragment HIT.
+			# Move, do not rewrite, the disposable originals and restore them.
+			moved = []
+			try:
+				for path in files:
+					original = pathlib.Path(path)
+					hidden = original.with_name(original.name + '.reading-hit-control')
+					original.rename(hidden)
+					moved.append((hidden, original))
+				assert not original_pair_files()
+				reading_hit = reading_http('HIT; source=interlanguage')
+				assert reading_hit['html'] == reading_first['html']
+				assert reading_facts() == reading_original
+			finally:
+				for hidden, original in moved:
+					hidden.rename(original)
+			assert original_pair_files() == files
+			print('WD_INTERLANGUAGE_READING_NATIVE_MISS_HIT=PASS', flush=True)
 			# Use the actual MediaWiki purge and deferred-update path; the
 			# independently approved policy makes this an indirect touch.
 			query = "SELECT CONCAT(page_latest,':',page_touched) FROM page WHERE page_namespace=0 AND page_title='" + old_peer_name + "'"
@@ -3146,6 +3232,33 @@ try:
 			assert_both_profiles()
 			assert_maintenance_hits(True)
 			print('WD_INTERLANGUAGE_DURABLE_SHARED_INDIRECT_TOUCH=PASS', flush=True)
+			# Purge must retain the exact fragment. Temporary socket or profile
+			# refusal cannot rewrite it; restore and re-admit the same bytes.
+			assert reading_http('HIT; source=interlanguage')['html'] == reading_first['html']
+			assert reading_facts() == reading_original
+			reading_race.touch()
+			try:
+				reading_http(None, reject=True)
+			finally:
+				reading_race.unlink(missing_ok=True)
+			assert reading_facts() == reading_original
+			assert reading_http('HIT; source=interlanguage')['html'] == reading_first['html']
+			print('WD_INTERLANGUAGE_READING_NATIVE_SERIALIZATION_RACE=PASS', flush=True)
+			socket.chmod(0o666)
+			try:
+				reading_http()
+			finally:
+				socket.chmod(0o600)
+			assert reading_facts() == reading_original
+			assert reading_http('HIT; source=interlanguage')['html'] == reading_first['html']
+			profile_review.unlink()
+			try:
+				reading_http()
+			finally:
+				profile_review.touch()
+			assert reading_facts() == reading_original
+			assert reading_http('HIT; source=interlanguage')['html'] == reading_first['html']
+			print('WD_INTERLANGUAGE_READING_NATIVE_DURABILITY=PASS', flush=True)
 			socket.chmod(0o666)
 			try:
 				assert_maintenance_hits(False)
@@ -3159,10 +3272,15 @@ try:
 			assert pair_eval('en', 'wdTestQuarantineRealGraph()') is True
 			assert_pair_refused('durable-graph-quarantine-shared')
 			assert_maintenance_hits(False)
+			reading_http()
+			assert reading_facts() == reading_original
+			print('WD_INTERLANGUAGE_READING_NATIVE_QUARANTINE=PASS', flush=True)
 			standard_flag.unlink()
 			assert_pair_refused('durable-graph-quarantine')
 			assert original_pair_files() == files
 		finally:
+			reading_flag.unlink(missing_ok=True)
+			reading_race.unlink(missing_ok=True)
 			standard_flag.unlink(missing_ok=True)
 			profile_review.unlink(missing_ok=True)
 			durable_flag.unlink(missing_ok=True)
