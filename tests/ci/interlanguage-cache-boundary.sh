@@ -238,10 +238,11 @@ class Head(HTMLParser):
 		a = dict(attrs)
 		if tag == 'head':
 			self.in_head = True
-		elif self.in_head and tag == 'link' and a.get('rel') == 'alternate':
-			self.alternates.append(a.get('hreflang'))
-			self.alternate_urls.append((a.get('hreflang'), a.get('href')))
-		if tag == 'a' and 'href' in a:
+		elif self.in_head and tag == 'link' and a.get('rel') == 'alternate' and 'hreflang' in a:
+			assert a.get('hreflang') and a.get('href'), a
+			self.alternates.append(a['hreflang'])
+			self.alternate_urls.append((a['hreflang'], a['href']))
+		if tag == 'a' and a.get('href'):
 			url = urllib.parse.urlparse(a['href'])
 			params = urllib.parse.parse_qs(url.query)
 			if url.netloc == '127.0.0.1:18782' and params.get('title', [''])[0].replace('_', ' ') == 'WD cache boundary central':
@@ -249,7 +250,7 @@ class Head(HTMLParser):
 		if tag == 'div':
 			if self.div_depth:
 				self.div_depth += 1
-			elif 'mw-parser-output' in a.get('class', '').split():
+			elif 'mw-parser-output' in (a.get('class') or '').split():
 				self.div_depth = 1
 				self.start = self.source_offset()
 	def handle_endtag(self, tag):
@@ -265,12 +266,22 @@ class Head(HTMLParser):
 # HTMLParser owns an integer named offset. Exercise source offsets,
 # nesting and UTF-8 before making any HTTP assertions.
 sample_body = '<div class="mw-parser-output">é\n<div>nested</div></div>'
-sample = '<html>\n<head></head><body>\n' + sample_body + '</body></html>'
+sample = ('<html>\n<head><link rel="alternate" type="application/rss+xml" href="/feed">'
+	'<link rel="alternate" hreflang="fr" href="http://127.0.0.1:18782/index.php?title=WD_cache_boundary_central">'
+	'<link rel="alternate" hreflang="en" href="/index.php?title=Example"></head><body>\n'
+	'<a href="//127.0.0.1:18782/index.php?title=WD_cache_boundary_central">French</a>'
+	'<a href="//127.0.0.1:18782/index.php?title=WD_cache_boundary_central&amp;action=formedit">Edit</a>'
+	'<a href>Empty</a><div class>Other</div>' + sample_body + '</body></html>')
 sample_parser = Head(sample)
 sample_parser.feed(sample)
 sample_parser.close()
 assert sample_parser.content_hashes == [hashlib.sha256(sample_body.encode()).hexdigest()]
 assert sample_parser.div_depth == 0
+assert sorted(sample_parser.alternate_urls) == [
+	('en', '/index.php?title=Example'),
+	('fr', 'http://127.0.0.1:18782/index.php?title=WD_cache_boundary_central'),
+]
+assert sorted(sample_parser.central_anchors) == ['formedit', 'view']
 print('WD_INTERLANGUAGE_HTML_OBSERVER=PASS', flush=True)
 
 def observe(lang, name, skin):
@@ -288,6 +299,7 @@ def observe(lang, name, skin):
 	assert facts['outputs'], facts
 	head = Head(html)
 	head.feed(html)
+	head.close()
 	assert head.content_hashes and not head.div_depth, (lang, name, skin)
 	log = directory / 'boundary-parser.log'
 	parses = directory / 'boundary-parses.log'
