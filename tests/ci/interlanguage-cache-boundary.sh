@@ -11,7 +11,8 @@ test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
 test "$(git -C "$root/extensions/Wikidebates" rev-parse HEAD)" = "8893f1ecd4b4e2874dd869e9e066692a520a0cda"
 php -l "$root/tests/ci/interlanguage-pair-native.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "f8eaad980fa63136c95edb33ea91e143997b0bda"
+php -l "$root/tests/ci/interlanguage-authenticated-pair.php"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "2d848335962a8098daa5ffb650cfa96a3b76d93e"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -2073,6 +2074,46 @@ for lang, flag in (('fr', deny_flag), ('en', peer_flag)):
 	assert_local_markers()
 print('WD_INTERLANGUAGE_PAIR_NATIVE_STRICT_CONFIG_WITHDRAWAL=PASS', flush=True)
 print('WD_INTERLANGUAGE_PAIR_NATIVE_ACL_PROTOCOL=PASS', flush=True)
+
+# Real two-runtime authentication over bounded anonymous pipes. This
+# is a disposable transport experiment, not an installed serving path.
+# The separate secret is never passed via arguments or environment.
+key_path = pair_root / 'transport-key'
+fd = os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+try:
+	assert os.write(fd, secrets.token_bytes(32)) == 32
+finally:
+	os.close(fd)
+transport_helper = str(pathlib.Path('tests/ci/interlanguage-authenticated-pair.php').resolve())
+def transport_case(case):
+	env = dict(os.environ, MW_CONFIG_FILE=str(root / 'en' / 'LocalSettings.php'),
+		WD_CI_AUTH_PAIR_FILE=transport_helper, WD_CI_AUTH_PAIR_ROLE='dependent',
+		WD_CI_AUTH_PAIR_CASE=case, WD_CI_AUTH_PAIR_PAGE=str(pageid),
+		WD_CI_AUTH_PAIR_TITLE=replacement_title)
+	result = subprocess.run(['php', 'maintenance/run.php', 'eval'],
+		input="require getenv('WD_CI_AUTH_PAIR_FILE');\n", text=True, env=env,
+		capture_output=True, timeout=15)
+	# Only the final observation (synthetic public identity), not the
+	# secret, challenge or signed response, leaves the private pipes.
+	assert result.returncode == 0, (case, result.returncode)
+	lines = [line.removeprefix('WD_AUTH_PAIR ') for line in result.stdout.splitlines()
+		if line.startswith('WD_AUTH_PAIR ')]
+	assert len(lines) == 1, (case, 'missing result')
+	return json.loads(lines[0])
+try:
+	assert transport_case('valid') == replacement_peer
+	for case in ('tampered-request', 'duplicate-request', 'tampered-response', 'wrong-title', 'stale-epoch'):
+		assert transport_case(case) is None, case
+	assert_approved()
+	assert configuration_withdraw('fr') is True
+	assert_withdrawn('fr')
+	assert transport_case('valid') is None, 'Revoked pair must not start transport'
+	rotate_pair('fr')
+	assert transport_case('valid') == replacement_peer
+	assert_local_markers()
+finally:
+	key_path.unlink()
+print('WD_INTERLANGUAGE_PRIVATE_AUTHENTICATED_TRANSPORT=PASS', flush=True)
 print('WD_INTERLANGUAGE_PAIR_NATIVE_FENCE=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_UI_PROJECTION=PASS', flush=True)
 print('WD_INTERLANGUAGE_DISK_REPLAY=PASS', flush=True)
