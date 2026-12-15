@@ -7,7 +7,7 @@
 [[ "${langs[*]}" == 'fr en' && -d "$config/fr" && -d "$config/en" ]]
 test ! -e LocalSettings.php
 test -f "$root/extensions/Wikidebates/src/Reading/FileTransclusionWitness.php"
-test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "4f0ba0f81f10903b03bb837935de60ac8ddf2080"
+test "$(git -C "$root/extensions/Interlanguage" rev-parse HEAD)" = "09cd3a0136afa50b6cb1cfeb215da1dfad2b4782"
 for lang in fr en; do
 	cat >> "$config/$lang/LocalSettings.php" <<'PHP'
 $wgParserCacheType = CACHE_DB;
@@ -52,8 +52,77 @@ $wgHooks['OutputPageParserOutput'][] = static function ( $out, $po ) {
 		$origin = array_keys( $origin );
 		sort( $origin, SORT_STRING );
 	}
+	// Exercise the real read-only classifier on the actual native output.
+	// A coherent original does not authorize public access or cache reuse.
+	$bindingState = null;
+	$bindingTokens = null;
+	$bindingControls = [];
+	if ( \MediaWiki\WikiMap\WikiMap::getCurrentWikiId() === 'ill_ci_en' ) {
+		$extension = InterlanguageExtension::class;
+		$title = $out->getTitle();
+		$bindingState = $extension::inspectOriginalAutomaticOutput( $po, $title );
+		$bindingTokens = $po->getExtensionData( $extension::ORIGIN_UI_DATA );
+		if ( $bindingTokens !== null ) {
+			if ( !is_array( $bindingTokens ) || !$bindingTokens ) {
+				throw new RuntimeException( 'Unexpected native UI binding union' );
+			}
+			foreach ( $bindingTokens as $digest => $value ) {
+				if ( !is_string( $digest ) || !preg_match( '/\A[0-9a-f]{64}\z/D', $digest ) ||
+					$value !== true ) {
+					throw new RuntimeException( 'Malformed native UI binding' );
+				}
+			}
+			$bindingTokens = array_keys( $bindingTokens );
+			sort( $bindingTokens, SORT_STRING );
+		}
+		if ( $bindingState !== null ) {
+			$before = [
+				$po->getPageProperties(), $po->getExtensionData( $extension::ORIGIN_DATA ),
+				$po->getExtensionData( $extension::ORIGIN_UI_DATA ), $po->getModules(),
+				$po->getLanguageLinks(), hash( 'sha256', $po->getRawText() ),
+			];
+			// Negative controls are copies only. Never publish or cache them.
+			$mutations = [
+				'legacy-origin-only' => static function ( $p ) use ( $extension ) {
+					$p->setExtensionData( $extension::ORIGIN_UI_DATA, null );
+				},
+				'changed-ui-property' => static function ( $p ) {
+					$p->setPageProperty( 'wikirouge-langlinks', 'fixture-inconsistent' );
+				},
+				'changed-edit-property' => static function ( $p ) {
+					$p->setPageProperty( 'interlanguage_pages', 'fixture-inconsistent' );
+				},
+				'mixed-magic' => static function ( $p ) use ( $extension ) {
+					$p->appendExtensionData( $extension::ORIGIN_DATA, 'magic' );
+				},
+				'native-language-link' => static function ( $p ) {
+					$p->addLanguageLink( 'de:WD cache boundary synthetic' );
+				},
+			];
+			foreach ( $mutations as $control => $mutate ) {
+				$copy = clone $po;
+				$mutate( $copy );
+				$bindingControls[$control] = $extension::inspectOriginalAutomaticOutput( $copy, $title ) === null;
+			}
+			$other = \MediaWiki\Title\Title::makeTitleSafe( NS_MAIN, 'WD_cache_boundary_other_subject' );
+			$bindingControls['wrong-subject'] = $other !== null &&
+				$extension::inspectOriginalAutomaticOutput( $po, $other ) === null;
+			$after = [
+				$po->getPageProperties(), $po->getExtensionData( $extension::ORIGIN_DATA ),
+				$po->getExtensionData( $extension::ORIGIN_UI_DATA ), $po->getModules(),
+				$po->getLanguageLinks(), hash( 'sha256', $po->getRawText() ),
+			];
+			if ( $before !== $after || in_array( false, $bindingControls, true ) ||
+				$extension::inspectOriginalAutomaticOutput( $po, $title ) !== $bindingState ) {
+				throw new RuntimeException( 'Original UI binding negative control failed' );
+			}
+		}
+	}
 	$rows[] = [
 		'origin' => $origin,
+		'ui_binding' => $bindingTokens,
+		'ui_binding_state' => $bindingState,
+		'ui_binding_controls' => $bindingControls,
 		'revision' => $po->getCacheRevisionId(),
 		'cacheable' => $po->isCacheable(),
 		'module' => in_array( 'ext.Interlanguage', $po->getModules(), true ),
@@ -113,7 +182,8 @@ $wgHooks['BeforePageDisplay'][] = static function ( $out, $skin ) {
 				$out->getTitle()->getNamespace() !== NS_MAIN ||
 				$out->getContext()->getActionName() !== 'view' ||
 				!$out->getContext()->getUser()->isAnon() ||
-				$rows[0]['links'] !== [] || !$rows[0]['render_id'] ) {
+				$rows[0]['links'] !== [] || !$rows[0]['render_id'] ||
+				!in_array( $rows[0]['ui_binding_state'], [ 'native', 'no-match' ], true ) ) {
 				throw new RuntimeException( 'Unexpected disposable content boundary' );
 			}
 			$provider = \MediaWiki\MediaWikiServices::getInstance()->getConnectionProvider();
@@ -174,6 +244,8 @@ edit_page en 'WD cache boundary unlinked' 'No central mapping'
 edit_page en 'WD cache boundary magic' '{{interlanguage:WD cache boundary central}}'
 edit_page fr 'WD cache boundary mixed source' 'Mixed French source [[en:WD cache boundary mixed]]'
 edit_page en 'WD cache boundary mixed' '{{interlanguage:WD cache boundary central}}'
+edit_page fr 'WD cache boundary native source' 'Native source [[en:WD cache boundary native mixed]]'
+edit_page en 'WD cache boundary native mixed' 'Native link in body metadata [[de:WD cache boundary german]]'
 edit_page en 'WD cache boundary replacement' 'Replacement peer'
 edit_page en 'WD cache boundary unregistered' 'Local page before central creation'
 edit_page fr 'WD cache boundary unregistered' 'Central page after local creation'
@@ -574,8 +646,23 @@ def assert_origin_retained(first, warm):
 	a, = first['outputs']
 	b, = warm['outputs']
 	assert a['origin'] == b['origin'], (first, warm)
+	assert a['ui_binding'] == b['ui_binding'] and a['ui_binding_state'] == b['ui_binding_state'], (first, warm)
 	assert a['render_id'] and a['render_id'] == b['render_id'] and a['revision'] == b['revision'], (first, warm)
 	assert warm['native_hit_logged'] and not warm['subject_page_view_parsed'], warm
+
+def assert_binding(facts, allowed):
+	row, = facts['outputs']
+	assert row['ui_binding_state'] in allowed, facts
+	if row['ui_binding_state'] is not None:
+		assert isinstance(row['ui_binding'], list) and len(row['ui_binding']) == 1, facts
+		assert re.fullmatch(r'[0-9a-f]{64}', row['ui_binding'][0]), facts
+		assert row['ui_binding_controls'] == {
+			'legacy-origin-only': True, 'changed-ui-property': True,
+			'changed-edit-property': True, 'mixed-magic': True,
+			'native-language-link': True, 'wrong-subject': True,
+		}, facts
+	else:
+		assert not row['ui_binding_controls'], facts
 
 cases = [
 	('en', 'dependent', 'automatic'),
@@ -598,6 +685,15 @@ for lang, subject, kind in cases:
 		else:
 			assert all(row['origin'] is None for facts in (first, warm) for row in facts['outputs']), (first, warm)
 		assert_origin_retained(first, warm)
+		expected_binding = allowed if lang == 'en' and kind != 'magic' else {None}
+		assert_binding(first, expected_binding)
+		assert_binding(warm, expected_binding)
+		print('WD_INTERLANGUAGE_UI_BINDING_CACHE ' + json.dumps({
+			'wiki': lang, 'subject': subject, 'skin': skin,
+			'coherent_original': warm['outputs'][0]['ui_binding_state'],
+			'negative_controls': len(warm['outputs'][0]['ui_binding_controls']),
+			'native_hit': True, 'admission_authorized': False,
+		}, separators=(',', ':')), flush=True)
 		print('WD_INTERLANGUAGE_ORIGIN_CACHE ' + json.dumps({
 			'wiki': lang, 'subject': subject, 'skin': skin,
 			'origin_persisted': True, 'same_render': True,
@@ -643,10 +739,27 @@ for skin in ('vector', 'minerva'):
 	origin_state(first, {'native'}, True)
 	origin_state(warm, {'native'}, True)
 	assert_origin_retained(first, warm)
+	assert_binding(first, {None})
+	assert_binding(warm, {None})
 	assert all(row['module'] and not row['capture'] for row in warm['outputs']), warm
 	print('WD_INTERLANGUAGE_ORIGIN_MIXED ' + json.dumps({
 		'skin': skin, 'automatic_and_magic_retained': True,
 		'native_render_reused': True, 'existing_veto_preserved': True,
+	}, separators=(',', ':')), flush=True)
+# Automatic and native language links can coexist in a real output.
+# The binding may still exist, but this mixed boundary must refuse.
+for skin in ('vector', 'minerva'):
+	first = observe('en', 'WD_cache_boundary_native_mixed', skin)
+	warm = observe('en', 'WD_cache_boundary_native_mixed', skin)
+	origin_state(first, {'native'})
+	origin_state(warm, {'native'})
+	assert_origin_retained(first, warm)
+	assert_binding(first, {None})
+	assert_binding(warm, {None})
+	assert warm['outputs'][0]['ui_binding'] and warm['outputs'][0]['links'], warm
+	assert any(link.startswith('de:') for link in warm['outputs'][0]['links']), warm
+	print('WD_INTERLANGUAGE_UI_BINDING_NATIVE_MIXED ' + json.dumps({
+		'skin': skin, 'refused': True, 'native_hit': True,
 	}, separators=(',', ':')), flush=True)
 # Change only the central mapping through a real native edit. The
 # existing fixture keeps JobRunRate=0 and does not drain remote purge jobs.
@@ -688,6 +801,9 @@ origin_state(before, {'native'})
 origin_state(after, {'native'})
 origin_state(new_before, {'no-match'})
 origin_state(new_after, {'no-match'})
+for facts, expected in ((before, 'native'), (after, 'native'),
+	(new_before, 'no-match'), (new_after, 'no-match')):
+	assert_binding(facts, {expected})
 unchanged_identity = before_identity == sql('en', identity_query)
 assert unchanged_identity, 'Dependent subject changed before any local refresh'
 print('WD_INTERLANGUAGE_REMAP_BEFORE_PURGE ' + json.dumps({
@@ -772,6 +888,11 @@ assert not same_render(new_before, new_refreshed), new_refreshed
 # Only a genuine new parse records the new producer observation.
 assert origin_state(old_refreshed, {'no-match'}) != origin_state(before, {'native'})
 assert origin_state(new_refreshed, {'native'}) != origin_state(new_before, {'no-match'})
+assert_binding(old_refreshed, {'no-match'})
+assert_binding(new_refreshed, {'native'})
+assert old_refreshed['outputs'][0]['ui_binding'] != before['outputs'][0]['ui_binding']
+assert new_refreshed['outputs'][0]['ui_binding'] != new_before['outputs'][0]['ui_binding']
+print('WD_INTERLANGUAGE_UI_BINDING_NATIVE=PASS', flush=True)
 print('WD_INTERLANGUAGE_ORIGIN_NATIVE_CACHE=PASS', flush=True)
 assert structured_links(new_current) == new_refreshed['final_links'], (new_current, new_refreshed)
 assert structured_links(old_current) == old_refreshed['final_links'], (old_current, old_refreshed)
