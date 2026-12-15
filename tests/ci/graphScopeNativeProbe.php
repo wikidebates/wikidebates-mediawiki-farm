@@ -27,6 +27,11 @@ if ( !is_array( $cfg ) || !preg_match( '/^wd_isolated_[0-9a-f]{16}$/D', $cfg['da
 	is_file( $cfg['install'] . '/LocalSettings.php' ) ) {
 	throw new RuntimeException( 'Invalid isolated scope fixture' );
 }
+$scopePath = $state . '/farm/LocalSettings_' . $cfg['language'] . '.php';
+if ( realpath( $scopePath ) !== $scopePath || (fileperms( dirname( $scopePath ) ) & 0777) !== 0700 ||
+	(fileperms( $scopePath ) & 0777) !== 0600 || filetype( $scopePath ) !== 'file' ) {
+	throw new RuntimeException( 'Invalid private scope fixture file' );
+}
 $action = PHP_SAPI === 'cli' ? ( $argv[1] ?? '' ) : ( $_SERVER['QUERY_STRING'] ?? '' );
 if ( !in_array( $action, [ 'observe', 'invalidate-review', 'invalidate-scope' ], true ) ||
 	($action !== 'observe' && PHP_SAPI !== 'fpm-fcgi') ) {
@@ -35,7 +40,7 @@ if ( !in_array( $action, [ 'observe', 'invalidate-review', 'invalidate-scope' ],
 // Exercise targeted invalidation of the exact private fixture file.
 // No arbitrary path, no opcache_reset(), no production probe or socket.
 if ( $action !== 'observe' ) {
-	$target = $state . ( $action === 'invalidate-review' ? '/review.php' : '/scope.php' );
+	$target = $action === 'invalidate-review' ? $state . '/review.php' : $scopePath;
 	if ( !function_exists( 'opcache_invalidate' ) || !opcache_is_script_cached( $target ) ||
 		!opcache_is_script_cached( $state . '/sentinel.php' ) ||
 		!opcache_invalidate( $target, true ) ||
@@ -47,7 +52,8 @@ if ( $action !== 'observe' ) {
 	return;
 }
 $review = require $state . '/review.php';
-$scope = require $state . '/scope.php';
+require $scopePath;
+$scope = $wgWikidebatesNativeGraphScopedReadContract;
 $sentinel = require $state . '/sentinel.php';
 if ( $sentinel !== 'scope-fixture-sentinel' ) {
 	throw new RuntimeException( 'Missing fixture sentinel' );

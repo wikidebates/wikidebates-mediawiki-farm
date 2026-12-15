@@ -335,3 +335,27 @@ not authorize the stronger operation. This is a commitment, not an
 attestation, grant, journal or capture mechanism. The common worker must
 still authenticate the witness at capture, persist it privately alongside
 the exact approved plan, and enforce consent and durable claims.
+
+## Composed file and native SAPI fixture
+
+The existing disposable SAPI fixture now uses a real one-assignment
+LocalSettings_<language>.php inside its private dummy Farm, plus seven
+unrelated dummy configurations and a local empty Git repository.
+The real graphScopeFiles.apply_file_step prepares, claims and replaces
+that exact file with its native PHP tokenizer/lint checks and durable
+file/receipt operations; the actual native CLI/FPM pair is compared by
+graphScopeObservation.compare_sapis before every step. After replacement
+the test must observe real divergent OPcache state, refuse to commit the
+receipt or issue a second replacement, invalidate only the exact fixture
+file with the existing private FastCGI probe, then finish the attempted
+phase, acknowledge and recheck completion without rewriting the file.
+The original bytes, all peer configuration hashes, exact inode/metadata,
+one claim and the final receipts are checked. The PHP driver still
+verifies actual MariaDB planner seals, stable physical identity and
+epoch across both rotations. FR and EN run as separate disposable wikis.
+The handoff identity and consent/claim state remain synthetic, the peer
+seal is a fixture and no combined two-wiki native seal bracket or shared
+worker/journal is established. This composition is CI-only; it must not
+become a production command or a source of approval. The existing
+conditional baseline now also watches the finite Python modules and
+this fixture so future changes are exercised together.

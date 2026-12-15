@@ -40,7 +40,7 @@
 				{
 					"name": "Detect changed native scope runtime fixture",
 					"id": "scope_runtime",
-					"run": "if ! git diff --quiet 'HEAD^1' HEAD -- maintenance/GraphScopeContractEvidence.php tests/ci/testGraphScopeNativeRuntime.php tests/ci/graphScopeNativeProbe.php tests/ci/graph-scope-native-runtime.sh; then\n\techo 'run=true' >> \"$GITHUB_OUTPUT\"\nfi"
+					"run": "if ! git diff --quiet 'HEAD^1' HEAD -- maintenance/GraphScopeContractEvidence.php maintenance/graphScopeContinuity.py maintenance/graphScopeEvidence.py maintenance/graphScopeFiles.py maintenance/graphScopeHandoff.py maintenance/graphScopeObservation.py maintenance/graphScopeRecovery.py tests/ci/testGraphScopeNativeFiles.py tests/ci/testGraphScopeNativeRuntime.php tests/ci/graphScopeNativeProbe.php tests/ci/graph-scope-native-runtime.sh; then\n\techo 'run=true' >> \"$GITHUB_OUTPUT\"\nfi"
 				},
 				{
 					"name": "Detect changed PHP",

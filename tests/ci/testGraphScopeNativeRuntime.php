@@ -70,7 +70,22 @@ $write = static function ( string $name, mixed $value ) use ( $state ): void {
 	check( rename( $next, $path ), 'Fixture atomic replacement' );
 };
 $write( 'review.php', $review );
-$write( 'scope.php', $old['contract'] );
+check( mkdir( $state . '/farm', 0700 ) && mkdir( $state . '/receipts', 0700 ), 'Private file-step fixture' );
+foreach ( [ 'LocalSettings.php', 'LocalSettingsHooks.php', 'LocalSettings_fr.php', 'LocalSettings_en.php',
+	'LocalSettings_de.php', 'LocalSettings_es.php', 'LocalSettings_it.php', 'LocalSettings_pt.php' ] as $name ) {
+	$path = $state . '/farm/' . $name;
+	check( file_put_contents( $path, "<?php\n// Disposable scope fixture\n" ) > 0 &&
+		chmod( $path, 0600 ), 'Private dummy configuration' );
+}
+$scopePath = $state . '/farm/LocalSettings_' . $language . '.php';
+$writeScope = static function ( string|bool $value ) use ( $scopePath ): void {
+	$bytes = "<?php\n// Disposable scope fixture\n\n" .
+		'$wgWikidebatesNativeGraphScopedReadContract = ' . var_export( $value, true ) . ";\n";
+	check( file_put_contents( $scopePath . '.new', $bytes ) === strlen( $bytes ) &&
+		chmod( $scopePath . '.new', 0600 ) && rename( $scopePath . '.new', $scopePath ),
+		'Initialize or disable disposable scope' );
+};
+$writeScope( $old['contract'] );
 $write( 'sentinel.php', 'scope-fixture-sentinel' );
 file_put_contents( $state . '/fixture.json', json_encode( [
 	'install' => $install, 'language' => $language, 'database' => $testDatabase,
@@ -197,6 +212,8 @@ try {
 	for ( $rotation = 1; $rotation <= 2; $rotation++ ) {
 		// In this empty, disposable graph only, emulate a separately
 		// reviewed handoff; do not infer or publish production authority.
+		$predecessorCli = $cli();
+		$predecessorFpm = $web();
 		$nextReview['reader_review_sha256'] = hash( 'sha256', 'fixture-review-' . $rotation );
 		$next = GraphScopeContractEvidence::derive( $nextReview, $language );
 		check( $next['contract'] !== $previous, 'Next exact reader differs' );
@@ -213,14 +230,22 @@ try {
 			'Only new review file invalidated' );
 		$stale = $pair( $next['contract'], $previous );
 		check( !$stale['scope_enabled'], 'Stale scope fails closed after handoff' );
-		$write( 'scope.php', $next['contract'] );
-		$actualCli = $cli();
-		$actualFpm = $web();
-		same( true, $actualCli['scope_enabled'], 'CLI sees new literal' );
-		same( false, $actualFpm['scope_enabled'], 'FPM genuinely retains old OPcache' );
-		same( $previous, $actualFpm['scope_value'], 'Stale cached literal' );
-		same( [ 'invalidated' => true, 'sentinel_retained' => true ], $web( 'invalidate-scope' ),
-			'Targeted FPM invalidation retains unrelated cached script' );
+		// Exercise the actual finite Python file step, not a second PHP
+		// replacement. The handoff, peer seal and claim are fixture inputs;
+		// CLI/FPM evidence, PHP syntax checks, files and OPcache are real.
+		$input = json_encode( [
+			'language' => $language, 'rotation' => $rotation,
+			'predecessor_cli' => $predecessorCli, 'predecessor_fpm' => $predecessorFpm,
+			'next' => $next,
+		], JSON_THROW_ON_ERROR );
+		check( file_put_contents( $state . '/rotation.json', $input ) === strlen( $input ) &&
+			chmod( $state . '/rotation.json', 0600 ), 'Private fixture rotation inputs' );
+		$result = $run( [ '/usr/bin/python3', '-B', __DIR__ . '/testGraphScopeNativeFiles.py', $state ],
+			[ 'PATH' => '/usr/bin:/bin', 'CI' => 'true', 'GITHUB_ACTIONS' => 'true',
+				'WD_TEST_DISPOSABLE_MARIADB' => '1' ] );
+		same( "WD_SCOPE_NATIVE_FILE_ROTATION=PASS $language rotation=$rotation", trim( $result ),
+			'Real file-step and FPM composition' );
+		echo $result;
 		$after = $pair( $next['contract'], $next['contract'] );
 		foreach ( [ 'identity_review', 'physical_sha256', 'instance_sha256', 'epoch' ] as $key ) {
 			same( $baseline[$key], $after[$key], 'Stable fixture ' . $key );
@@ -228,7 +253,7 @@ try {
 		check( $observation->runLocked( 'status' )['seal']['planner_current'], 'Real current planner seal' );
 		$previous = $next['contract'];
 	}
-	$write( 'scope.php', false );
+	$writeScope( false );
 	$web( 'invalidate-scope' );
 	$pair( $previous, false );
 	same( $initialEpoch, Journal::epoch( $db ), 'Scope changes never modify graph epoch' );
