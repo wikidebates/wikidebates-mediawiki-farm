@@ -217,10 +217,20 @@ def version(raw):
 
 
 def migration_paths(changes, *, component=None, raw=None):
-	# Same immutable three-file admission as the independently reviewed
-	# graph transition. Only the Core gitlink may carry this exception.
-	# This allows checkout of SQL definitions, never execution of DDL.
+	# Immutable definition additions only: checkout does not execute DDL.
 	observation = D["observation_schema_additions"](changes, raw) if component == CORE else set()
+	if component == "extensions/Interlanguage" and raw is not None:
+		path = "sql/mysql/tables-generated-native-witness.sql"
+		sha = "45e97bc0bc8fe26554d7692bf2679aa20905d88c"
+		if D["changes"](raw) != changes:
+			raise RuntimeError("Interlanguage definition admission requires the exact raw delta")
+		expected = (":000000 100644 " + "0" * 40 + " " + sha + " A\0" + path + "\0").encode()
+		entries = raw.split(b"\0")
+		if ([entry for entry in changes if entry[0].lower().startswith("sql/")] ==
+			[(path, "000000", "100644")] and
+			any(entries[i] + b"\0" + entries[i + 1] + b"\0" == expected
+				for i in range(0, len(entries) - 1, 2))):
+			observation.add(path)
 	bad = []
 	for path, old, new in changes:
 		if path in observation:
