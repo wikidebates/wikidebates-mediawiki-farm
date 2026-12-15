@@ -658,7 +658,7 @@ try {
 	// test does NOT authenticate or authorize an interlanguage replay.
 	$pairStore = new Store($dir, 'pair-candidate-wiki', 0, 16384);
 	$pairId = ['format' => Store::INTERLANGUAGE_FORMAT, 'revision' => 1,
-		'touched' => '20261215010000', 'skin' => 'vector-2022'];
+		'touched' => '20261215010000', 'skin' => 'vector-2022', 'contract' => str_repeat('c', 64)];
 	$oldId = array_replace($pairId, ['format' => 'WikidebatesReviewedGraphHTML-1']);
 	$pairBody = '<html>Preassembled public pair fixture</html>';
 	$oldBody = '<html>Original reviewed fixture</html>';
@@ -686,6 +686,7 @@ try {
 	check($pairStore->publish('Pair', 'vector', $oldId, $shot['generation'], $oldBody, [],
 		$pairDeadline, true, $oldProof, $pairSeal), 'Legacy reviewed publication unchanged');
 	$oldOriginal = $pairStore->readSealedCandidate('Pair', 'vector');
+	check(is_array($oldOriginal) && $oldOriginal['body'] === $oldBody, 'Original legacy sealed candidate admitted structurally before new publication');
 	$g = $shot['generation'];
 	check($pairStore->publishInterlanguageCandidate('Pair', 'vector', $pairId, $g, $pairBody, [],
 		$pairDeadline, false, $pairProof, $pairSeal), 'New distinct candidate published atomically');
