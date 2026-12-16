@@ -259,6 +259,21 @@ def merge_lock(farm, old, new, new_hash):
 	return changed
 
 
+def local_composer_requirements():
+	"""Protect local Composer requirements omitted by --no-plugins resolution."""
+	path = Path("composer.local.json")
+	if not path.is_file():
+		return set()
+	manifest = json.loads(path.read_text())
+	require(isinstance(manifest, dict), "Invalid local Composer manifest")
+	names = set()
+	for section in ("require", "require-dev"):
+		values = manifest.get(section, {})
+		require(isinstance(values, dict), "Invalid local Composer requirement section: " + section)
+		names.update(values)
+	return names
+
+
 def refresh_dev_lock(lock_path, manifest_updates):
 	"""Resolve only exact upstream dev pins; keep the official production lock immutable.
 
@@ -289,12 +304,22 @@ def refresh_dev_lock(lock_path, manifest_updates):
 			"Composer modified protected production dependency: " + name)
 	removed = production_before.keys() - production_after.keys()
 	manifest = json.loads(Path("composer.json").read_text())
+	local_requirements = local_composer_requirements()
 	active_requirements = set(manifest.get("require", {})) | set(manifest.get("require-dev", {}))
 	for package in after["packages"] + after["packages-dev"]:
 		active_requirements.update(package.get("require", {}).keys())
 	for name in removed:
+		if name in local_requirements:
+			# --no-plugins cannot see composer.local.json's merge-plugin requirements.
+			# Restore the *unchanged* existing package, never resolve a new version.
+			production_after[name] = production_before[name]
+			continue
 		require(name not in active_requirements,
 			"Composer removed a required production dependency: " + name)
+	if removed & local_requirements:
+		after["packages"] = [production_after[p["name"]] for p in before["packages"]
+			if p["name"] in production_after]
+		lock_path.write_text(json.dumps(after, ensure_ascii=False, indent=4) + "\\n")
 	current = records({"packages": after["packages-dev"]})
 	require(previous.keys() == current.keys(), "Composer modified dev package inventory")
 	for name, record in previous.items():
