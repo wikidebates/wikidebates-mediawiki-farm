@@ -277,9 +277,24 @@ def refresh_dev_lock(lock_path, manifest_updates):
 	after = json.loads(lock_path.read_text())
 	require(before.keys() == after.keys(), "Composer modified lock section inventory")
 	for section in before:
-		if section != "packages-dev":
+		if section not in ("packages", "packages-dev"):
 			require(before[section] == after[section],
 				"Composer modified protected lock section: " + section)
+	production_before = records(before)
+	production_after = records(after)
+	require(production_after.keys() <= production_before.keys(),
+		"Composer added an unreviewed production dependency")
+	for name, record in production_after.items():
+		require(record == production_before[name],
+			"Composer modified protected production dependency: " + name)
+	removed = production_before.keys() - production_after.keys()
+	manifest = json.loads(Path("composer.json").read_text())
+	active_requirements = set(manifest.get("require", {})) | set(manifest.get("require-dev", {}))
+	for package in after["packages"] + after["packages-dev"]:
+		active_requirements.update(package.get("require", {}).keys())
+	for name in removed:
+		require(name not in active_requirements,
+			"Composer removed a required production dependency: " + name)
 	current = records({"packages": after["packages-dev"]})
 	require(previous.keys() == current.keys(), "Composer modified dev package inventory")
 	for name, record in previous.items():
