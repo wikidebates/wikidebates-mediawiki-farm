@@ -192,7 +192,7 @@ class ReleaseTests(unittest.TestCase):
 				process.assert_not_called()
 
 			for section, tampered, expected_error in [
-				("packages", {"name": "production", "version": "3"}, "protected lock section"),
+				("packages", {"name": "production", "version": "3"}, "protected production dependency"),
 				("packages-dev", {"name": "unrelated", "version": "4"}, "unrelated dev dependency"),
 			]:
 				path.write_text(json.dumps(original))
@@ -206,6 +206,28 @@ class ReleaseTests(unittest.TestCase):
 				with patch.object(release.subprocess, "run", side_effect=tamper):
 					with self.assertRaisesRegex(RuntimeError, expected_error):
 						release.refresh_dev_lock(path, target)
+
+			# Composer can remove a redundant package but cannot change a production record.
+			obsolete = copy.deepcopy(original)
+			obsolete["packages"].append({"name": "obsolete-ci-orphan", "version": "1"})
+			path.write_text(json.dumps(obsolete))
+			def remove_orphan(args, **kwargs):
+				next_lock = updated()
+				path.write_text(json.dumps(next_lock))
+			with patch.object(release.subprocess, "run", side_effect=remove_orphan):
+				self.assertEqual(release.refresh_dev_lock(path, target),
+					["phpunit/phpunit", "seld/jsonlint"])
+			# A package still needed by another locked package must never be dropped.
+			dependent = copy.deepcopy(obsolete)
+			dependent["packages"][0]["require"] = {"obsolete-ci-orphan": "^1"}
+			path.write_text(json.dumps(dependent))
+			def remove_required(args, **kwargs):
+				next_lock = updated()
+				next_lock["packages"][0]["require"] = {"obsolete-ci-orphan": "^1"}
+				path.write_text(json.dumps(next_lock))
+			with patch.object(release.subprocess, "run", side_effect=remove_required):
+				with self.assertRaisesRegex(RuntimeError, "removed a required production dependency"):
+					release.refresh_dev_lock(path, target)
 
 			path.write_text(json.dumps(original))
 			with self.assertRaisesRegex(RuntimeError, "missing from Farm lock"):
