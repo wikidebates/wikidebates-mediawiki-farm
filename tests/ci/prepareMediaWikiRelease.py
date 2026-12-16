@@ -319,7 +319,7 @@ def refresh_dev_lock(lock_path, manifest_updates):
 	if removed & local_requirements:
 		after["packages"] = [production_after[p["name"]] for p in before["packages"]
 			if p["name"] in production_after]
-		lock_path.write_text(json.dumps(after, ensure_ascii=False, indent=4) + "\\n")
+		lock_path.write_text(json.dumps(after, ensure_ascii=False, indent=4) + "\n")
 	current = records({"packages": after["packages-dev"]})
 	require(previous.keys() == current.keys(), "Composer modified dev package inventory")
 	for name, record in previous.items():
