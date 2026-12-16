@@ -229,6 +229,19 @@ class ReleaseTests(unittest.TestCase):
 				with self.assertRaisesRegex(RuntimeError, "removed a required production dependency"):
 					release.refresh_dev_lock(path, target)
 
+			# Dependencies from composer.local.json must survive no-plugins resolution.
+			local = copy.deepcopy(original)
+			local["packages"].append({"name": "protected-ci-local", "version": "1"})
+			path.write_text(json.dumps(local))
+			with patch.object(release, "local_composer_requirements",
+					return_value={"protected-ci-local"}), \\
+					patch.object(release.subprocess, "run", side_effect=remove_orphan):
+				self.assertEqual(release.refresh_dev_lock(path, target),
+					["phpunit/phpunit", "seld/jsonlint"])
+			restored = json.loads(path.read_text())
+			self.assertIn({"name": "protected-ci-local", "version": "1"}, restored["packages"])
+			self.assertEqual(restored["packages"][0], original["packages"][0])
+
 			path.write_text(json.dumps(original))
 			with self.assertRaisesRegex(RuntimeError, "missing from Farm lock"):
 				release.refresh_dev_lock(path, [("require-dev", "uninstalled", "1.0")])
