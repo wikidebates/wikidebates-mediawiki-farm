@@ -95,6 +95,53 @@ class ReleaseTests(unittest.TestCase):
 			with self.assertRaisesRegex(RuntimeError, "addition/removal"):
 				release.merge_manifest(farm, old, changed)
 
+	def test_independent_constraints_do_not_block_later_patch_releases(self):
+		self.assertEqual(release.independent_version_decision("7.16.5", "7.17.4", "7.18.0"), "advance")
+		self.assertEqual(release.independent_version_decision("7.16.5", "7.19.0", "7.18.0"), "keep")
+		for values in (("7.16.5", "8.0.0", "7.18.0"),
+				("7.16.5", "^7.17", "7.18.0"),
+				("7.16.5", "7.17.4", "7.16.0"),
+				("0.4.0", "0.5.0", "0.6.0"),
+				("7.16.5", "7.17.4-dev", "7.18.0")):
+			self.assertIsNone(release.independent_version_decision(*values))
+		self.assertEqual(release.release_version("v5.5.2"), (5, 5, 2))
+		self.assertIsNone(release.release_version("5.5.x"))
+
+		old = {"require": {"guzzlehttp/guzzle": "7.16.5", "custom": "^2.0"}}
+		new = {"require": {"guzzlehttp/guzzle": "7.18.0", "custom": "^2.0"}}
+		farm = {"require": {"guzzlehttp/guzzle": "7.17.4", "custom": "^2.0"}}
+		self.assertEqual(release.merge_manifest(farm, old, new),
+			[("require", "guzzlehttp/guzzle", "7.18.0")])
+		self.assertEqual(farm["require"]["guzzlehttp/guzzle"], "7.18.0")
+		farm["require"]["guzzlehttp/guzzle"] = "7.19.0"
+		self.assertEqual(release.merge_manifest(farm, old, new), [])
+		self.assertEqual(farm["require"]["guzzlehttp/guzzle"], "7.19.0")
+		farm["require"]["guzzlehttp/guzzle"] = "8.0.0"
+		with self.assertRaisesRegex(RuntimeError, "Independent Composer constraint"):
+			release.merge_manifest(farm, old, new)
+
+	def test_official_vendor_reconciles_intermediate_pins_only_with_same_source(self):
+		def record(ver, sha, url="https://github.com/guzzle/guzzle.git"):
+			return {"name": "guzzlehttp/guzzle", "version": ver,
+				"source": {"type": "git", "url": url, "reference": sha}}
+		old = {"packages": [record("7.16.5", "a" * 40)]}
+		new = {"packages": [record("7.18.0", "b" * 40)]}
+		farm = {"packages": [record("7.17.4", "c" * 40)],
+			"packages-dev": [{"name": "custom", "version": "2"}]}
+		self.assertEqual(release.merge_lock(farm, old, new, "hash"), ["guzzlehttp/guzzle"])
+		self.assertEqual(farm["packages"], new["packages"])
+		self.assertEqual(farm["packages-dev"], [{"name": "custom", "version": "2"}])
+
+		farm["packages"] = [record("7.19.0", "d" * 40)]
+		self.assertEqual(release.merge_lock(farm, old, new, "next"), [])
+		self.assertEqual(farm["packages"][0]["version"], "7.19.0")
+		for bad in (record("7.17.4", "e" * 40, "https://example.invalid/custom.git"),
+				record("8.0.0", "f" * 40),
+				record("7.17.4", "not-a-commit")):
+			farm["packages"] = [bad]
+			with self.assertRaisesRegex(RuntimeError, "Independent Composer version"):
+				release.merge_lock(farm, old, new, "no")
+
 	def test_manifest_conflict_does_not_partially_update(self):
 		old = {"require": {"a": "1", "z": "1"}}
 		new = {"require": {"a": "2", "z": "2"}}
