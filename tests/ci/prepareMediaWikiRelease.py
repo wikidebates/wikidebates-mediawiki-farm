@@ -137,6 +137,40 @@ def regular_paths(delta):
 	return paths
 
 
+def release_version(value):
+	"""Parse only unambiguous exact stable package versions, never Composer ranges."""
+	if not isinstance(value, str):
+		return None
+	match = re.fullmatch(r"v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)", value)
+	return tuple(map(int, match.groups())) if match else None
+
+
+def independent_version_decision(before, local, after):
+	"""Reconcile trusted same-major forward releases, not private or range overrides."""
+	versions = [release_version(value) for value in (before, local, after)]
+	if not all(versions) or versions[0][0] == 0 or len({v[0] for v in versions}) != 1:
+		return None
+	old, current, new = versions
+	if old < current < new:
+		return "advance"
+	if old < new < current:
+		return "keep"
+	return None
+
+
+def matching_official_package(existing, old, new):
+	"""A different pin must still identify the same upstream source repository."""
+	if not all(isinstance(item, dict) for item in (existing, old, new)):
+		return False
+	return (
+		existing.get("name") == old.get("name") == new.get("name")
+		and all(isinstance(item.get("source"), dict) for item in (existing, old, new))
+		and all(item["source"].get("type") == "git" for item in (existing, old, new))
+		and existing["source"].get("url") == old["source"].get("url") == new["source"].get("url")
+		and all(SHA.fullmatch(item["source"].get("reference", "")) for item in (existing, old, new))
+	)
+
+
 def merge_manifest(farm, old, new):
 	"""Merge independent constraint changes, never upstream configuration or scripts."""
 	require(all(isinstance(value, dict) for value in (farm, old, new)),
@@ -157,9 +191,14 @@ def merge_manifest(farm, old, new):
 				"Review non-string Composer constraint: " + name)
 			if local.get(name) == after[name]:
 				continue
-			require(name in local and local[name] == before[name],
-				"Independent Composer constraint requires review: " + name)
-			updates.append((section, name, after[name]))
+			if local.get(name) == before[name]:
+				updates.append((section, name, after[name]))
+				continue
+			decision = independent_version_decision(before[name], local.get(name), after[name])
+			require(decision is not None, "Independent Composer constraint requires review: " + name)
+			if decision == "advance":
+				updates.append((section, name, after[name]))
+			# Keep already-newer compatible pins unchanged until an official release overtakes them.
 	# Do not partially mutate the Farm manifest if a later conflict is found.
 	for section, name, constraint in updates:
 		farm[section][name] = constraint
@@ -206,7 +245,13 @@ def merge_lock(farm, old, new, new_hash):
 			continue
 		if existing[name] == candidate:
 			continue
-		require(existing[name] == before[name], "Independent Composer version requires review: " + name)
+		if existing[name] != before[name]:
+			decision = independent_version_decision(before[name].get("version"),
+				existing[name].get("version"), candidate.get("version"))
+			require(decision is not None and matching_official_package(existing[name], before[name], candidate),
+				"Independent Composer version requires review: " + name)
+			if decision == "keep":
+				continue
 		existing[name] = candidate
 		changed.append(name)
 	farm["packages"] = [existing[p["name"]] for p in farm["packages"]]
