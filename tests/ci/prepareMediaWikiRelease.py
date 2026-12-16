@@ -141,7 +141,7 @@ def release_version(value):
 	"""Parse only unambiguous exact stable package versions, never Composer ranges."""
 	if not isinstance(value, str):
 		return None
-	match = re.fullmatch(r"v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)", value)
+	match = re.fullmatch(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value)
 	return tuple(map(int, match.groups())) if match else None
 
 
