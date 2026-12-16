@@ -234,7 +234,7 @@ class ReleaseTests(unittest.TestCase):
 			local["packages"].append({"name": "protected-ci-local", "version": "1"})
 			path.write_text(json.dumps(local))
 			with patch.object(release, "local_composer_requirements",
-					return_value={"protected-ci-local"}), \\
+					return_value={"protected-ci-local"}), \
 					patch.object(release.subprocess, "run", side_effect=remove_orphan):
 				self.assertEqual(release.refresh_dev_lock(path, target),
 					["phpunit/phpunit", "seld/jsonlint"])
