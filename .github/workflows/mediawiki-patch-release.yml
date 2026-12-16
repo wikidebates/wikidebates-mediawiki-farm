@@ -1,6 +1,23 @@
 {
 	"name": "MediaWiki stable patch releases",
 	"on": {
+		"push": {
+			"branches": [
+				"main"
+			],
+			"paths": [
+				".github/workflows/mediawiki-patch-release.yml",
+				"tests/ci/prepareMediaWikiRelease.py",
+				"composer.json",
+				"composer.lock"
+			]
+		},
+		"schedule": [
+			{
+				"cron": "23 3 * * *"
+			}
+		],
+		"workflow_dispatch": {},
 		"pull_request": {
 			"paths": [
 				"tests/ci/prepareMediaWikiRelease.py",
