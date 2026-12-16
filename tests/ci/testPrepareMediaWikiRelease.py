@@ -104,6 +104,66 @@ class ReleaseTests(unittest.TestCase):
 			release.merge_manifest(farm, old, new)
 		self.assertEqual(farm, saved)
 
+	def test_dev_lock_refresh_preserves_production_and_unrelated_packages(self):
+		with tempfile.TemporaryDirectory() as directory:
+			path = Path(directory) / "composer.lock"
+			original = {
+				"content-hash": "retained",
+				"packages": [{"name": "production", "version": "2"}],
+				"packages-dev": [
+					{"name": "phpunit/phpunit", "version": "9.6.34"},
+					{"name": "seld/jsonlint", "version": "1.10.2"},
+					{"name": "unrelated", "version": "3"},
+				],
+				"plugin-api-version": "2.6.0",
+			}
+			target = [("require", "wikimedia/less.php", "5.5.2"),
+				("require-dev", "phpunit/phpunit", "9.6.39"),
+				("require-dev", "seld/jsonlint", "1.12.1")]
+			def updated():
+				next_lock = copy.deepcopy(original)
+				next_lock["packages-dev"][0]["version"] = "9.6.39"
+				next_lock["packages-dev"][1]["version"] = "1.12.1"
+				return next_lock
+
+			def successful_update(args, **kwargs):
+				for flag in ("--no-install", "--minimal-changes", "--no-plugins",
+						"--no-scripts", "--no-interaction", "--no-audit"):
+					self.assertIn(flag, args)
+				self.assertIn("phpunit/phpunit", args)
+				self.assertIn("seld/jsonlint", args)
+				self.assertNotIn("wikimedia/less.php", args)
+				self.assertTrue(kwargs["check"])
+				path.write_text(json.dumps(updated()))
+			path.write_text(json.dumps(original))
+			with patch.object(release.subprocess, "run", side_effect=successful_update):
+				self.assertEqual(release.refresh_dev_lock(path, target),
+					["phpunit/phpunit", "seld/jsonlint"])
+			self.assertEqual(json.loads(path.read_text()), updated())
+			with patch.object(release.subprocess, "run") as process:
+				self.assertEqual(release.refresh_dev_lock(path, []), [])
+				process.assert_not_called()
+
+			for section, tampered, expected_error in [
+				("packages", {"name": "production", "version": "3"}, "protected lock section"),
+				("packages-dev", {"name": "unrelated", "version": "4"}, "unrelated dev dependency"),
+			]:
+				path.write_text(json.dumps(original))
+				modified = updated()
+				if section == "packages":
+					modified["packages"][0] = tampered
+				else:
+					modified["packages-dev"][2] = tampered
+				def tamper(args, **kwargs):
+					path.write_text(json.dumps(modified))
+				with patch.object(release.subprocess, "run", side_effect=tamper):
+					with self.assertRaisesRegex(RuntimeError, expected_error):
+						release.refresh_dev_lock(path, target)
+
+			path.write_text(json.dumps(original))
+			with self.assertRaisesRegex(RuntimeError, "missing from Farm lock"):
+				release.refresh_dev_lock(path, [("require-dev", "uninstalled", "1.0")])
+
 	def test_exact_lock_update_preserves_farm_packages_and_development(self):
 		old = {"packages": [{"name": "a", "version": "1"}, {"name": "b", "version": "1"}]}
 		new = {"packages": [{"name": "a", "version": "2"}, {"name": "b", "version": "2"}]}
