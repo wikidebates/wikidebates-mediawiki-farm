@@ -7,7 +7,9 @@
 				"tests/ci/testPrepareMediaWikiRelease.py",
 				"tests/ci/notifyMediaWikiRelease.py",
 				".github/workflows/mediawiki-patch-release.yml",
-				".github/workflows/pinned-dependencies-audit.yml"
+				".github/workflows/pinned-dependencies-audit.yml",
+				"composer.json",
+				"composer.lock"
 			]
 		},
 		"workflow_call": {

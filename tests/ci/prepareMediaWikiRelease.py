@@ -137,6 +137,40 @@ def regular_paths(delta):
 	return paths
 
 
+def release_version(value):
+	"""Parse only unambiguous exact stable package versions, never Composer ranges."""
+	if not isinstance(value, str):
+		return None
+	match = re.fullmatch(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value)
+	return tuple(map(int, match.groups())) if match else None
+
+
+def independent_version_decision(before, local, after):
+	"""Reconcile trusted same-major forward releases, not private or range overrides."""
+	versions = [release_version(value) for value in (before, local, after)]
+	if not all(versions) or versions[0][0] == 0 or len({v[0] for v in versions}) != 1:
+		return None
+	old, current, new = versions
+	if old < current < new:
+		return "advance"
+	if old < new < current:
+		return "keep"
+	return None
+
+
+def matching_official_package(existing, old, new):
+	"""A different pin must still identify the same upstream source repository."""
+	if not all(isinstance(item, dict) for item in (existing, old, new)):
+		return False
+	return (
+		existing.get("name") == old.get("name") == new.get("name")
+		and all(isinstance(item.get("source"), dict) for item in (existing, old, new))
+		and all(item["source"].get("type") == "git" for item in (existing, old, new))
+		and existing["source"].get("url") == old["source"].get("url") == new["source"].get("url")
+		and all(SHA.fullmatch(item["source"].get("reference", "")) for item in (existing, old, new))
+	)
+
+
 def merge_manifest(farm, old, new):
 	"""Merge independent constraint changes, never upstream configuration or scripts."""
 	require(all(isinstance(value, dict) for value in (farm, old, new)),
@@ -157,9 +191,14 @@ def merge_manifest(farm, old, new):
 				"Review non-string Composer constraint: " + name)
 			if local.get(name) == after[name]:
 				continue
-			require(name in local and local[name] == before[name],
-				"Independent Composer constraint requires review: " + name)
-			updates.append((section, name, after[name]))
+			if local.get(name) == before[name]:
+				updates.append((section, name, after[name]))
+				continue
+			decision = independent_version_decision(before[name], local.get(name), after[name])
+			require(decision is not None, "Independent Composer constraint requires review: " + name)
+			if decision == "advance":
+				updates.append((section, name, after[name]))
+			# Keep already-newer compatible pins unchanged until an official release overtakes them.
 	# Do not partially mutate the Farm manifest if a later conflict is found.
 	for section, name, constraint in updates:
 		farm[section][name] = constraint
@@ -168,6 +207,7 @@ def merge_manifest(farm, old, new):
 
 def apply_core(old, new, delta):
 	paths = regular_paths(delta)
+	updates = []
 	require("includes/Defines.php" in paths, "Missing official version change")
 	if "composer.json" in paths:
 		paths.remove("composer.json")
@@ -185,6 +225,7 @@ def apply_core(old, new, delta):
 			print(f"Composer {section}/{name}: {constraint}")
 	patch = git("diff", "--binary", "--full-index", "--no-renames", old, new, "--", *paths)
 	git("apply", "--index", "--3way", "-", data=patch)
+	return updates
 
 
 def records(lock):
@@ -204,12 +245,89 @@ def merge_lock(farm, old, new, new_hash):
 			continue
 		if existing[name] == candidate:
 			continue
-		require(existing[name] == before[name], "Independent Composer version requires review: " + name)
+		if existing[name] != before[name]:
+			decision = independent_version_decision(before[name].get("version"),
+				existing[name].get("version"), candidate.get("version"))
+			require(decision is not None and matching_official_package(existing[name], before[name], candidate),
+				"Independent Composer version requires review: " + name)
+			if decision == "keep":
+				continue
 		existing[name] = candidate
 		changed.append(name)
 	farm["packages"] = [existing[p["name"]] for p in farm["packages"]]
 	farm["content-hash"] = new_hash
 	return changed
+
+
+def local_composer_requirements():
+	"""Protect local Composer requirements omitted by --no-plugins resolution."""
+	path = Path("composer.local.json")
+	if not path.is_file():
+		return set()
+	manifest = json.loads(path.read_text())
+	require(isinstance(manifest, dict), "Invalid local Composer manifest")
+	names = set()
+	for section in ("require", "require-dev"):
+		values = manifest.get(section, {})
+		require(isinstance(values, dict), "Invalid local Composer requirement section: " + section)
+		names.update(values)
+	return names
+
+
+def refresh_dev_lock(lock_path, manifest_updates):
+	"""Resolve only exact upstream dev pins; keep the official production lock immutable.
+
+	Composer is allowed to resolve metadata but cannot install packages,
+	execute scripts/plugins, or modify unrelated lock records.
+	"""
+	target = {name: constraint for section, name, constraint in manifest_updates if section == "require-dev"}
+	if not target:
+		return []
+	before = json.loads(lock_path.read_text())
+	previous = records({"packages": before["packages-dev"]})
+	require(target.keys() <= previous.keys(), "Official dev dependency missing from Farm lock")
+	subprocess.run(["composer", "update", *sorted(target),
+		"--no-install", "--minimal-changes", "--no-interaction", "--no-progress",
+		"--no-plugins", "--no-scripts", "--no-audit"], check=True)
+	after = json.loads(lock_path.read_text())
+	require(before.keys() == after.keys(), "Composer modified lock section inventory")
+	for section in before:
+		if section not in ("packages", "packages-dev"):
+			require(before[section] == after[section],
+				"Composer modified protected lock section: " + section)
+	production_before = records(before)
+	production_after = records(after)
+	require(production_after.keys() <= production_before.keys(),
+		"Composer added an unreviewed production dependency")
+	for name, record in production_after.items():
+		require(record == production_before[name],
+			"Composer modified protected production dependency: " + name)
+	removed = production_before.keys() - production_after.keys()
+	manifest = json.loads(Path("composer.json").read_text())
+	local_requirements = local_composer_requirements()
+	active_requirements = set(manifest.get("require", {})) | set(manifest.get("require-dev", {}))
+	for package in after["packages"] + after["packages-dev"]:
+		active_requirements.update(package.get("require", {}).keys())
+	for name in removed:
+		if name in local_requirements:
+			# --no-plugins cannot see composer.local.json's merge-plugin requirements.
+			# Restore the *unchanged* existing package, never resolve a new version.
+			production_after[name] = production_before[name]
+			continue
+		require(name not in active_requirements,
+			"Composer removed a required production dependency: " + name)
+	if removed & local_requirements:
+		after["packages"] = [production_after[p["name"]] for p in before["packages"]
+			if p["name"] in production_after]
+		lock_path.write_text(json.dumps(after, ensure_ascii=False, indent=4) + "\n")
+	current = records({"packages": after["packages-dev"]})
+	require(previous.keys() == current.keys(), "Composer modified dev package inventory")
+	for name, record in previous.items():
+		if name not in target:
+			require(current[name] == record, "Composer modified unrelated dev dependency: " + name)
+	for name, constraint in target.items():
+		require(current[name]["version"] == constraint, "Composer selected an unapproved dev version: " + name)
+	return sorted(target)
 
 
 def read_remote_objects(url, shas, filename=None):
@@ -303,7 +421,7 @@ def prepare():
 	require(version(git("show", new + ":includes/Defines.php").decode()) == target, "New tag/version mismatch")
 	git("merge-base", "--is-ancestor", old, new)
 	delta = list(changes(old, new))
-	apply_core(old, new, delta)
+	manifest_updates = apply_core(old, new, delta)
 	require(version(Path("includes/Defines.php").read_text()) == target, "Candidate version mismatch")
 	vendor_pins = [tree_entry(ref, "vendor") for ref in (old, new)]
 	require(all(entry and entry[0] == "160000" for entry in vendor_pins), "Official vendor gitlink missing")
@@ -311,6 +429,7 @@ def prepare():
 	updated = merge_lock(lock, old_lock, new_lock, composer_hash(Path("composer.json")))
 	# Preserve the Farm's existing generated Composer lock formatting.
 	lock_path.write_text(json.dumps(lock, ensure_ascii=False, indent=4) + "\n")
+	dev_updated = refresh_dev_lock(lock_path, manifest_updates)
 	git("add", "composer.lock")
 	report = update_gitlinks(delta, base)
 	git("diff", "--cached", "--check")
@@ -324,7 +443,7 @@ def prepare():
 	tree = string("rev-parse", "HEAD^{tree}")
 	branch = f"{PREFIX}{target}-{base}-{tree}"
 	manifest = {"base": base, "current": current, "target": target, "branch": branch,
-		"tree": tree, "old": old, "new": new, "packages": updated, "gitlinks": report}
+		"tree": tree, "old": old, "new": new, "packages": updated, "dev_packages": dev_updated, "gitlinks": report}
 	Path(os.environ["RUNNER_TEMP"], "wd-mediawiki-candidate.json").write_text(json.dumps(manifest, indent=2))
 	output(branch=branch)
 	print(json.dumps(manifest, indent=2))
