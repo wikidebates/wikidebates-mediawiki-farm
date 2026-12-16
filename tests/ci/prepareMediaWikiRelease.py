@@ -168,6 +168,7 @@ def merge_manifest(farm, old, new):
 
 def apply_core(old, new, delta):
 	paths = regular_paths(delta)
+	updates = []
 	require("includes/Defines.php" in paths, "Missing official version change")
 	if "composer.json" in paths:
 		paths.remove("composer.json")
@@ -185,6 +186,7 @@ def apply_core(old, new, delta):
 			print(f"Composer {section}/{name}: {constraint}")
 	patch = git("diff", "--binary", "--full-index", "--no-renames", old, new, "--", *paths)
 	git("apply", "--index", "--3way", "-", data=patch)
+	return updates
 
 
 def records(lock):
@@ -210,6 +212,37 @@ def merge_lock(farm, old, new, new_hash):
 	farm["packages"] = [existing[p["name"]] for p in farm["packages"]]
 	farm["content-hash"] = new_hash
 	return changed
+
+
+def refresh_dev_lock(lock_path, manifest_updates):
+	"""Resolve only exact upstream dev pins; keep the official production lock immutable.
+
+	Composer is allowed to resolve metadata but cannot install packages,
+	execute scripts/plugins, or modify unrelated lock records.
+	"""
+	target = {name: constraint for section, name, constraint in manifest_updates if section == "require-dev"}
+	if not target:
+		return []
+	before = json.loads(lock_path.read_text())
+	previous = records({"packages": before["packages-dev"]})
+	require(target.keys() <= previous.keys(), "Official dev dependency missing from Farm lock")
+	subprocess.run(["composer", "update", *sorted(target),
+		"--no-install", "--minimal-changes", "--no-interaction", "--no-progress",
+		"--no-plugins", "--no-scripts", "--no-audit"], check=True)
+	after = json.loads(lock_path.read_text())
+	require(before.keys() == after.keys(), "Composer modified lock section inventory")
+	for section in before:
+		if section != "packages-dev":
+			require(before[section] == after[section],
+				"Composer modified protected lock section: " + section)
+	current = records({"packages": after["packages-dev"]})
+	require(previous.keys() == current.keys(), "Composer modified dev package inventory")
+	for name, record in previous.items():
+		if name not in target:
+			require(current[name] == record, "Composer modified unrelated dev dependency: " + name)
+	for name, constraint in target.items():
+		require(current[name]["version"] == constraint, "Composer selected an unapproved dev version: " + name)
+	return sorted(target)
 
 
 def read_remote_objects(url, shas, filename=None):
@@ -303,7 +336,7 @@ def prepare():
 	require(version(git("show", new + ":includes/Defines.php").decode()) == target, "New tag/version mismatch")
 	git("merge-base", "--is-ancestor", old, new)
 	delta = list(changes(old, new))
-	apply_core(old, new, delta)
+	manifest_updates = apply_core(old, new, delta)
 	require(version(Path("includes/Defines.php").read_text()) == target, "Candidate version mismatch")
 	vendor_pins = [tree_entry(ref, "vendor") for ref in (old, new)]
 	require(all(entry and entry[0] == "160000" for entry in vendor_pins), "Official vendor gitlink missing")
@@ -311,6 +344,7 @@ def prepare():
 	updated = merge_lock(lock, old_lock, new_lock, composer_hash(Path("composer.json")))
 	# Preserve the Farm's existing generated Composer lock formatting.
 	lock_path.write_text(json.dumps(lock, ensure_ascii=False, indent=4) + "\n")
+	dev_updated = refresh_dev_lock(lock_path, manifest_updates)
 	git("add", "composer.lock")
 	report = update_gitlinks(delta, base)
 	git("diff", "--cached", "--check")
@@ -324,7 +358,7 @@ def prepare():
 	tree = string("rev-parse", "HEAD^{tree}")
 	branch = f"{PREFIX}{target}-{base}-{tree}"
 	manifest = {"base": base, "current": current, "target": target, "branch": branch,
-		"tree": tree, "old": old, "new": new, "packages": updated, "gitlinks": report}
+		"tree": tree, "old": old, "new": new, "packages": updated, "dev_packages": dev_updated, "gitlinks": report}
 	Path(os.environ["RUNNER_TEMP"], "wd-mediawiki-candidate.json").write_text(json.dumps(manifest, indent=2))
 	output(branch=branch)
 	print(json.dumps(manifest, indent=2))
