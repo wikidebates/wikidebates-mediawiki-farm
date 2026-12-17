@@ -894,3 +894,8 @@ test "$(sql ill_ci_fr -e "SELECT ll_from,ll_lang,ll_title FROM langlinks ORDER B
 echo 'PASS transactional cleanup removes only backed-up self and orphan mappings'
 
 echo 'PASS disposable Interlanguage and WikiSEO six-edition integration (FR central)'
+
+# TEST ONLY: owner-approved cache independence scenario.
+if [[ "${WD_EDITORIAL_CACHE_LAB:-}" == 1 ]]; then
+	source tests/ci/interlanguage-editorial-file-retention.sh
+fi
