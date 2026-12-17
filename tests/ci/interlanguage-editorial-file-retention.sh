@@ -62,8 +62,8 @@ PHP
 done
 # Use actual edits and native post-commit jobs, not forged payloads.
 edit_page fr 'WD editorial FR source' 'WD public French local content [[en:WD editorial EN peer]]'
-edit_page en 'WD editorial EN peer' 'WD public English local content'
-edit_page fr 'WD editorial supplemental' 'WD public French supplemental content'
+edit_page en 'WD editorial EN peer' $'== Summary ==\nWD public English local content\n\n== Parent debates ==\n'
+edit_page fr 'WD editorial supplemental' $'== Summary ==\nWD public French supplemental content\n\n== Parent debates ==\n'
 edit_page en 'WD editorial supplemental' 'WD public same-title English peer'
 run_purges
 # Explicitly prove the supplemental/native mappings exist before publication.
@@ -98,7 +98,7 @@ def reading(lang,title, expected=None):
     req=urllib.request.Request(f'http://127.0.0.1:{ports[lang]}/api.php?'+urllib.parse.urlencode(params),headers={'Accept-Language':lang})
     with urllib.request.urlopen(req,timeout=30) as resp:
         result=json.loads(resp.read())['wikidebatesreading']
-    assert 'WD public' in result['html'],result['source']
+    assert 'WD public' in result['html'],(lang,title,result['source'],len(result['html']))
     if expected: assert result['source']==expected,(lang,title,result['source'])
     return hashlib.sha256(result['html'].encode()).hexdigest()
 def files(lang,title,kind):
@@ -122,7 +122,7 @@ for lang,title in subjects.items():
         assert entry['identity']['format']=='WikidebatesReviewedGraphHTML-1'
         assert entry['retention']['version']==3 and entry['expires']>entry['publication_source_expires']
         deadlines.append(entry['publication_source_expires'])
-    fragments[lang]=reading(lang,title)
+    fragments[lang]=reading(lang,title,'vector-file')
     snapshots[lang,'reading']=files(lang,title,'reading')
     assert len(snapshots[lang,'reading'])==1,snapshots[lang,'reading']
     assert entries(snapshots[lang,'reading'])[0]['retention']['version']==3
