@@ -4,7 +4,7 @@
 [[ "${GITHUB_HEAD_REF:-}" == test/398-editorial-file-retention ]]
 [[ "${WD_EDITORIAL_CACHE_LAB:-}" == 1 ]]
 test ! -e LocalSettings.php
-test "$(git -C extensions/Interlanguage rev-parse HEAD)" = "3cefefda1d8928a544d8b35ae2987e3984cae3e1"
+test "$(git -C extensions/Interlanguage rev-parse HEAD)" = "75ed56ce0c6382080fd0b1c1f1a902d9e74e6d13"
 test "$(git -C extensions/Wikidebates rev-parse HEAD)" = "a55f937d51230545ff076459ef21774d9861e45d"
 for lang in fr en; do
 	mkdir -m 700 "$config/$lang/editorial-html" "$config/$lang/editorial-reading" "$config/$lang/editorial-native"
