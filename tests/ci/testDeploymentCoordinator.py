@@ -268,7 +268,8 @@ class PolicyTests(unittest.TestCase):
 		workflow = json.loads((root / ".github" / "workflows" / "deployment-coordinator.yml").read_text(encoding="utf-8"))
 		events = workflow["on"]
 		self.assertEqual(events["workflow_run"], {
-			"workflows": ["Farm baseline (always on)"],
+			"workflows": ["Farm baseline (always on)",
+				"Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)"],
 			"types": ["completed"],
 			"branches-ignore": ["main"],
 		})
@@ -280,6 +281,10 @@ class PolicyTests(unittest.TestCase):
 		})
 		job = workflow["jobs"]["reconcile"]
 		self.assertIn("github.event.workflow_run.event == 'pull_request'", job["if"])
+		self.assertIn("github.event.workflow_run.name == 'Farm baseline (always on)' ||", job["if"])
+		self.assertIn("github.event.workflow_run.name == 'Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)' && "
+			"github.event.workflow_run.head_repository.full_name == github.repository && "
+			"startsWith(github.event.workflow_run.head_branch, 'deploy-coordinated/')", job["if"])
 		self.assertEqual(job["concurrency"], {
 			"group": "wikidebates-deployment-coordinator",
 			"cancel-in-progress": False,
@@ -304,7 +309,7 @@ class PolicyTests(unittest.TestCase):
 			component = dc.COMPONENTS[slug]
 			self.assertIn(component.pin, workflow["on"]["pull_request"]["paths"])
 			self.assertEqual({name: component.checks[name] for name in names}, names)
-		self.assertNotIn(workflow["name"], coordinator["on"]["workflow_run"]["workflows"])
+		self.assertIn(workflow["name"], coordinator["on"]["workflow_run"]["workflows"])
 		checkout = next(step["run"] for step in job["steps"]
 			if step.get("name") == "Check out exact tracked public dependencies and Core gitlink")
 		for skin, repo in (("Vector", "wikidebates-mediawiki-vector"), ("MinervaNeue", "MinervaNeue")):
