@@ -94,6 +94,52 @@ automatique sur production ni changement de cron. PHP 8.4 et Python 3.13,
 Composer 2, Git et curl sont requis. Une CI verte ne remplace pas la
 recette privée ni les contrôles HTTP réels.
 
+### Déploiement distant sans terminal : boîte aux lettres data-only
+
+La voie normale pour une livraison déjà fusionnée peut être déclenchée sans
+session SSH ni terminal sur le serveur. Le worker de déploiement installé sous
+le compte `webmaster` observe toutes les deux minutes la branche privée de
+commande `ops/production-deploy-request` du dépôt
+`wikidebates/CrawlerBurstProtection`. Cette localisation est historique,
+mais le protocole est volontairement **data-only** : la branche doit contenir
+uniquement `deployment-request.json` et aucun code de cette branche n'est
+exécuté.
+
+Une requête `deploy` fixe exactement :
+
+- les révisions Farm/Core réellement installées avant la livraison ;
+- la révision Farm fusionnée visée et ses pins Core/Vector/Minerva ;
+- la PR fusionnée, son head revu et son arbre Git exact ;
+- l'attestation que les composants privés concernés ont été revus.
+
+Le worker ne fait jamais confiance à cette attestation seule. Avant
+l'exécution il relit GitHub et exige la branche `main` protégée, la PR
+fusionnée exacte, l'arbre revu identique, le statut `deployment-ready`, les
+CI publiques requises, les pins exacts, un checkout local propre, le
+prédécesseur attendu, une charge admissible et l'absence de livraison déjà
+en attente. Il exécute ensuite uniquement le lanceur approuvé
+`maintenance/updateWikidebates.py` avec une cible SHA fixe. Les verrous,
+préparations FR/EN, contrôles Composer, recertifications et validations HTTP
+restent ceux du lanceur normal.
+
+La publication de la requête peut être faite par un connecteur GitHub
+autorisé, notamment depuis ChatGPT, avec mise à jour non forcée de l'unique
+fichier et contrôle du SHA précédent de la branche. **Aucun accès terminal au
+serveur n'est alors nécessaire.** La réussite n'est acquise qu'après
+observation, par MCP, du même SHA de requête avec `succeeded/complete` et des
+révisions installées correspondant à la cible. Une requête `running`,
+`blocked` ou interrompue ne doit jamais être écrasée ou rejouée
+automatiquement ; il faut diagnostiquer son reçu avant de publier une nouvelle
+requête.
+
+Pour les mises à jour correctives MediaWiki générées par
+`auto-mediawiki/*`, utiliser la PR automatique fusionnée et son arbre exact.
+Si les pins privés Core/Vector/Minerva ne changent pas, l'attestation de revue
+porte sur cette identité inchangée. S'ils changent, leurs validations privées
+doivent être revues avant publication de la requête. Cette boîte aux lettres
+est la voie distante durable ; l'alias local ci-dessous reste seulement une
+voie de secours opérateur.
+
 ### Alias Git local
 
 Depuis la racine du checkout de production, une fois la nouvelle version du

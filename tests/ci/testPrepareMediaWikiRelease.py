@@ -95,6 +95,53 @@ class ReleaseTests(unittest.TestCase):
 			with self.assertRaisesRegex(RuntimeError, "addition/removal"):
 				release.merge_manifest(farm, old, changed)
 
+	def test_independent_constraints_do_not_block_later_patch_releases(self):
+		self.assertEqual(release.independent_version_decision("7.16.5", "7.17.4", "7.18.0"), "advance")
+		self.assertEqual(release.independent_version_decision("7.16.5", "7.19.0", "7.18.0"), "keep")
+		for values in (("7.16.5", "8.0.0", "7.18.0"),
+				("7.16.5", "^7.17", "7.18.0"),
+				("7.16.5", "7.17.4", "7.16.0"),
+				("0.4.0", "0.5.0", "0.6.0"),
+				("7.16.5", "7.17.4-dev", "7.18.0")):
+			self.assertIsNone(release.independent_version_decision(*values))
+		self.assertEqual(release.release_version("v5.5.2"), (5, 5, 2))
+		self.assertIsNone(release.release_version("5.5.x"))
+
+		old = {"require": {"guzzlehttp/guzzle": "7.16.5", "custom": "^2.0"}}
+		new = {"require": {"guzzlehttp/guzzle": "7.18.0", "custom": "^2.0"}}
+		farm = {"require": {"guzzlehttp/guzzle": "7.17.4", "custom": "^2.0"}}
+		self.assertEqual(release.merge_manifest(farm, old, new),
+			[("require", "guzzlehttp/guzzle", "7.18.0")])
+		self.assertEqual(farm["require"]["guzzlehttp/guzzle"], "7.18.0")
+		farm["require"]["guzzlehttp/guzzle"] = "7.19.0"
+		self.assertEqual(release.merge_manifest(farm, old, new), [])
+		self.assertEqual(farm["require"]["guzzlehttp/guzzle"], "7.19.0")
+		farm["require"]["guzzlehttp/guzzle"] = "8.0.0"
+		with self.assertRaisesRegex(RuntimeError, "Independent Composer constraint"):
+			release.merge_manifest(farm, old, new)
+
+	def test_official_vendor_reconciles_intermediate_pins_only_with_same_source(self):
+		def record(ver, sha, url="https://github.com/guzzle/guzzle.git"):
+			return {"name": "guzzlehttp/guzzle", "version": ver,
+				"source": {"type": "git", "url": url, "reference": sha}}
+		old = {"packages": [record("7.16.5", "a" * 40)]}
+		new = {"packages": [record("7.18.0", "b" * 40)]}
+		farm = {"packages": [record("7.17.4", "c" * 40)],
+			"packages-dev": [{"name": "custom", "version": "2"}]}
+		self.assertEqual(release.merge_lock(farm, old, new, "hash"), ["guzzlehttp/guzzle"])
+		self.assertEqual(farm["packages"], new["packages"])
+		self.assertEqual(farm["packages-dev"], [{"name": "custom", "version": "2"}])
+
+		farm["packages"] = [record("7.19.0", "d" * 40)]
+		self.assertEqual(release.merge_lock(farm, old, new, "next"), [])
+		self.assertEqual(farm["packages"][0]["version"], "7.19.0")
+		for bad in (record("7.17.4", "e" * 40, "https://example.invalid/custom.git"),
+				record("8.0.0", "f" * 40),
+				record("7.17.4", "not-a-commit")):
+			farm["packages"] = [bad]
+			with self.assertRaisesRegex(RuntimeError, "Independent Composer version"):
+				release.merge_lock(farm, old, new, "no")
+
 	def test_manifest_conflict_does_not_partially_update(self):
 		old = {"require": {"a": "1", "z": "1"}}
 		new = {"require": {"a": "2", "z": "2"}}
@@ -103,6 +150,101 @@ class ReleaseTests(unittest.TestCase):
 		with self.assertRaises(RuntimeError):
 			release.merge_manifest(farm, old, new)
 		self.assertEqual(farm, saved)
+
+	def test_dev_lock_refresh_preserves_production_and_unrelated_packages(self):
+		with tempfile.TemporaryDirectory() as directory:
+			path = Path(directory) / "composer.lock"
+			original = {
+				"content-hash": "retained",
+				"packages": [{"name": "production", "version": "2"}],
+				"packages-dev": [
+					{"name": "phpunit/phpunit", "version": "9.6.34"},
+					{"name": "seld/jsonlint", "version": "1.10.2"},
+					{"name": "unrelated", "version": "3"},
+				],
+				"plugin-api-version": "2.6.0",
+			}
+			target = [("require", "wikimedia/less.php", "5.5.2"),
+				("require-dev", "phpunit/phpunit", "9.6.39"),
+				("require-dev", "seld/jsonlint", "1.12.1")]
+			def updated():
+				next_lock = copy.deepcopy(original)
+				next_lock["packages-dev"][0]["version"] = "9.6.39"
+				next_lock["packages-dev"][1]["version"] = "1.12.1"
+				return next_lock
+
+			def successful_update(args, **kwargs):
+				for flag in ("--no-install", "--minimal-changes", "--no-plugins",
+						"--no-scripts", "--no-interaction", "--no-audit"):
+					self.assertIn(flag, args)
+				self.assertIn("phpunit/phpunit", args)
+				self.assertIn("seld/jsonlint", args)
+				self.assertNotIn("wikimedia/less.php", args)
+				self.assertTrue(kwargs["check"])
+				path.write_text(json.dumps(updated()))
+			path.write_text(json.dumps(original))
+			with patch.object(release.subprocess, "run", side_effect=successful_update):
+				self.assertEqual(release.refresh_dev_lock(path, target),
+					["phpunit/phpunit", "seld/jsonlint"])
+			self.assertEqual(json.loads(path.read_text()), updated())
+			with patch.object(release.subprocess, "run") as process:
+				self.assertEqual(release.refresh_dev_lock(path, []), [])
+				process.assert_not_called()
+
+			for section, tampered, expected_error in [
+				("packages", {"name": "production", "version": "3"}, "protected production dependency"),
+				("packages-dev", {"name": "unrelated", "version": "4"}, "unrelated dev dependency"),
+			]:
+				path.write_text(json.dumps(original))
+				modified = updated()
+				if section == "packages":
+					modified["packages"][0] = tampered
+				else:
+					modified["packages-dev"][2] = tampered
+				def tamper(args, **kwargs):
+					path.write_text(json.dumps(modified))
+				with patch.object(release.subprocess, "run", side_effect=tamper):
+					with self.assertRaisesRegex(RuntimeError, expected_error):
+						release.refresh_dev_lock(path, target)
+
+			# Composer can remove a redundant package but cannot change a production record.
+			obsolete = copy.deepcopy(original)
+			obsolete["packages"].append({"name": "obsolete-ci-orphan", "version": "1"})
+			path.write_text(json.dumps(obsolete))
+			def remove_orphan(args, **kwargs):
+				next_lock = updated()
+				path.write_text(json.dumps(next_lock))
+			with patch.object(release.subprocess, "run", side_effect=remove_orphan):
+				self.assertEqual(release.refresh_dev_lock(path, target),
+					["phpunit/phpunit", "seld/jsonlint"])
+			# A package still needed by another locked package must never be dropped.
+			dependent = copy.deepcopy(obsolete)
+			dependent["packages"][0]["require"] = {"obsolete-ci-orphan": "^1"}
+			path.write_text(json.dumps(dependent))
+			def remove_required(args, **kwargs):
+				next_lock = updated()
+				next_lock["packages"][0]["require"] = {"obsolete-ci-orphan": "^1"}
+				path.write_text(json.dumps(next_lock))
+			with patch.object(release.subprocess, "run", side_effect=remove_required):
+				with self.assertRaisesRegex(RuntimeError, "removed a required production dependency"):
+					release.refresh_dev_lock(path, target)
+
+			# Dependencies from composer.local.json must survive no-plugins resolution.
+			local = copy.deepcopy(original)
+			local["packages"].append({"name": "protected-ci-local", "version": "1"})
+			path.write_text(json.dumps(local))
+			with patch.object(release, "local_composer_requirements",
+					return_value={"protected-ci-local"}), \
+					patch.object(release.subprocess, "run", side_effect=remove_orphan):
+				self.assertEqual(release.refresh_dev_lock(path, target),
+					["phpunit/phpunit", "seld/jsonlint"])
+			restored = json.loads(path.read_text())
+			self.assertIn({"name": "protected-ci-local", "version": "1"}, restored["packages"])
+			self.assertEqual(restored["packages"][0], original["packages"][0])
+
+			path.write_text(json.dumps(original))
+			with self.assertRaisesRegex(RuntimeError, "missing from Farm lock"):
+				release.refresh_dev_lock(path, [("require-dev", "uninstalled", "1.0")])
 
 	def test_exact_lock_update_preserves_farm_packages_and_development(self):
 		old = {"packages": [{"name": "a", "version": "1"}, {"name": "b", "version": "1"}]}

@@ -146,9 +146,10 @@ allows skipping ordinary draft PRs and ordinary PRs whose listed base is stale;
 updated PRs are reconsidered on the next baseline completion or scheduled pass.
 Managed deployment candidates are always reconciled. Farm push runs already
 trigger reconciliation directly, so their completed test workflows do not trigger
-another API-intensive pass. Only the baseline completion triggers immediate workflow-based reconciliation
-for both ordinary and managed PRs; other required test completions are observed
-on a later reconciliation, including the periodic fallback.
+another API-intensive pass. Baseline completion triggers immediate workflow-based reconciliation for both
+ordinary and managed PRs. The bilingual reviewed HTTP workflow additionally
+wakes the coordinator for same-repository reserved coordination branches only;
+other completions are observed on a later pass, including the periodic fallback.
 A REST 403/429 aborts the whole run, with safe rate-limit headers in the log;
 no per-PR retry storm or new success gate follows the error. A classified rate
 limit holds the serialized slot for a bounded cooldown (up to 10 minutes), then
@@ -338,8 +339,16 @@ or previous CI result is inferred for the combined tree.
 
 ### Bounded wake-up coalescing
 
-The coordinator subscribes only to Farm baseline completion, excluding main
-branch workflow runs, rather than to every specialized workflow completion.
+The coordinator subscribes to Farm baseline completion and to the bilingual
+reviewed HTTP workflow completion only for same-repository branches with the
+reserved `deploy-coordinated/` prefix, excluding main branch workflow runs.
+This adds at most one wake-up per HTTP workflow attempt on a managed candidate,
+not per language job or unrelated Farm PR. The event is only a wake-up; the
+coordinator still verifies candidate ownership and all seven exact checks via
+trusted API state. Core #499 / Farm #964 demonstrated a 151-second interval
+between the final HTTP workflow completion (23:06:02 UTC) and the successful
+farm-preflight status (23:08:33 UTC) on 16 December 2026. A latency reduction
+must be measured after rollout, not inferred from this event subscription.
 The existing PR-only event guard, source dispatches, main push, manual dispatch,
 and ten-minute scheduled reconciliation remain. Specialized workflows and the
 full exact check inventory are unchanged: a wake-up is not a validation result.

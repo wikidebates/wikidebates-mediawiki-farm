@@ -29,7 +29,8 @@
 		},
 		"workflow_run": {
 			"workflows": [
-				"Farm baseline (always on)"
+				"Farm baseline (always on)",
+				"Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)"
 			],
 			"types": [
 				"completed"
@@ -44,7 +45,7 @@
 	},
 	"jobs": {
 		"reconcile": {
-			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (vars.DEPLOYMENT_MODE == 'pilot' || vars.DEPLOYMENT_MODE == 'active') && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')",
+			"if": "github.repository == 'wikidebates/wikidebates-mediawiki-farm' && github.ref == 'refs/heads/main' && (vars.DEPLOYMENT_MODE == 'pilot' || vars.DEPLOYMENT_MODE == 'active') && (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' && (github.event.workflow_run.name == 'Farm baseline (always on)' || (github.event.workflow_run.name == 'Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'deploy-coordinated/')))))",
 			"runs-on": "ubuntu-24.04",
 			"timeout-minutes": 20,
 			"environment": "deployment-coordinator",
