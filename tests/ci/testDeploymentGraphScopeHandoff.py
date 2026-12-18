@@ -1,0 +1,395 @@
+"""Read the actual Farm receipt format with real temporary Git and files.
+
+Native reviews, CLI/FPM observations and independent approval are fixtures.
+No production command, journal mutation or configuration replacement.
+"""
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "maintenance"))
+import GraphReleaseTransition as transition
+import graphScopeContinuity as scope
+import graphScopeHandoff as handoff
+import graphScopeFiles as files
+from graphScopeObservation import ScopeWitness
+import graphScopeRecovery as recovery
+from testDeploymentGraphScopeContinuity import BASE, CONTRACTS, receipt
+from testDeploymentGraphScopeEvidence import git, write_private
+from testGraphReleaseTransition import load, private, save
+
+
+def record(path, value):
+	write_private(path, json.dumps(value).encode())
+
+
+def read(path):
+	return json.loads(path.read_text())
+
+
+class HandoffTests(unittest.TestCase):
+	def setUp(self):
+		self.temp = tempfile.TemporaryDirectory()
+		self.addCleanup(self.temp.cleanup)
+		self.root = Path(self.temp.name).resolve()
+		self.farm = self.root / "farm"
+		self.core = self.farm / "extensions/Wikidebates"
+		self.core.mkdir(parents=True)
+		for root in (self.farm, self.core):
+			git(root, "init", "-q", "--initial-branch=main")
+		self.a = self.advance("predecessor")
+		self.b = self.advance("successor")
+		self.state = private(self.root / "state")
+		self.updates = private(self.root / "updates")
+		self.active = private(self.root / "active")
+		self.folder = private(self.updates / (self.a[0] + "-" + self.b[0]))
+		self.before = BASE + scope.line(CONTRACTS[0])
+		self.after = scope.replacement(self.before, CONTRACTS[0], CONTRACTS[1])
+		self.plan = scope.Rotation("fr", self.a, self.b, CONTRACTS[0], CONTRACTS[1],
+			scope.digest(self.before), scope.digest(self.after), 0, self.after)
+		self.old = {lang: {"language": lang, "review_sha256": "1" * 64}
+			for lang in scope.LANGUAGES}
+		self.config_bytes = {name: BASE + b"// " + name.encode() + b"\n" for name in handoff.CONFIGS}
+		self.config_bytes["LocalSettings_fr.php"] = self.before
+		for name, data in self.config_bytes.items():
+			write_private(self.farm / name, data)
+		self.configuration = {name: scope.digest(data) for name, data in self.config_bytes.items()}
+		self.manifest = {"version": 1, "from": dict(zip(("farm", "core"), self.a)),
+			"to": dict(zip(("farm", "core"), self.b)),
+			"old": {lang: transition.digest(self.old[lang]) for lang in scope.LANGUAGES}}
+		targets = {lang: {"ready": True, "runtime_sha256": "2" * 64} for lang in scope.LANGUAGES}
+		rows, self.new = {}, {}
+		for lang in scope.LANGUAGES:
+			maintenance = {"language": lang, "from": self.manifest["from"],
+				"to": self.manifest["to"], "old": self.manifest["old"][lang],
+				"configuration": self.configuration, "pins": {}, "candidate": targets[lang],
+				"prepared_vendor": None, "operator": "fixture",
+				"scope": "exact merged release with explicit command or interactive approval"}
+			web = maintenance | {"kind": "web"}
+			reader = maintenance | {"kind": "reader", "web_deployment_sha256": transition.digest(web)}
+			rows[lang] = {"maintenance": maintenance, "web": web, "reader": reader}
+			self.new[lang] = self.old[lang] | {"review_sha256": transition.digest(maintenance),
+				"web_deployment_sha256": transition.digest(web),
+				"reader_review_sha256": transition.digest(reader)}
+			record(self.folder / (lang + "-previous.json"), self.old[lang])
+			record(self.folder / (lang + "-review.json"), self.new[lang])
+			record(self.active / (lang + "-review.json"), self.new[lang])
+		self.manifest["next"] = {lang: transition.digest(self.new[lang]) for lang in scope.LANGUAGES}
+		self.evidence = {"configuration": self.configuration, "dev": False, "prepared_vendor": None,
+			"before": {}, "target": targets, "reviews": rows}
+		self.evidence_file = self.folder / "evidence.json"
+		record(self.evidence_file, self.evidence)
+		record(self.folder / "release.json", self.manifest)
+		self.approval = transition.digest(self.manifest)
+		self.witness = ScopeWitness("fr", self.manifest["old"]["fr"], CONTRACTS[0],
+			CONTRACTS[0], True, 42, "a" * 64, "b" * 64, "c" * 64, 1000)
+		progress = {"version": 1, "approval": self.approval, "hold_id": "3" * 32, "phase": "accepted"}
+		save(self.state / transition.PROGRESS, progress)
+		save(self.state / transition.HOLD, {"version": 1, "id": progress["hold_id"]})
+		# Exercise the shipped receipt publication/removal protocol. The
+		# accepted phase itself models a completed native handoff.
+		transition.finish(self.state, self.manifest, progress, load, save, private)
+		self.completed = self.state / "completed-deployment-releases" / (self.approval + ".json")
+
+	def advance(self, message):
+		git(self.core, "commit", "-q", "--allow-empty", "-m", message)
+		core = git(self.core, "rev-parse", "HEAD").stdout.decode().strip()
+		git(self.farm, "update-index", "--add", "--cacheinfo", "160000," + core + ",extensions/Wikidebates")
+		git(self.farm, "commit", "-q", "--allow-empty", "-m", message)
+		return git(self.farm, "rev-parse", "HEAD").stdout.decode().strip(), core
+
+	def observed(self, **overrides):
+		args = dict(state=self.state, updates=self.updates, active=self.active, farm=self.farm,
+			predecessor=self.a, successor=self.b, expected_approval=self.approval)
+		return handoff.load_completed_handoff(**(args | overrides))
+
+	def reject(self, reason, **overrides):
+		with self.assertRaisesRegex(scope.Refused, "^" + reason + "$"):
+			self.observed(**overrides)
+
+	def before_handoff(self):
+		# Model the actual --prepare boundary using real frozen records,
+		# real local Git predecessor and the existing pointer protocol.
+		self.accepted_bytes = self.completed.read_bytes()
+		self.completed.unlink()
+		git(self.farm, "checkout", "-q", "--detach", self.a[0])
+		git(self.core, "checkout", "-q", "--detach", self.a[1])
+		for lang in scope.LANGUAGES:
+			record(self.active / (lang + "-review.json"), self.old[lang])
+		runner = private(self.folder / "runner")
+		hashes = {}
+		for name in handoff.RUNNER_FILES:
+			data = ("Fixture " + name).encode()
+			write_private(runner / name, data)
+			hashes[name] = scope.digest(data)
+		self.pointer = {"kind": "reviewed", "folder": self.folder.name,
+			"runner": hashes, "approval": self.approval}
+		record(self.updates / "pending.json", self.pointer)
+		self.derivation = {"format": "graph-scope-derived-v1", "language": "fr",
+			"descriptor_sha256": self.manifest["next"]["fr"], "contract": CONTRACTS[1]}
+
+	def prepared(self):
+		return handoff.load_prepared_handoff(state=self.state, updates=self.updates,
+			active=self.active, farm=self.farm, predecessor=self.a, successor=self.b,
+			expected_approval=self.approval)
+
+	def after_handoff(self):
+		git(self.farm, "checkout", "-q", "--detach", self.b[0])
+		git(self.core, "checkout", "-q", "--detach", self.b[1])
+		for lang in scope.LANGUAGES:
+			record(self.active / (lang + "-review.json"), self.new[lang])
+		write_private(self.completed, self.accepted_bytes)
+		(self.updates / "pending.json").unlink()
+
+	def test_prepared_payload_matches_actual_accepted_handoff(self):
+		self.before_handoff()
+		prepared = self.prepared()
+		self.assertIs(type(prepared), handoff.PreparedHandoff)
+		payload = handoff.prepared_rotation_payload_digest(prepared, self.plan, self.witness,
+			self.derivation, now=1000)
+		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_BINDING$"):
+			handoff.rotation_payload_digest(prepared, self.plan, self.witness)
+		self.reject("HANDOFF_RELEASE")
+		self.after_handoff()
+		self.assertEqual(payload, handoff.rotation_payload_digest(self.observed(), self.plan, self.witness))
+		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_RELEASE$"):
+			self.prepared()
+
+	def test_preparation_refuses_pointer_drift_started_transition_or_active_review_change(self):
+		self.before_handoff()
+		for altered in (self.pointer | {"approval": "7" * 64},
+				self.pointer | {"folder": "other"}, self.pointer | {"runner": {}},
+				self.pointer | {"kind": "static"}):
+			record(self.updates / "pending.json", altered)
+			with self.assertRaisesRegex(scope.Refused, "^HANDOFF_PREPARATION$"):
+				self.prepared()
+		record(self.updates / "pending.json", self.pointer)
+		runner_file = self.folder / "runner" / handoff.RUNNER_FILES[0]
+		original = runner_file.read_bytes()
+		write_private(runner_file, b"changed")
+		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_PREPARATION$"):
+			self.prepared()
+		write_private(runner_file, original)
+		for name in (transition.HOLD, transition.PROGRESS, "review-handoff.json"):
+			path = self.state / name
+			path.symlink_to(self.root / "missing")
+			with self.assertRaisesRegex(scope.Refused, "^HANDOFF_PENDING$"):
+				self.prepared()
+			path.unlink()
+		record(self.active / "en-review.json", self.new["en"])
+		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_REVIEWS$"):
+			self.prepared()
+		record(self.active / "en-review.json", self.old["en"])
+		write_private(self.completed, self.accepted_bytes)
+		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_ALREADY_ACCEPTED$"):
+			self.prepared()
+
+	def test_prepared_payload_requires_fresh_actual_opt_in_and_reviewed_derivation(self):
+		self.before_handoff()
+		prepared = self.prepared()
+		def compute(witness=self.witness, derivation=self.derivation, now=1000):
+			return handoff.prepared_rotation_payload_digest(prepared, self.plan, witness,
+				derivation, now=now)
+		for witness, derivation, now in (
+				(self.witness, self.derivation, 1021),
+				(replace(self.witness, scope_value=False, scope_enabled=False), self.derivation, 1000),
+				(self.witness, self.derivation | {"descriptor_sha256": self.manifest["old"]["fr"]}, 1000),
+				(self.witness, self.derivation | {"contract": CONTRACTS[2]}, 1000)):
+			with self.assertRaises(scope.Refused):
+				compute(witness, derivation, now)
+
+	def test_read_only_preparation_builds_plan_from_actual_bytes_and_lineage(self):
+		self.before_handoff()
+		activation = receipt(BASE, new=CONTRACTS[0])
+		folder = private(self.state / activation.name)
+		write_private(folder / "original.php", activation.original)
+		record(folder / "prepared.json", activation.prepared)
+		record(folder / "committed.json", activation.committed)
+		args = dict(farm=self.farm, state=self.state, updates=self.updates, active=self.active,
+			predecessor=self.a, successor=self.b, expected_approval=self.approval,
+			lang="fr", activation_pair=self.a, witness=self.witness,
+			next_derivation=self.derivation, now=1000)
+		before = {name: (self.farm / name).read_bytes() for name in handoff.CONFIGS}
+		plan, payload = files.prepare_rotation(**args)
+		self.assertEqual(plan, self.plan)
+		self.assertEqual(payload, handoff.prepared_rotation_payload_digest(self.prepared(), plan,
+			self.witness, self.derivation, now=1000))
+		self.assertEqual(before, {name: (self.farm / name).read_bytes() for name in handoff.CONFIGS})
+		self.assertFalse((self.state / ("scope-rebind-v1-" + self.b[0] + "-fr")).exists())
+		path = self.farm / "LocalSettings_en.php"
+		write_private(path, b"<?php\n// Changed peer\n")
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_CONFIG_CHANGED$"):
+			files.prepare_rotation(**args)
+		write_private(path, before[path.name])
+		self.after_handoff()
+		self.assertEqual(payload, handoff.rotation_payload_digest(self.observed(), plan, self.witness))
+
+	def test_actual_completed_receipt_and_frozen_manifest(self):
+		result = self.observed()
+		self.assertEqual((result.predecessor, result.successor), (self.a, self.b))
+		self.assertEqual(result.approval, self.approval)
+		self.assertEqual(dict(result.reviewed_reviews), self.manifest["next"])
+		self.assertEqual(dict(result.configuration), self.configuration)
+		self.assertNotIn(self.approval, repr(result))
+		self.assertFalse((self.state / transition.HOLD).exists())
+
+	def test_reject_unapproved_manifest_and_wrong_release(self):
+		self.reject("HANDOFF_APPROVAL", expected_approval="4" * 64)
+		self.reject("HANDOFF_APPROVAL", expected_approval="not-a-digest")
+		self.reject("HANDOFF_RELEASE", predecessor=self.b)
+		self.reject("GITLINK_MISMATCH", successor=(self.b[0], self.a[1]))
+
+	def test_installed_head_must_match_accepted_pair(self):
+		git(self.core, "checkout", "-q", "--detach", self.a[1])
+		self.reject("HANDOFF_RELEASE")
+
+	def test_hold_native_intent_progress_or_updater_pending_blocks(self):
+		for path in (self.state / transition.HOLD, self.state / transition.PROGRESS,
+				self.state / "review-handoff.json", self.updates / "pending.json"):
+			with self.subTest(path=path.name):
+				# Even an unreadable or malformed pending marker blocks.
+				path.symlink_to(self.root / "missing")
+				self.reject("HANDOFF_PENDING")
+				path.unlink()
+
+	def test_missing_completed_receipt_never_inferred_from_head(self):
+		self.completed.unlink()
+		self.reject("HANDOFF_EVIDENCE_UNAVAILABLE")
+
+	def test_completed_receipt_must_be_accepted_and_exact(self):
+		original = read(self.completed)
+		for changed in (original | {"version": True},
+				original | {"manifest": self.manifest | {"version": True}},
+				original | {"progress": original["progress"] | {"phase": "selected"}},
+				original | {"progress": original["progress"] | {"approval": "5" * 64}}):
+			record(self.completed, changed)
+			self.reject("HANDOFF_RECEIPT")
+
+	def test_revocation_only_predecessor_cannot_prove_scope_opt_in(self):
+		manifest = self.manifest | {"version": 2, "predecessor": "revocation-only"}
+		record(self.folder / "release.json", manifest)
+		self.reject("HANDOFF_APPROVAL", expected_approval=transition.digest(manifest))
+
+	def test_active_both_languages_must_match(self):
+		for lang in scope.LANGUAGES:
+			path = self.active / (lang + "-review.json")
+			record(path, self.old[lang])
+			self.reject("HANDOFF_REVIEWS")
+			record(path, self.new[lang])
+
+	def test_changed_frozen_predecessor_and_successor_refuse(self):
+		for suffix, value in (("-previous.json", self.old["en"]), ("-review.json", self.new["en"])):
+			path = self.folder / ("fr" + suffix)
+			original = read(path)
+			record(path, value)
+			self.reject("HANDOFF_REVIEWS")
+			record(path, original)
+
+	def test_configuration_hashes_bound_by_existing_review(self):
+		original = read(self.evidence_file)
+		changed = read(self.evidence_file)
+		changed["configuration"]["LocalSettings_fr.php"] = "6" * 64
+		record(self.evidence_file, changed)
+		self.reject("HANDOFF_REVIEW_EVIDENCE")
+		for lang in scope.LANGUAGES:
+			for row in changed["reviews"][lang].values():
+				row["configuration"] = changed["configuration"]
+		record(self.evidence_file, changed)
+		self.reject("HANDOFF_REVIEW_EVIDENCE")
+		record(self.evidence_file, original | {"configuration": {}})
+		self.reject("HANDOFF_CONFIGURATION")
+
+	def test_review_evidence_mutations_refuse(self):
+		original = read(self.evidence_file)
+		for kind in ("maintenance", "web", "reader"):
+			changed = read_from(original)
+			changed["reviews"]["fr"][kind]["operator"] = "other"
+			record(self.evidence_file, changed)
+			self.reject("HANDOFF_REVIEW_EVIDENCE")
+		changed = read_from(original)
+		changed["target"]["fr"]["ready"] = 1  # bool != int in canonical JSON
+		record(self.evidence_file, changed)
+		self.reject("HANDOFF_REVIEW_EVIDENCE")
+
+	def test_private_file_and_directory_fail_closed(self):
+		self.evidence_file.chmod(0o644)
+		self.reject("PRIVATE_FILE")
+		self.evidence_file.chmod(0o600)
+		self.active.chmod(0o755)
+		self.reject("PRIVATE_DIRECTORY")
+
+	def test_operation_payload_binds_exact_configuration_and_release(self):
+		result = self.observed()
+		payload = handoff.rotation_payload_digest(result, self.plan, self.witness)
+		self.assertTrue(scope.valid_hex(payload))
+		self.assertEqual(payload, handoff.rotation_payload_digest(self.observed(), self.plan, self.witness))
+		changed_after = scope.replacement(self.before, CONTRACTS[0], CONTRACTS[2])
+		changed = replace(self.plan, reviewed_contract=CONTRACTS[2], candidate=changed_after,
+			after_sha256=scope.digest(changed_after))
+		self.assertNotEqual(payload, handoff.rotation_payload_digest(result, changed, self.witness))
+		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_BINDING$"):
+			handoff.rotation_payload_digest(result, replace(self.plan, language="en"), self.witness)
+		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_BINDING$"):
+			handoff.rotation_payload_digest(result, replace(self.plan, predecessor=("7" * 40, self.a[1])), self.witness)
+
+	def test_recovery_requires_payload_not_merely_matching_outer_ids(self):
+		result = self.observed()
+		payload = handoff.rotation_payload_digest(result, self.plan, self.witness)
+		observation = recovery.Observation(self.b, "f" * 64, "f" * 64, True, True, True,
+			CONTRACTS[1], CONTRACTS[1], CONTRACTS[0], CONTRACTS[0], self.before, self.witness)
+		prepared = replace(receipt(self.before, old=CONTRACTS[0], new=CONTRACTS[1],
+			release=self.b), committed=None)
+		def run(plan=self.plan, approved=payload, journal=payload, obs=observation):
+			return handoff.bound_recovery(result, plan, "prepared", prepared, obs,
+				approved_payload_sha256=approved, journal_payload_sha256=journal)
+		self.assertEqual(run().action, "begin-replacement")
+		for approved, journal in (("9" * 64, payload), (payload, "9" * 64), ("9" * 64, "9" * 64)):
+			with self.assertRaisesRegex(scope.Refused, "^HANDOFF_PAYLOAD_MISMATCH$"):
+				run(approved=approved, journal=journal)
+		with self.assertRaisesRegex(scope.Refused, "^HANDOFF_PAYLOAD_MISMATCH$"):
+			run(plan=replace(self.plan, prior_rebinds=1))
+		self.assertEqual(run(obs=replace(observation, authorized=False)).state, "authorization-refused")
+
+
+	def test_payload_requires_enabled_predecessor_of_exact_review_and_language(self):
+		result = self.observed()
+		for bad in (None, replace(self.witness, language="en"),
+				replace(self.witness, descriptor_sha256=self.manifest["next"]["fr"]),
+				replace(self.witness, scope_enabled=False),
+				replace(self.witness, scope_value=False),
+				replace(self.witness, epoch=True), replace(self.witness, observed_at=0)):
+			with self.assertRaisesRegex(scope.Refused, "^SCOPE_PREDECESSOR_BINDING$"):
+				handoff.rotation_payload_digest(result, self.plan, bad)
+
+	def test_recovery_rejects_substituted_historical_witness_even_with_matching_ids(self):
+		result = self.observed()
+		payload = handoff.rotation_payload_digest(result, self.plan, self.witness)
+		obs = recovery.Observation(self.b, "f" * 64, "f" * 64, True, True, True,
+			CONTRACTS[1], CONTRACTS[1], CONTRACTS[0], CONTRACTS[0], self.before, self.witness)
+		prepared = replace(receipt(self.before, old=CONTRACTS[0], new=CONTRACTS[1],
+			release=self.b), committed=None)
+		for bad in (replace(self.witness, epoch=43),
+				replace(self.witness, observed_at=1001),
+				replace(self.witness, identity_review="d" * 64),
+				replace(self.witness, physical_sha256="e" * 64),
+				replace(self.witness, instance_sha256="f" * 64)):
+			self.assertNotEqual(payload, handoff.rotation_payload_digest(result, self.plan, bad))
+			with self.assertRaisesRegex(scope.Refused, "^HANDOFF_PAYLOAD_MISMATCH$"):
+				handoff.bound_recovery(result, self.plan, "prepared", prepared,
+					replace(obs, predecessor_witness=bad), approved_payload_sha256=payload,
+					journal_payload_sha256=payload)
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_PREDECESSOR_BINDING$"):
+			handoff.bound_recovery(result, self.plan, "prepared", prepared,
+				replace(obs, predecessor_witness=None), approved_payload_sha256=payload,
+				journal_payload_sha256=payload)
+
+
+def read_from(value):
+	return json.loads(json.dumps(value))
+
+
+if __name__ == "__main__":
+	unittest.main()

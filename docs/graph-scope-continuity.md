@@ -1,0 +1,388 @@
+# Graph scope continuity: pure rotation planning
+
+Refs #944, wikidebates/wikidebates-core#403, wikidebates/wikidebates-mcp#19.
+
+`maintenance/graphScopeContinuity.py` extracts the byte and lineage
+checks from the operator V2 procedure that already succeeded on two
+successive production releases. This is a preparatory library only:
+there is no command, privileged installation, configuration discovery,
+network request, file mutation, review grant or runtime reader change.
+
+## Trust boundary
+
+The existing authorized delivery adapter, not this library, must:
+
+- authenticate the exact activation anchor and complete bounded receipt
+  inventory (including failed, restored and incomplete attempts);
+- read the private original/prepared/committed bytes safely under the
+  existing locks, verifying file identities, ownership and metadata;
+- independently check both Git histories and the exact Farm/Core gitlink
+  at every successor, including runtime-neutral successors;
+- observe the current reader and scope on real CLI and local FPM,
+  verify both independent seals, and obtain an explicit reviewed,
+  non-expired and non-revoked authorization to preserve the existing opt-in;
+- bind the predecessor configuration hash and successor review contract
+  in that authorization. Never obtain a grant from the output of this
+  library or from a newly observed digest.
+
+The pure receipt shape matches the existing activation-v1 and rebind-v1
+directories (also produced by the V2 helper). The initial receipt has no
+contract field: its recorded after hash identifies the exact first
+literal appended to its authenticated original bytes. Every subsequent
+record must prove its own one-literal replacement and committed,
+non-restored state. The caller supplies the historical activation pair,
+not a hardcoded production identifier. The history must be a single
+bounded chain ending in the observed active predecessor contract.
+An unchanged Core pin is allowed only with a proved Farm successor.
+
+`plan_rotation` refuses disabled, malformed, stale and unchanged scope
+values. A caller reports disabled/unchanged without any write; it must
+not use a refusal to install a new opt-in. The exact predecessor bytes
+must still match the approved hash. A second textual occurrence of the
+setting is conservatively refused, even in a comment; this does not
+replace PHP token/syntax and SAPI verification. The result contains
+private candidate bytes; do not expose them, the configuration,
+receipts, contracts or paths via MCP. Only separately reviewed bounded
+status fields belong in a public operation result.
+
+## Integration still required
+
+The existing updater's immutable-configuration phase remains untouched.
+This library is not invoked by the updater or the live reader. A future
+finite post-handoff adapter must recheck the same reviewed plan before
+mutation, preserve safe file metadata, reuse the existing Farm and
+campaign locks, and maintain prepared/committed/rollback receipts with
+exact readback and independent CLI/FPM verification. Handle pending seal
+recertification and interrupted FR/EN operations without replaying an
+already committed write. Transport, consent, expiry, policy, privilege
+separation and recovery use the shared #19 infrastructure. Keep
+GraphScopedNavigationProof's strict equality and global reader fence.
+
+The fixture tests check the legacy receipt formats, successive release
+rotations, exact byte preservation and conservative refusals. The Git
+successor callback in the fixtures is a model of the trusted interface,
+not actual Git or production proof. Real Git/MediaWiki/MariaDB and
+CLI/FPM interruption tests, authenticated inventory loading, independent
+approval and the authorized adapter remain required for #944 acceptance.
+
+## Local evidence reader
+
+`maintenance/graphScopeEvidence.py` implements the read-only local
+portion of the adapter: the caller supplies the authenticated campaign
+root and the configured Farm checkout, with both existing locks held.
+The reader uses descriptor-relative, no-follow opens; requires private
+owner-only directories and singly linked owner-only regular files;
+bounds bytes and directory enumeration; rejects duplicate JSON keys,
+unexpected receipt fields, incomplete/restored attempts, unsupported
+reserved names and metadata or identity changes during reads. It never
+searches another campaign or silently omits a failed receipt. Language
+inventories remain independently recoverable. Filesystem ownership and
+internal hash consistency do not authenticate the approval or historical
+anchor; these remain external prerequisites.
+
+The Git evidence verifier checks exact repository roots and local commit
+objects for both predecessor and successor pairs, exact Farm gitlinks
+and actual ancestor relationships in both histories. It refuses shallow
+and configured partial clones, uses fixed read-only Git builtins with
+bounded time and no transport, and ignores inherited Git overrides,
+replacement refs and grafts. The adapter still checks the exact installed
+HEADs and tracked-tree cleanliness, current reviewed descriptors and
+authorization. No repository discovery, fetch, checkout or mutation.
+
+The mandatory baseline includes tests using real temporary Git
+repositories (including forged ancestry, changed gitlinks and Core
+rewind) and actual synthetic private receipt directories. These are
+not MediaWiki/FPM or production tests. The new reader is not wired to
+a live adapter, and does not change the existing updater.
+
+## Recovery projection of the common delivery journal
+
+`graphScopeRecovery.py` adds a pure decision table, not a second
+journal. `load_target_receipt` reads only the exact successor's private
+receipt, accepting original+prepared or the full committed shape. It
+does not bypass `load_history`: a pending receipt is never credited as
+a proved historical rotation. An authenticated plan from before the
+handoff and its exact operation identity are prerequisites for recovery.
+
+Under the existing locks, the common authorized adapter projects its
+durable operation state into four phases:
+
+| Phase | Expected receipt and config | Next guarded action |
+| --- | --- | --- |
+| approved | absent receipt, original bytes | prepare receipt |
+| approved | prepared receipt, original bytes | acknowledge preparation |
+| prepared | prepared receipt, original bytes | claim attempted durably, then replace once in the same live invocation |
+| attempted | prepared receipt, exact candidate bytes | verify and commit receipt, without replacing config |
+| attempted | committed receipt, exact candidate bytes | verify and acknowledge completion |
+| committed | committed receipt, exact candidate bytes | no write; verify completion |
+
+An attempted phase with original bytes is ambiguous: interruption may
+have occurred before replacement, or after a replacement was restored.
+Never retry the write automatically. Other impossible phase/receipt/
+byte combinations, partial receipts, rollback remnants and unrelated
+file changes also refuse. Expired/revoked approval does not grant
+permission to finish or restore; report reconciliation required if an
+attempt occurred or the candidate may be live. This library cannot
+itself revoke an already installed literal or perform rollback.
+
+Before any recommended action the adapter must recheck the same exact
+operation and installed successor, the independent authorization, live
+file identity/bytes, review, both current seals and actual CLI/FPM
+reader and scope values. Both SAPIs must agree on the exact new reader
+contract; the scope remains the old literal before replacement and the
+new literal after it. Pending seals or SAPI disagreement do not permit
+another file replacement. Actual narrow OPcache invalidation, renewed
+SAPI observation and atomic writing of receipts must be integrated with
+the trusted adapter, not inferred from these decisions.
+
+The receipt and phase must be durably acknowledged through the common
+journal. In particular, the write claim must be atomic, persisted and
+exclusive, not derived from an in-memory recommendation or replayed
+after restart. FR/EN use independent states; completed or independently
+observed disabled/unchanged FR is skipped, unresolved FR blocks EN.
+Do not infer disabled from absent receipt. The new tests exercise
+interruption windows, exhaustive phase/receipt/byte combinations and
+actual temporary receipt/configuration file readback. The journal
+projection, authorization, seal and SAPI inputs are fixtures, not a
+real host recovery or approval. No production entry point is added.
+
+## Binding to the actual accepted Farm handoff
+
+The read-only `graphScopeHandoff.py` bridge consumes the current
+updater's existing frozen release.json, previous and next descriptor
+files, evidence.json and completed-deployment-releases receipt. It
+requires the expected manifest digest from the existing trusted
+delivery plan, both exact local Git histories and installed HEADs,
+absence of pending updater, native handoff or deployment hold, and
+both current active descriptor digests. It reuses the release manifest
+and progress validators from GraphReleaseTransition. The original
+per-language configuration hash must be bound by all three review
+evidence digests already present in the accepted reader descriptor.
+A revocation-only predecessor is not enough to prove an active opt-in.
+A runtime-neutral release needs no new literal. No native review or
+completed receipt is created by this module.
+
+The finite operation payload digest binds the accepted release manifest,
+language, old and new exact reviewed descriptors and reader contracts,
+before/after configuration hashes and prior lineage count. It is not
+a consent token or a new operation envelope. The shared authority and
+journal must both independently bind this payload; the recovery bridge
+rejects a different plan even if the two outer operation IDs agree.
+The pre-handoff adapter still needs to authenticate the exact old SAPI
+observation, independently derive the next contract from the staged
+reviewed runtime and construct/approve the payload before allowing
+replacement. The bridge cannot derive an opt-in from a completed
+release alone. Configuration changes after deployment are not accepted
+as the original approved predecessor; the recovery logic handles only
+the exact approved before/after bytes for each language.
+
+All root paths, lock ownership, tracked-tree checks, native descriptor
+validation, actual SAPI observations, trusted activation lineage and
+authorization are supplied by the existing authorized adapter. The
+read-only local loader must run as the private campaign owner, not root
+executing a writable checkout. The fixture tests generate the real
+completed-receipt format using the existing transition.finish() and
+read actual temporary files and Git repositories; native MediaWiki
+review observations and independent authority are still fixtures. The
+live updater, reader and MCP journal are not modified or connected.
+
+## Finite file operations (not an installed adapter)
+
+`graphScopeFiles.py` implements actual owner-only file preparation,
+one claimed atomic configuration replacement, and committed receipt
+publication. It is not a command, transport, permission grant or
+journal. It refuses root and uses only the fixed per-language config
+and exact successor receipt names beneath independently authenticated
+roots. The existing trusted adapter supplies the locks, a fresh
+authenticated Binding and a claim_attempt callback which atomically
+persists the exclusive prepared -> attempted transition in the common
+journal. No Boolean acknowledgement or retry after restart is enough.
+
+All eight updater configuration files are independently read using
+no-follow file descriptors, bounded sizes, actual UID, regular file,
+single link, safe mode, no extended metadata and stable inode/stat
+and bytes. The target must not be tracked. Non-target hashes must
+match the approved handoff; EN may also accept FR's exact candidate
+only with a currently verified committed FR binding and receipt.
+The caller still schedules the languages and independently verifies
+disabled/unchanged scopes. This conservatively refuses extended
+metadata or unsafe modes on any of the eight files.
+
+The private receipt is created exclusively, with original bytes and
+prepared record fsynced before any replacement claim. PHP 8.4 token
+shape and syntax are checked via stdin, without executing the private
+configuration. After the durable claim, the same binding, receipt,
+full configuration identities and bytes are checked again. The
+candidate is created exclusively inside the private receipt directory
+outside the webroot, on the same filesystem; preserve exact owner,
+group and mode, fsync, replace atomically and fsync both directories.
+No config is restored or replaced again automatically on failure.
+A partial receipt or staging remnant is a refusal, not replay consent.
+The adapter must serialize authorization/revocation with this finite
+action and keep the existing locks held throughout; the callback
+contract is not itself an implemented shared authority.
+
+The result replacement-written is deliberately not success: only
+fresh real CLI/FPM agreement on the new reader and scope, both seals
+and the exact candidate bytes permits creation of committed.json.
+Narrow OPcache invalidation, the actual journal and durable claim
+provider, pre-handoff proof acquisition, explicit safe rollback or
+reconciliation after ambiguous failure, and the real host adapter
+remain to be integrated. Tests exercise actual temporary file I/O,
+rename, fsync and receipt readback; authorization, journal claims,
+PHP checking and SAPI inputs are fixtures. The module is not invoked
+by any production entry point.
+
+Recovery also fsyncs the existing receipt files and their directories
+before acknowledging preparation or completion. Before committing a
+recovered replacement, fsync the exact live config and its directory
+again, then re-observe the operation and runtime. A failure at either
+durability boundary prevents the corresponding receipt/acknowledgement.
+The journal adapter must not acknowledge an error or retry a claimed
+replacement; the tests include a response lost after the real rename
+and a failure to sync the live file/directory before receipt publication.
+
+## Native contract and runtime evidence
+
+`GraphScopeContractEvidence.php` is a private callable library, not a
+public endpoint or installed maintenance command. Its CLI-only derivation
+calls the actual staged, independently reviewed Core
+GraphReadReview::readerContract(), including native PHP serialization.
+It reports the canonical ASCII descriptor digest and resulting exact
+contract without loading a new review into MediaWiki. The trusted caller
+must verify the loaded candidate source and descriptor; this calculation
+is not review or permission.
+
+The observation method uses actual configured reader/scope functions,
+a clean autocommit primary, the native restricted identity relation,
+the complete five-table physical identity set, a hashed database
+instance, epoch, pending journal and global fence (including an
+independent primary recheck). It refuses direct/unreviewed identity
+access, malformed scope values, an incompatible legacy pilot,
+dirty/expired fences, extra/missing identities or unexpected
+publication rows. It returns private scalar evidence only. No repair,
+OPcache operation, configuration change or network handler is added.
+
+`graphScopeObservation.py` checks exact descriptors and identity
+reviews, SAPI labels, actual literal/enabled equality and matching
+physical instance, table IDs and epoch. The conservative provisional
+freshness window is 20 seconds; slower or changing observations refuse,
+rather than treating a cached diagnostic as current. A fresh native
+dependency status is bracketed by matching authenticated SAPI pairs:
+the native status does not carry an independent epoch or timestamp.
+The trusted adapter records its actual call completion time and
+language; no assertion supplied by MCP can stand in for that command.
+Both independent seals must be current. A predecessor which was
+disabled stays disabled; a stale literal does not prove a prior opt-in.
+The historic predecessor witness must be authenticated and bound by
+the common approved plan before recovery.
+
+The PHP tests execute the actual pinned Core contract/configuration
+methods with synthetic MediaWiki service/database fixtures, and the
+Python tests cover paired observations and seal brackets. The existing
+mandatory baseline fetches only the exact public Core gitlink for these
+PHP tests when the relevant PHP sources change; no new workflow or
+full deployment campaign is required. Native SQL execution, a real FPM
+worker, source attestation, authenticated transport, staged/installed
+hook integration, binding the predecessor witness to the common
+authorization, and narrow OPcache invalidation are still required.
+
+## Focused real SAPI acceptance fixture
+
+The existing baseline has a conditional scope-runtime step when the
+native observation or its dedicated fixture changes. It checks out
+the exact Core gitlink, uses MediaWiki's locked Composer dependencies,
+and runs only the focused FR/EN fixture, rather than a second full
+graph HTTP suite. `graph-scope-native-runtime.sh` starts MariaDB 11.8
+without network access on the disposable CI-only Unix socket.
+`testGraphScopeNativeRuntime.php` reuses Core's restricted-identity
+fixture and real native graph/index/seal installation. A single
+non-root PHP-FPM worker listens on a private 0600 Unix socket. The
+probe is copied outside the webroot to a 0700 test directory; it
+refuses all nonfixture execution. No public or production probe.
+
+The fixture changes two reviewed reader descriptors and their scope
+literals on an otherwise empty disposable wiki, audits the actual
+native seal, checks stale-contract refusal, deliberately disables
+OPcache timestamp validation to exercise real stale FPM bytecode,
+then invalidates only the exact fixture file while retaining an
+unrelated cached sentinel. It compares real CLI/FPM native observations
+and checks that physical DB identity and graph epoch remain unchanged.
+These simulated review transitions use the exact installed Core code
+and do not install actual successor software or prove the independent
+production authorization. The fixture's checkpoint, DDL and seal
+operations are limited to the empty disposable database. Do not copy
+this test probe into the live adapter or make it a production endpoint.
+The common MCP authority, real journal/claims and approved transport
+remain external prerequisites.
+
+## Historical predecessor commitment (payload v2)
+
+Before handoff, the existing independent authority must bind the exact
+fresh authenticated enabled predecessor witness, not merely the reader
+contract or operation ID. The v2 rotation payload commits to its canonical
+language, old descriptor, contract/literal, enabled flag, epoch, identity
+review, physical identity digest, instance digest and observation time.
+The recovery projection carries that same private historical witness;
+the handoff/file boundary recomputes the payload and requires equality
+with both the authenticated approval and journal. Missing, disabled,
+wrong-review or substituted witnesses refuse before any file action.
+Historical evidence is not required to remain fresh after handoff; the
+original capture/approval must establish freshness, and live SAPI/seal
+observations remain independently fresh. No v1 payload compatibility is
+provided: this draft has no installed consumers, and a legacy digest must
+not authorize the stronger operation. This is a commitment, not an
+attestation, grant, journal or capture mechanism. The common worker must
+still authenticate the witness at capture, persist it privately alongside
+the exact approved plan, and enforce consent and durable claims.
+
+## Composed file and native SAPI fixture
+
+The existing disposable SAPI fixture now uses a real one-assignment
+LocalSettings_<language>.php inside its private dummy Farm, plus seven
+unrelated dummy configurations and a local empty Git repository.
+The real graphScopeFiles.apply_file_step prepares, claims and replaces
+that exact file with its native PHP tokenizer/lint checks and durable
+file/receipt operations; the actual native CLI/FPM pair is compared by
+graphScopeObservation.compare_sapis before every step. After replacement
+the test must observe real divergent OPcache state, refuse to commit the
+receipt or issue a second replacement, invalidate only the exact fixture
+file with the existing private FastCGI probe, then finish the attempted
+phase, acknowledge and recheck completion without rewriting the file.
+The original bytes, all peer configuration hashes, exact inode/metadata,
+one claim and the final receipts are checked. The PHP driver still
+verifies actual MariaDB planner seals, stable physical identity and
+epoch across both rotations. FR and EN run as separate disposable wikis.
+The handoff identity and consent/claim state remain synthetic, the peer
+seal is a fixture and no combined two-wiki native seal bracket or shared
+worker/journal is established. This composition is CI-only; it must not
+become a production command or a source of approval. The existing
+conditional baseline now also watches the finite Python modules and
+this fixture so future changes are exercised together.
+
+## Prepare the same scope payload before the existing updater handoff
+
+The actual updater preparation persists the reviewed manifest, previous
+and next descriptors, review evidence, private frozen runner and exact
+pending pointer before checkout or revocation. The new read-only
+load_prepared_handoff consumes that exact boundary while the installed
+predecessor and both old active reviews still match; a hold, native
+intent, progress marker, already accepted receipt or wrong pending
+pointer refuses preparation. It checks the fixed frozen runner hashes
+against the existing pointer, not a new executable or approval store.
+
+The finite prepare_rotation helper reuses the actual configuration
+snapshot and historical lineage checks, requires the authenticated
+activation anchor, fresh predecessor opt-in and independently verified
+staged derivation, and returns exact candidate bytes and the v2 payload
+digest without creating a receipt or changing any file. The existing
+adapter must supply the actual staged source verification, authentic
+SAPI evidence and trusted clock under the existing locks; disabled or
+unchanged scopes remain separate decisions. The common independent
+authority binds that payload before handoff. Recovery accepts only
+CompletedHandoff and computes the same digest from the accepted
+manifest, active reviews and original predecessor witness, never from a
+prepared object. Neither preparation nor the pointer grants execution.
+The new tests exercise the real private updater record shapes and Git
+boundary with synthetic approval, staged derivation and acceptance.
+No production worker/transport integration is claimed.
