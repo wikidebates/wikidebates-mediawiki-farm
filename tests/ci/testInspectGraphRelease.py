@@ -1,5 +1,7 @@
 """Actual Git archive and passive maintenance receipt fixtures."""
+import contextlib
 import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -248,11 +250,27 @@ class InspectionTests(unittest.TestCase):
 		self.assertEqual(observe(stamp + 301)["reason"], "lease_expired")
 		fresh = receipt(stamp + 360, "complete")
 		self.assertEqual(observe(stamp + 361)["reason"], "recent_bilingual_renewal")
+		preflight = fresh / "fr-preflight.jsonl"
+		original = preflight.read_text()
+		preflight.write_text(json.dumps(json.loads(original) | {"installation_match": False}))
+		self.assertEqual(observe(stamp + 361)["reason"], "lease_expired")
+		preflight.write_text(original)
+		malformed = receipt(stamp + 362, "complete")
+		(malformed / "summary.json").write_text("[]")
+		self.assertEqual(observe(stamp + 363)["reason"], "recent_bilingual_renewal")
 		(fresh / "fr-maintain-reviewed.jsonl").chmod(0o644)
 		self.assertEqual(observe(stamp + 361)["reason"], "lease_expired")
 		before = sorted(str(p) for p in runs.rglob("*"))
 		observe(stamp + 361)
 		self.assertEqual(sorted(str(p) for p in runs.rglob("*")), before)
+
+	def test_health_command_sanitizes_unexpected_installation_error(self):
+		with (patch.dict(M["D"], {"PRODUCTION": self.root}), patch.object(
+			runpy, "run_path", side_effect=SyntaxError("private path")),
+			contextlib.redirect_stdout(io.StringIO()) as output):
+			self.assertEqual(M["health_command"](None), 1)
+		self.assertEqual(json.loads(output.getvalue()),
+			{"status": "unavailable", "reason": "health_observation_failed"})
 
 	def test_health_never_creates_missing_private_dirs(self):
 		missing = self.root / "missing"
