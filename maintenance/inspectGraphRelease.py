@@ -243,13 +243,14 @@ def cron_health(runs, load, reviews, paths, launcher, now):
 			if stamp > now:
 				continue
 			summary = T["private_read"](folder / "summary.json", load)
-			if summary.get("mode") != "maintain-reviewed":
+			if not isinstance(summary, dict) or summary.get("mode") != "maintain-reviewed":
 				continue
 			if result["latest_attempt_age_seconds"] is None:
 				result["latest_attempt_age_seconds"] = int(now - stamp)
 				result["latest_preflight"] = preflight_flags(folder, reviews, paths, launcher)
 			sample = renewal_sample(folder, load, reviews, paths, launcher, 0)
-			if sample is None:
+			if sample is None or any(flags is None or not all(flags.values())
+				for flags in preflight_flags(folder, reviews, paths, launcher).values()):
 				continue
 			age = now - sample["started"]
 			remaining = min(sample["expiry"].values()) - now
@@ -261,7 +262,7 @@ def cron_health(runs, load, reviews, paths, launcher, now):
 			else:
 				result.update(status="healthy", reason="recent_bilingual_renewal")
 			break
-		except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+		except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
 			continue
 	return result
 
@@ -290,7 +291,9 @@ def health_command(args):
 			result.update(status="unavailable", reason="deployment_transition_pending")
 		elif any(T["private_read"](paths[lang], load, 16384) != reviews[lang] for lang in LANGUAGES):
 			result.update(status="unavailable", reason="active_review_changed")
-	except (OSError, RuntimeError, ValueError, KeyError, TypeError, ImportError):
+	except Exception:
+		# At the diagnostic boundary, even a malformed installation or an
+		# unexpected observation error must return a sanitized unhealthy result.
 		result = {"status": "unavailable", "reason": "health_observation_failed"}
 	print(json.dumps(result, ensure_ascii=True), flush=True)
 	return 0 if result["status"] == "healthy" else 1
