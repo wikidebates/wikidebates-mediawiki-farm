@@ -551,6 +551,20 @@ class Coordinator:
 			raise RuntimeError("Reservation changed or has not expired")
 		self.publish_reservation(pr, observed + scheduling.RESERVATION)
 
+	def verify_source_tree(self, source, core_main, farm_base):
+		# Planning and admission prove the same source independently. Do not
+		# reuse a planning result after the shared delivery slot is selected.
+		head = source["head"]["sha"]
+		merge = None
+		if source["state"] == "open":
+			merge = self.exact_pr_merge(self.repo, source, core_main)
+		else:
+			self.merged_core(source, head, core_main)
+		pin = self.pin(farm_base)
+		if pin != head and not self.ancestor(self.repo, pin, head):
+			raise Blocked("Candidate would discard the currently pinned Core history")
+		return merge, pin == head
+
 	def queue_eligible(self, entry, farm_base, expired):
 		# Planning never grants a gate. Admission repeats the original live
 		# verification, and the final merge checks remain unchanged.
@@ -558,16 +572,9 @@ class Coordinator:
 		head = entry.source["head"]["sha"]
 		if not self.source_allowed(source) or source["head"]["sha"] != head:
 			raise Blocked("Source changed during queue selection")
-		core_main = self.main(self.repo)
-		if source["state"] == "open":
-			self.exact_pr_merge(self.repo, source, core_main)
-		else:
-			self.merged_core(source, head, core_main)
-		pin = self.pin(farm_base)
-		if pin == head:
+		_, already_pinned = self.verify_source_tree(source, self.main(self.repo), farm_base)
+		if already_pinned:
 			return
-		if not self.ancestor(self.repo, pin, head):
-			raise Blocked("Candidate would discard the currently pinned Core history")
 		if entry.current is None:
 			# A deliberately closed deterministic PR or malformed orphan ref
 			# must not monopolize the queue before any candidate is created.
@@ -635,21 +642,14 @@ class Coordinator:
 		if expected_head is not None and (head != expected_head or farm_base != expected_farm_base):
 			self.invalidate_release(number, old_prs)
 			return
-		core_merge = None
 		try:
-			if core_pr["state"] == "open":
-				core_merge = self.exact_pr_merge(self.repo, core_pr, core_main)
-			else:
-				self.merged_core(core_pr, head, core_main)
-			pin = self.pin(farm_base)
-			if pin == head:
+			core_merge, already_pinned = self.verify_source_tree(core_pr, core_main, farm_base)
+			if already_pinned:
 				for pr in old_prs:
 					self.close(pr)
 				if core_pr["state"] == "open":
 					self.gate(self.repo, core_pr, CORE_GATE, "success", "Exact component pin already in Farm main", merge=core_merge)
 				return
-			if not self.ancestor(self.repo, pin, head):
-				raise Blocked("Candidate would discard the currently pinned Core history")
 			farm_pr = self.ensure_candidate(number, head, farm_base)
 		except Superseded as error:
 			for pr in old_prs:
@@ -754,15 +754,20 @@ class Coordinator:
 				raise Blocked("Gitlink not reachable from main: " + coordinator.pin_path)
 		return merge
 
+	def verify_ordinary_tree(self, pr, base, peers, *, require_baseline):
+		merge = self.ordinary_tree(pr, base, peers)
+		patch_release = pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX)
+		if patch_release:
+			self.verify_patch_release(pr, base, merge)
+		elif require_baseline:
+			self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
+		return merge, patch_release
+
 	def ordinary_queue_eligible(self, entry, farm_base, peers, expired):
 		pr = self.ordinary_live(entry.source, farm_base)
-		merge = self.ordinary_tree(pr, farm_base, peers)
-		if pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX):
-			self.verify_patch_release(pr, farm_base, merge)
-		elif expired:
-			# A first bounded turn can protect an ongoing CI campaign. A new
-			# turn after expiry is available only with fresh exact baseline CI.
-			self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
+		# A first bounded turn can protect an ongoing CI campaign. A new
+		# turn after expiry requires fresh exact baseline CI.
+		self.verify_ordinary_tree(pr, farm_base, peers, require_baseline=expired)
 		return pr
 
 	def reserve_ordinary(self, entry, farm_base, peers):
@@ -806,12 +811,7 @@ class Coordinator:
 			base = self.main(FARM)
 			if base != queued_base or not self.ordinary_queue_allowed(pr, base):
 				raise Blocked("Ordinary Farm PR or main changed after queue selection")
-			merge = self.ordinary_tree(pr, base, peers)
-			patch_release = pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX)
-			if patch_release:
-				self.verify_patch_release(pr, base, merge)
-			else:
-				self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
+			merge, patch_release = self.verify_ordinary_tree(pr, base, peers, require_baseline=True)
 			live = self.pr(FARM, pr["number"])
 			if (self.main(FARM) != base or live.get("merge_commit_sha") != merge
 					or not self.ordinary_queue_allowed(live, base) or not self.same_pr_snapshot(pr, live)):
