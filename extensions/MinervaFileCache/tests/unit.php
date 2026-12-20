@@ -653,6 +653,56 @@ try {
 	echo "HTML_INDIRECT_GENERATION=PASS\n";
 	echo "HTML_SEALED_CANDIDATE=PASS\n";
 
+	// Independent second ordinary slot: preserve the first publication
+	// byte-for-byte, including its original file identity and expiry.
+	$replacementStore = new Store($dir, 'replacement-wiki', 1800, 16384);
+	$replacementRoot = $dir . '/' . hash('sha256', 'replacement-wiki');
+	$cold = $replacementStore->readReplacementIfPresent('Target', 'vector', $replayOld);
+	check($cold['fresh'] && $cold['entry'] === null && !is_dir($replacementRoot),
+		'Cold replacement lookup has no filesystem side effects');
+	check(!$replacementStore->publishReplacementCandidate('Target', 'vector', $replayOld, $cold['generation'],
+		$replayBody, [], time() + 300, $replayProof, $replayV3), 'Replacement cannot initialize a cold generation');
+	$prime = $replacementStore->readIfPresent('Target', 'vector', $replayOld);
+	check($replacementStore->publish('Target', 'vector', $replayOld, $prime['generation'],
+		$replayBody, [], time() + 300, true, $replayProof, $replayV3, true), 'Original fixture');
+	$originalPath = glob($replacementRoot . '/*/*/*.reviewed.cache')[0];
+	$originalFacts = $replayFacts($originalPath);
+	$original = $replacementStore->readSealedCandidate('Target', 'vector');
+	$replacementStore->invalidateIndirect('Target');
+	$shot = $replacementStore->readReplacementIfPresent('Target', 'vector', $replayNew);
+	check($shot['entry'] === null && !$shot['fresh'] && $shot['generation'] !== $prime['generation'],
+		'Second slot shares the current write generation');
+	$newBody = '<html>Independent current render</html>';
+	$newProof = ['stamp' => ['version' => 3, 'contract' => $replayNew['contract']],
+		'body_sha256' => hash('sha256', $newBody)];
+	check(!$replacementStore->publishReplacementCandidate('Target', 'vector', $replayNew, $prime['generation'],
+		$newBody, [], time() + 300, $newProof, $replayV3), 'Old writer is fenced');
+	check(!$replacementStore->publishReplacementCandidate('Target', 'iphone', $replayNew, $shot['generation'],
+		$newBody, [], time() + 300, $newProof, $replayV3), 'No replacement without its own original variant');
+	check($replacementStore->publishReplacementCandidate('Target', 'vector', $replayNew, $shot['generation'],
+		$newBody, [], time() + 300, $newProof, $replayV3, true), 'Publish independent second slot');
+	$second = $replacementStore->readReplacementSealedCandidate('Target', 'vector', true);
+	check($second !== null && $second['body'] === $newBody && $second['variant'] === 'vector' &&
+		$replacementStore->readReplacementIfPresent('Target', 'vector', $replayNew)['entry'] === $second,
+		'Explicit reader returns only the independently published variant');
+	check($replacementStore->readIfPresent('Target', 'vector', $replayNew)['entry'] === null &&
+		$replacementStore->readSealedCandidate('Target', 'vector', true) === $original &&
+		$replayFacts($originalPath) === $originalFacts,
+		'Original logical reader, deadline, inode, bytes and mtime remain unchanged');
+	check(!$replacementStore->publishReplacementCandidate('Target', 'vector', $replayNew, $shot['generation'],
+		$newBody, [], time() + 300, $newProof, $replayV3), 'A live second sealed file cannot be overwritten');
+	$replacementStore->invalidateIndirect('Target');
+	check($replacementStore->readReplacementIfPresent('Target', 'vector', $replayNew)['entry'] === null &&
+		$replacementStore->readReplacementSealedCandidate('Target', 'vector', true) === $second &&
+		$replacementStore->readSealedCandidate('Target', 'vector', true) === $original,
+		'Both source-bearing files obey the indirect generation fence');
+	check($replacementStore->prune(true) === 0, 'Live independent slots survive ordinary cleanup');
+	$replacementStore->invalidate('Target');
+	check($replacementStore->readReplacementSealedCandidate('Target', 'vector', true) === null &&
+		$replacementStore->readSealedCandidate('Target', 'vector', true) === null,
+		'Hard invalidation removes both physical slots');
+	echo "HTML_REVIEWED_REPLACEMENT_SLOT=PASS\n";
+
 	// Separate interlanguage format. Structural fake seal only: this
 	// test does NOT authenticate or authorize an interlanguage replay.
 	$pairStore = new Store($dir, 'pair-candidate-wiki', 0, 16384);
