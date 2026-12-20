@@ -1,7 +1,9 @@
 # Coordinated Core deployment
 
-The production checkout still pulls the protected Farm main branch and its exact
-gitlinks. No server changes, moving submodule references, or CI bypasses.
+The coordinator merges exact gitlinks into protected Farm main. It does not
+install them on the production server. The updater, its lock and its private
+FR/EN review and receipt remain the separate production authority. No moving
+submodule references or CI bypasses.
 
 ## Protocol
 
@@ -85,15 +87,18 @@ gitlinks. No server changes, moving submodule references, or CI bypasses.
    Run the Farm coordinator manually on main to reconcile current PRs. Active
    mode checks the existing ruleset IDs and fails closed if missing or relaxed.
 7. For future releases, use the normal Core PR merge button. Farm is merged
-   automatically when ready; confirm Farm main contains the release before
-   running git pull on the server.
+   automatically when ready. Confirm the exact Farm target before using the
+   reviewed updater (maintenance/updateWikidebates.py), not a direct git pull.
+   A pending release must be resumed at its recorded target with its frozen
+   runner; do not remove its journal or start a new rehearsal.
 
 ## Recovery
 
 Disable automatic deployment by first removing the two newly added required
 contexts (keep all original checks), then setting DEPLOYMENT_MODE to disabled
 in both repositories. Close any outstanding coordinator-created draft PRs.
-The previous manual Core -> Farm -> git pull procedure remains available.
+Manual source/Farm PRs still use normal branch protections; production remains
+subject to the reviewed updater and its release journal.
 Do not rotate or delete the App until its mandatory checks have been removed.
 The periodic reconciliation is a fallback; scheduled Actions can be delayed.
 If a candidate is superseded by a later Core merge, only the current tested

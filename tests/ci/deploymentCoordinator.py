@@ -90,13 +90,13 @@ COMPONENTS = {
 		{**PUBLIC_CHECKS, **REVIEWED_HTTP_CHECKS, "integrated": "farm-cross-extension-checks.yml",
 			"interlanguage": "interlanguage-php-checks.yml", "php": "pageforms-integration-checks.yml"}),
 	"replacetext": Component("replacetext", "wikidebates/wikidebates-replacetext-custom", "extensions/ReplaceText", 27866809,
-		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+		{"component-baseline"}, dict(PUBLIC_CHECKS)),
 	"thanks": Component("thanks", "wikidebates/wikidebates-thanks", "extensions/Thanks", 27866808,
-		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+		{"component-baseline"}, dict(PUBLIC_CHECKS)),
 	"contactpage": Component("contactpage", "wikidebates/wikidebates-contactpage", "extensions/ContactPage", 27866810,
-		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+		{"component-baseline"}, dict(PUBLIC_CHECKS)),
 	"hitcounters": Component("hitcounters", "wikidebates/wikidebates-hitcounters", "extensions/HitCounters", 27866812,
-		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+		{"component-baseline"}, dict(PUBLIC_CHECKS)),
 }
 
 
@@ -363,8 +363,8 @@ class Coordinator:
 		self.status(repo, pr["head"]["sha"], context, state, reason, target)
 		# GitHub can evaluate a synthetic merge commit rather than the PR head.
 		# Never put success on an unverified synthetic commit.
-		if not merge or merge == pr["head"]["sha"]:
-			merge = pr.get("merge_commit_sha") if state != "success" and pr["state"] == "open" else None
+		if (not merge or merge == pr["head"]["sha"]) and state != "success" and pr["state"] == "open":
+			merge = pr.get("merge_commit_sha")
 		if merge and merge != pr["head"]["sha"]:
 			self.status(repo, merge, context, state, reason, target)
 
@@ -517,6 +517,17 @@ class Coordinator:
 		return scheduling.reservation_timestamp(pr,
 			self.api.pages(FARM, f"/commits/{pr['head']['sha']}/statuses"), self.bot)
 
+	def publish_reservation(self, pr, minimum):
+		# One receipt policy for ordinary and managed turns. Never replay a
+		# marker after a lost or unverifiable response.
+		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
+		try:
+			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
+			if mark is None or not minimum <= mark <= datetime.now(timezone.utc):
+				raise ValueError("Invalid reservation receipt")
+		except (ValueError, KeyError, TypeError, AttributeError):
+			raise scheduling.AmbiguousWrite("Unverified reservation receipt; reconcile before another write") from None
+
 	def renew_queue(self, entry, farm_base):
 		# An expired candidate has already passed the exact Farm checks during
 		# eligibility. A scheduling marker is not a gate or a CI attestation.
@@ -538,15 +549,7 @@ class Coordinator:
 		observed = self.queue_reservation(pr) or scheduling.timestamp(pr["created_at"])
 		if observed != entry.reserved_since or datetime.now(timezone.utc) < observed + scheduling.RESERVATION:
 			raise RuntimeError("Reservation changed or has not expired")
-		# Unlike a gate update, this deliberately appends a new timestamp only
-		# after a complete turn has expired. Never replay a lost response.
-		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
-		try:
-			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
-			if mark is None or mark < observed + scheduling.RESERVATION:
-				raise ValueError("Invalid renewed reservation")
-		except (ValueError, KeyError, TypeError, AttributeError):
-			raise scheduling.AmbiguousWrite("Unverified reservation response; reconcile before another write") from None
+		self.publish_reservation(pr, observed + scheduling.RESERVATION)
 
 	def queue_eligible(self, entry, farm_base, expired):
 		# Planning never grants a gate. Admission repeats the original live
@@ -612,13 +615,12 @@ class Coordinator:
 		try:
 			self.reconcile_release(number, old_prs, expected_head, expected_farm_base)
 		except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
-			if expected_head is not None:
-				# Preserve the previous best-effort invalidation for the queued
-				# owner; ambiguous mutation/permission halts are not caught.
-				try:
-					self.invalidate_release(number, old_prs)
-				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
-					raise RuntimeError(f"{error}; could not invalidate: {invalidation_error}") from None
+			# One best-effort invalidation path for queued and pilot releases.
+			# Ambiguous mutation/permission halts are not caught.
+			try:
+				self.invalidate_release(number, old_prs)
+			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
+				raise RuntimeError(f"{error}; could not invalidate: {invalidation_error}") from None
 			raise
 
 	def reconcile_release(self, number, old_prs, expected_head, expected_farm_base):
@@ -644,7 +646,7 @@ class Coordinator:
 				for pr in old_prs:
 					self.close(pr)
 				if core_pr["state"] == "open":
-					self.gate(self.repo, core_pr, CORE_GATE, "success", "Exact Core pin already deployed", merge=core_merge)
+					self.gate(self.repo, core_pr, CORE_GATE, "success", "Exact component pin already in Farm main", merge=core_merge)
 				return
 			if not self.ancestor(self.repo, pin, head):
 				raise Blocked("Candidate would discard the currently pinned Core history")
@@ -704,7 +706,7 @@ class Coordinator:
 			}, "PUT")
 			if not result.get("merged"):
 				raise RuntimeError("GitHub did not merge deployment PR")
-			print(f"Deployed Farm #{farm_pr['number']}: {result['sha']}")
+			print(f"Merged Farm PR #{farm_pr['number']}: {result['sha']}")
 		except Blocked as error:
 			self.gate(FARM, farm_pr, FARM_GATE, "pending", str(error), core_pr["html_url"])
 			if core_pr["state"] == "open":
@@ -775,13 +777,7 @@ class Coordinator:
 		minimum = scheduling.timestamp(pr["created_at"]) if observed is None else observed + scheduling.RESERVATION
 		if now < minimum or self.main(FARM) != farm_base:
 			raise RuntimeError("Ordinary reservation has not expired or Farm main changed")
-		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
-		try:
-			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
-			if mark is None or mark < minimum or mark > datetime.now(timezone.utc):
-				raise ValueError("Invalid ordinary reservation receipt")
-		except (ValueError, KeyError, TypeError, AttributeError):
-			raise scheduling.AmbiguousWrite("Unverified ordinary reservation; reconcile before another write") from None
+		self.publish_reservation(pr, minimum)
 
 	def defer_ordinary(self, snapshot, farm_base, reason):
 		# Stale base refs cannot merge under the existing strict rules. A
@@ -879,11 +875,7 @@ class Coordinator:
 				self.reconcile_core(number, managed.get(number, []))
 			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
 				errors.append(f"{self.repo} #{number}: {error}")
-				# Best-effort invalidation: never turn an API error into a green gate.
-				try:
-					self.invalidate_release(number, managed.get(number, []))
-				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
-					errors.append(f"Could not invalidate {self.repo} #{number}: {invalidation_error}")
+
 		return errors
 
 	def run(self, peers=()):
