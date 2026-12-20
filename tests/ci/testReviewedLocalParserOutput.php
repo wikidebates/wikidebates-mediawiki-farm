@@ -52,6 +52,7 @@ namespace MediaWiki\Parser {
 	}
 	class ParserCacheFactory {
 		public const DEFAULT_NAME = 'default';
+		public const DEFAULT_RCACHE_NAME = 'revision';
 		public function __construct( private ParserCache $cache ) {}
 		public function getParserCache( $name ): ParserCache { return $this->cache; }
 	}
