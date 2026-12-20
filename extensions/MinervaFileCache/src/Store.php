@@ -13,6 +13,7 @@ class Store {
 	public const INDEPENDENT_DEADLINE_VERSION = 1;
 	public const SOURCE_VISIBILITY_GUARD_VERSION = 1;
 	public const INDIRECT_GENERATION_VERSION = 1;
+	public const REVIEWED_REPLACEMENT_VERSION = 1;
 	private string $root;
 	private int $ttl;
 	private int $maxBytes;
@@ -43,7 +44,13 @@ class Store {
 	}
 
 	/** Separate reviewed payload names without separating the page generation lock. */
-	private static function variantPath(string $dir, string $variant, array $identity): string {
+	private static function variantPath(string $dir, string $variant, array $identity, bool $replacement = false): string {
+		if ($replacement) {
+			if (($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1') {
+				throw new \InvalidArgumentException('Replacement requires ordinary reviewed HTML');
+			}
+			return $dir . '/' . hash('sha256', $variant) . '.replacement.reviewed.cache';
+		}
 		$suffix = match ($identity['format'] ?? null) {
 			'WikidebatesReviewedGraphHTML-1' => '.reviewed.cache',
 			self::INTERLANGUAGE_FORMAT => '.interlanguage.reviewed.cache',
@@ -125,6 +132,18 @@ class Store {
 	 * @return array{generation:string,entry:?array,fresh:bool}
 	 */
 	public function readIfPresent(string $page, string $variant, array $identity): array {
+		return $this->readSlotIfPresent($page, $variant, $identity, false);
+	}
+
+	/** Explicit second slot; same logical variant and generation, no alias to the original. */
+	public function readReplacementIfPresent(string $page, string $variant, array $identity): array {
+		if (($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1' || $variant === '') {
+			throw new \InvalidArgumentException('Invalid reviewed replacement key');
+		}
+		return $this->readSlotIfPresent($page, $variant, $identity, true);
+	}
+
+	private function readSlotIfPresent(string $page, string $variant, array $identity, bool $replacement): array {
 		$dir = $this->pageDirectory($page, false);
 		if (!is_file($dir . '/generation')) {
 			return [
@@ -133,11 +152,15 @@ class Store {
 				'fresh' => true,
 			];
 		}
-		return $this->read($page, $variant, $identity) + ['fresh' => false];
+		return $this->readSlot($page, $variant, $identity, $replacement) + ['fresh' => false];
 	}
 
 	/** @return array{generation:string,entry:?array} */
 	public function read(string $page, string $variant, array $identity): array {
+		return $this->readSlot($page, $variant, $identity, false);
+	}
+
+	private function readSlot(string $page, string $variant, array $identity, bool $replacement): array {
 		$dir = $this->pageDirectory($page);
 		// Ordinary hits may read in parallel; writers and invalidations remain exclusive.
 		$lock = $this->lock($dir, 'page.lock', LOCK_SH);
@@ -157,10 +180,11 @@ class Store {
 					}
 				}
 			}
-			$path = self::variantPath($dir, $variant, $identity);
+			$path = self::variantPath($dir, $variant, $identity, $replacement);
 			$entry = $this->decode($path);
 			return ['generation' => $generation,
-				'entry' => $this->validEntry($entry, $generation, $identity) ? $entry : null];
+				'entry' => (!$replacement || ($entry['variant'] ?? null) === $variant) &&
+					$this->validEntry($entry, $generation, $identity) ? $entry : null];
 		} finally {
 			if (is_resource($lock)) { fclose($lock); }
 		}
@@ -191,6 +215,14 @@ class Store {
 	 * Ordinary reads and all publication rules remain exact-identity.
 	 */
 	public function readSealedCandidate(string $page, string $variant, bool $allowIndirect = false): ?array {
+		return $this->readSealedSlot($page, $variant, $allowIndirect, false);
+	}
+
+	public function readReplacementSealedCandidate(string $page, string $variant, bool $allowIndirect = false): ?array {
+		return $variant === '' ? null : $this->readSealedSlot($page, $variant, $allowIndirect, true);
+	}
+
+	private function readSealedSlot(string $page, string $variant, bool $allowIndirect, bool $replacement): ?array {
 		$dir = $this->pageDirectory($page, false);
 		$lock = @fopen($dir . '/page.lock', 'r');
 		if (!$lock) { return null; }
@@ -198,7 +230,8 @@ class Store {
 			if (!@flock($lock, LOCK_SH)) { return null; }
 			$generation = @file_get_contents($dir . '/generation');
 			if (!is_string($generation) || !preg_match('/\A[a-f0-9]{32}\z/D', $generation)) { return null; }
-			$entry = $this->decode(self::variantPath($dir, $variant, ['format' => 'WikidebatesReviewedGraphHTML-1']));
+			$entry = $this->decode(self::variantPath($dir, $variant,
+				['format' => 'WikidebatesReviewedGraphHTML-1'], $replacement));
 			return $this->validatedSealedCandidate($entry, $generation, $variant,
 				$allowIndirect ? $this->retainedGeneration($dir, $generation) : null);
 		} finally { fclose($lock); }
@@ -349,6 +382,7 @@ class Store {
 			$generation = @file_get_contents($dir . '/generation');
 			if (!$generation) { return null; }
 			foreach (glob($dir . '/*.cache') ?: [] as $path) {
+				if (str_ends_with($path, '.replacement.reviewed.cache')) { continue; }
 				$entry = $this->decode($path);
 				if (!$this->validEntry($entry, $generation, $identity)) { continue; }
 				$variant = $entry['variant'] ?? null;
@@ -403,9 +437,24 @@ class Store {
 			$expires, $initialize, $proof, $sealRetention, $durable, true);
 	}
 
+	/**
+	 * A bounded second ordinary reviewed slot. Neither admission nor
+	 * authentication is performed here. The caller must independently
+	 * validate the fresh ParserOutput and the original's retention policy.
+	 * The original file is never rewritten by this API.
+	 */
+	public function publishReplacementCandidate(string $page, string $variant, array $identity, string $generation,
+		string $body, array $headers, int $expires, array $proof, ?callable $sealRetention = null,
+		bool $independentDeadline = false): bool {
+		if (($identity['format'] ?? null) !== 'WikidebatesReviewedGraphHTML-1' || $variant === '') { return false; }
+		return $this->publishEntry($page, $variant, $identity, $generation, $body, $headers,
+			$expires, false, $proof, $sealRetention, $independentDeadline, false, true);
+	}
+
 	private function publishEntry(string $page, string $variant, array $identity, string $generation,
 		string $body, array $headers, int $expires, bool $initialize,
-		?array $reviewedProof, ?callable $sealRetention, bool $independentDeadline, bool $interlanguage): bool {
+		?array $reviewedProof, ?callable $sealRetention, bool $independentDeadline, bool $interlanguage,
+		bool $replacement = false): bool {
 		$reviewed = $interlanguage || ($identity['format'] ?? null) === 'WikidebatesReviewedGraphHTML-1';
 		if ($reviewed !== ($reviewedProof !== null) ||
 			($reviewed && !($interlanguage ? self::interlanguageProofMatches($reviewedProof, $body) :
@@ -497,7 +546,20 @@ class Store {
 					($reviewed && $sourceExpires <= time())) {
 					return false;
 				}
-				return @rename($temp, self::variantPath($dir, $variant, $identity));
+				if ($replacement) {
+					// Under the same exclusive generation lock, require a
+					// structurally live original and never overwrite a second
+					// structurally live sealed file. Core still authenticates
+					// each candidate separately; this conservative check only
+					// protects physical storage.
+					$original = $this->decode(self::variantPath($dir, $variant, $identity));
+					$second = $this->decode(self::variantPath($dir, $variant, $identity, true));
+					if ($this->validatedSealedCandidate($original, $generation, $variant, $retainedGeneration) === null ||
+						$this->validatedSealedCandidate($second, $generation, $variant, $retainedGeneration) !== null) {
+						return false;
+					}
+				}
+				return @rename($temp, self::variantPath($dir, $variant, $identity, $replacement));
 			} finally { fclose($lock); }
 		} finally {
 			if (is_file($temp)) { @unlink($temp); }
