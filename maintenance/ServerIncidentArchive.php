@@ -493,11 +493,11 @@ final class ServerIncidentArchive {
 		$wikis = $data['wikis'];
 		uksort( $wikis, static function ( $a, $b ) use ( $wikis, $affected ): int {
 			return (int)isset( $affected[$b] ) <=> (int)isset( $affected[$a] )
-				?: ( $wikis[$b]['dynamicRequests'] <=> $wikis[$a]['dynamicRequests'] )
-				?: ( $wikis[$b]['totalRequests'] <=> $wikis[$a]['totalRequests'] );
+				?: ( ( $wikis[$b]['dynamicTotalRequests'] ?? $wikis[$b]['dynamicRequests'] ) <=> ( $wikis[$a]['dynamicTotalRequests'] ?? $wikis[$a]['dynamicRequests'] ) )
+				?: ( ( $wikis[$b]['rawTotalRequests'] ?? $wikis[$b]['totalRequests'] ) <=> ( $wikis[$a]['rawTotalRequests'] ?? $wikis[$a]['totalRequests'] ) );
 		} );
 		foreach ( $wikis as $wiki => $counts ) {
-			if ( !in_array( $wiki, self::WIKIS, true ) || ( !$counts['totalRequests'] && !isset( $affected[$wiki] ) ) ) {
+			if ( !in_array( $wiki, self::WIKIS, true ) || ( !( $counts['rawTotalRequests'] ?? $counts['totalRequests'] ) && !isset( $affected[$wiki] ) ) ) {
 				continue;
 			}
 			$line = '- ' . $wiki . ' : ' . $counts['totalRequests'] . ' requêtes, '
@@ -514,6 +514,16 @@ final class ServerIncidentArchive {
 			}
 			if ( $counts['fastRejectedRequests'] || $counts['http429Requests'] ) {
 				$line .= ' ; refus observés : HTTP 418=' . $counts['fastRejectedRequests'] . ', HTTP 429=' . $counts['http429Requests'];
+			}
+			if ( array_key_exists( 'dynamicTotalRequests', $counts ) ) {
+				$line .= ' (ventilation historique)';
+				$lines[] = '- ' . $wiki . ' — trafic réel : ' . $counts['rawTotalRequests'] . ' requêtes, '
+					. $counts['dynamicTotalRequests'] . ' dynamiques, ' . $counts['apiGetTotalRequests'] . ' GET API, '
+					. $counts['apiPostTotalRequests'] . ' POST API ; ' . $counts['confirmedInternalApiPostRequests']
+					. ' POST internes confirmés ; ' . $counts['externalApiPostRequests'] . ' POST externes ou indéterminés ; '
+					. $counts['externalDynamicRequests'] . ' dynamiques externes ou indéterminées ; HTTP 500='
+					. $counts['http500TotalRequests'] . ' (internes confirmés=' . $counts['confirmedInternalApiPostHttp500']
+					. ') ; CPU estimé des POST internes confirmés : ' . $counts['confirmedInternalApiPostCpuUsec'] . ' µs.';
 			}
 			$lines[] = $line . '.';
 		}
