@@ -87,6 +87,55 @@ class DeploymentLockTests(unittest.TestCase):
 		finally:
 			os.close(fd)
 
+	def test_waiting_deployment_prevents_new_shared_work(self):
+		reader = lock.acquire_lock(self.directory, shared=True)
+		process = subprocess.Popen([sys.executable, "-c",
+			"import runpy,sys,os; from pathlib import Path; "
+			"m=runpy.run_path(sys.argv[1]); fd=m['acquire_lock'](Path(sys.argv[2]), wait_seconds=5); "
+			"print('deployed',flush=True); os.close(fd)",
+			str(SOURCE), str(self.directory)], stdout=subprocess.PIPE, text=True)
+		try:
+			# Wait until the writer owns admission, without relying on a sleep
+			# or killing the real holder of the Farm lock.
+			admission = lock.open_private_lock(self.directory, lock.ADMISSION_NAME)
+			try:
+				deadline = time.monotonic() + 3
+				while True:
+					try:
+						lock.fcntl.flock(admission, lock.fcntl.LOCK_SH | lock.fcntl.LOCK_NB)
+						lock.fcntl.flock(admission, lock.fcntl.LOCK_UN)
+					except BlockingIOError:
+						break
+					self.assertLess(time.monotonic(), deadline)
+					time.sleep(.01)
+			finally:
+				os.close(admission)
+			with self.assertRaises(BlockingIOError):
+				lock.acquire_lock(self.directory, shared=True)
+			self.assertIsNone(process.poll())
+		finally:
+			os.close(reader)
+			output, _ = process.communicate(timeout=6)
+		self.assertEqual(process.returncode, 0)
+		self.assertEqual(output.strip(), "deployed")
+		os.close(lock.acquire_lock(self.directory, shared=True))
+
+	def test_timed_out_deployment_releases_admission(self):
+		reader = lock.acquire_lock(self.directory, shared=True)
+		try:
+			with self.assertRaises(BlockingIOError):
+				lock.acquire_lock(self.directory, wait_seconds=1)
+			os.close(lock.acquire_lock(self.directory, shared=True))
+		finally:
+			os.close(reader)
+
+	def test_insecure_admission_file_refused(self):
+		admission = self.directory / lock.ADMISSION_NAME
+		admission.touch(mode=0o644)
+		with self.assertRaises(PermissionError):
+			lock.acquire_lock(self.directory, shared=True)
+		self.assertFalse(self.path.exists())
+
 	def test_inherited_lock_preserves_exclusive_mode(self):
 		command = [sys.executable, "-c",
 			"import os,runpy,sys,subprocess; from pathlib import Path; "
