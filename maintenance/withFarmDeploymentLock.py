@@ -14,7 +14,6 @@ import time
 CACHE = Path("/home/users/webmaster/.cache")
 LOCK_DIR = CACHE / "wikidebates-deploy-staging"
 LOCK_NAME = ".farm-git-deploy.lock"
-ADMISSION_NAME = ".farm-git-deploy-admission.lock"
 MAX_WAIT_SECONDS = 1800
 LOCK_FD_ENV = "WD_FARM_DEPLOY_LOCK_FD"
 LOCK_MODE_ENV = "WD_FARM_DEPLOY_LOCK_MODE"
@@ -62,47 +61,22 @@ def acquire_lock(directory, shared=False, wait_seconds=0):
 	if type(wait_seconds) is not int or not 0 <= wait_seconds <= MAX_WAIT_SECONDS:
 		raise ValueError("Deployment lock wait must be 0–1800 seconds")
 	deadline = time.monotonic() + wait_seconds
-	# Keep the existing Farm inode as the authority for mutual exclusion.
-	# The admission lock only prevents new shared holders from entering while
-	# an exclusive requester drains existing holders. Neither inode is removed.
-	# A crash or timeout releases admission automatically via the kernel.
-	admission = open_private_lock(directory, ADMISSION_NAME)
+	# A waiting writer must not block shared work that an existing reader
+	# needs to finish (for example a campaign waiting for its cache worker).
+	# The original Farm inode is the sole authority for mutual exclusion.
+	fd = open_private_lock(directory, LOCK_NAME)
+	mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
 	try:
-		fd = open_private_lock(directory, LOCK_NAME)
-		try:
-			if not shared:
-				while True:
-					try:
-						fcntl.flock(admission, fcntl.LOCK_EX | fcntl.LOCK_NB)
-						break
-					except BlockingIOError:
-						if not retry_before(deadline):
-							raise
-				while True:
-					try:
-						fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-						return fd
-					except BlockingIOError:
-						if not retry_before(deadline):
-							raise
-			while True:
-				try:
-					fcntl.flock(admission, fcntl.LOCK_SH | fcntl.LOCK_NB)
-					try:
-						fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-						return fd
-					finally:
-						# Never wait for the Farm lock while holding shared
-						# admission: a waiting deployer must be able to enter.
-						fcntl.flock(admission, fcntl.LOCK_UN)
-				except BlockingIOError:
-					if not retry_before(deadline):
-						raise
-		except BaseException:
-			os.close(fd)
-			raise
-	finally:
-		os.close(admission)
+		while True:
+			try:
+				fcntl.flock(fd, mode | fcntl.LOCK_NB)
+				return fd
+			except BlockingIOError:
+				if not retry_before(deadline):
+					raise
+	except BaseException:
+		os.close(fd)
+		raise
 
 
 def validate_inherited_lock(directory, value, mode):
