@@ -16,7 +16,6 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 
 import deploymentScheduling as scheduling
-import deploymentBatching as batching
 
 CORE = "wikidebates/wikidebates-core"
 FARM = "wikidebates/wikidebates-mediawiki-farm"
@@ -158,8 +157,7 @@ class ApiHalt(Exception):
 
 
 class Api:
-	def __init__(self, core_token, farm_token, additional=None, *, read_only=False):
-		self.read_only = read_only
+	def __init__(self, core_token, farm_token, additional=None):
 		self.tokens = {CORE: core_token, FARM: farm_token, **(additional or {})}
 		self.immutable = {}
 		self.requests = 0
@@ -182,8 +180,6 @@ class Api:
 			self.candidates_reused += 1
 
 	def request(self, repo, path, method="GET", data=None, missing=False):
-		if self.read_only and (method != "GET" or data is not None):
-			raise RuntimeError("Read-only batch preview prohibits API mutations")
 		# Git objects and comparisons of two full object IDs cannot change.
 		# Never cache PRs, branch heads, statuses, checks, rules or missing objects.
 		cacheable = method == "GET" and data is None and bool(re.fullmatch(
@@ -913,36 +909,7 @@ class Coordinator:
 		print(f"Ordinary Farm PRs: considered={len(ordinary) - skipped}, draft/stale={skipped}")
 		return errors
 
-	def preview_batch_plan(self, entries, owner, now, eligible, base, peers):
-		"""Observe the real queue winner and a possible batch without mutations."""
-		if self.api.read_only is not True or self.main(FARM) != base:
-			raise RuntimeError("Batch preview requires read-only API and current Farm base")
-		def prospective(entry, expired):
-			return (entry.coordinator.pin(base) != entry.source["head"]["sha"]
-				and eligible(entry, expired))
-		if (owner is None or batching.new_member(owner) is None
-				or owner.coordinator.pin(base) == owner.source["head"]["sha"]):
-			selected = ()
-		else:
-			selected = batching.select_new_batch(entries, owner, now, prospective)
-		plan = None
-		if selected:
-			active = {c.component.slug for c in (self, *peers) if c.mode == "active"}
-			members = tuple(batching.new_member(e) for e in selected)
-			plan = batching.build_plan(base, self.commit(FARM, base)["tree"]["sha"], members,
-				COMPONENTS, active, lambda sha: self.get(FARM, "/git/trees/" + sha))
-		if self.main(FARM) != base:
-			raise RuntimeError("Farm base changed during batch preview")
-		if plan is None:
-			print("Batch preview: no compatible new batch at this observation")
-		else:
-			print("Batch preview: " + plan.canonical_manifest())
-			print("Batch preview identity: " + plan.digest())
-		return plan
-
-	def run(self, peers=(), *, preview_batch=False):
-		if preview_batch and (self.mode != "active" or self.api.read_only is not True):
-			raise RuntimeError("Batch preview requires active mode and read-only API")
+	def run(self, peers=()):
 		if self.mode == "active":
 			self.verify_rules()
 			rules = self.get(FARM, "/rulesets/27838844")
@@ -952,8 +919,6 @@ class Coordinator:
 		managed = {c.component.slug: {} for c in coordinators}
 		ordinary = []
 		for pr in self.open_prs(FARM):
-			if preview_batch and pr["head"]["ref"].startswith(batching.BRANCH_PREFIX):
-				raise RuntimeError("Existing batch candidate requires explicit recovery review")
 			owner = None
 			if pr["user"]["login"] == self.bot:
 				for c in coordinators:
@@ -972,12 +937,9 @@ class Coordinator:
 					elif c.component.slug == "minerva":
 						c.verify_rules(require_gate=False)
 				base = self.main(FARM)
-				options = {"ordinary": ordinary, "farm_coordinator": self, "peers": peers}
-				if preview_batch:
-					options["preview"] = lambda entries, owner, now, eligible: self.preview_batch_plan(
-						entries, owner, now, eligible, base, peers)
 				scheduling.reconcile_active(coordinators, managed, base, candidate_identity,
-					datetime.now(timezone.utc), Blocked, Superseded, **options)
+					datetime.now(timezone.utc), Blocked, Superseded,
+					ordinary=ordinary, farm_coordinator=self, peers=peers)
 			except (RuntimeError, KeyError, ValueError, urllib.error.URLError, TimeoutError) as error:
 				print(f"Shared delivery queue: {error}", file=sys.stderr)
 				return 1
@@ -996,10 +958,8 @@ class Coordinator:
 		return 1 if errors else 0
 
 
-def main(*, preview_batch=False):
+def main():
 	mode = os.environ.get("DEPLOYMENT_MODE", "")
-	if preview_batch and mode != "active":
-		raise RuntimeError("Batch preview requires active mode")
 	if mode not in ("pilot", "active"):
 		print("Coordinator disabled")
 		return 0
@@ -1010,12 +970,12 @@ def main(*, preview_batch=False):
 	if modes and not token:
 		raise RuntimeError("Additional component installation token missing")
 	api = Api(os.environ["CORE_TOKEN"], os.environ["FARM_TOKEN"],
-		{COMPONENTS[slug].repo: token for slug in modes}, read_only=preview_batch)
+		{COMPONENTS[slug].repo: token for slug in modes})
 	bot = os.environ["APP_SLUG"] + "[bot]"
 	app_id = int(os.environ.get("DEPLOYMENT_APP_ID") or "0")
 	peers = tuple(Coordinator(api, bot, modes[slug], app_id, COMPONENTS[slug]) for slug in sorted(modes))
 	try:
-		return Coordinator(api, bot, mode, app_id).run(peers, preview_batch=preview_batch)
+		return Coordinator(api, bot, mode, app_id).run(peers)
 	except scheduling.AmbiguousWrite as error:
 		print(str(error), file=sys.stderr, flush=True)
 		return 1
@@ -1036,8 +996,6 @@ def main(*, preview_batch=False):
 if __name__ == "__main__":
 	if sys.argv[1:] == ["--additional-repositories"]:
 		print(additional_repositories(os.environ.get("DEPLOYMENT_COMPONENTS")))
-	elif sys.argv[1:] == ["--preview-batch"]:
-		sys.exit(main(preview_batch=True))
 	elif not sys.argv[1:]:
 		sys.exit(main())
 	else:
