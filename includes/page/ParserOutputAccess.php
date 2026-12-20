@@ -206,6 +206,38 @@ class ParserOutputAccess {
 	}
 
 	/**
+	 * Normally the request-local cache follows core's own lifetime. In a
+	 * reviewed Wikidebates page view it must not bypass the proof required
+	 * on the persistent ParserCache path. Do not repair a cached witness,
+	 * set a missing revision or cache timestamp, or change parser options.
+	 */
+	private function acceptReviewedLocalOutput(
+		ParserOutput $output, PageRecord $page, ParserOptions $options
+	): bool {
+		if ( $options->getRenderReason() !== 'page-view' ||
+			!class_exists( \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::class ) ) {
+			return true;
+		}
+		$reviewEnabled = \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphReadReview::enabled();
+		$hasRenderProof = class_exists( \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphRenderCache::class ) &&
+			$output->getExtensionData( \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphRenderCache::DATA_KEY ) !== null;
+		if ( !$reviewEnabled && !$hasRenderProof ) {
+			return true;
+		}
+		if ( !class_exists( \MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphNavigationCache::class ) ) {
+			return false;
+		}
+		$wikiPage = $this->wikiPageFactory->newFromTitle( $page );
+		return $output->getCacheRevisionId() === $page->getLatest() &&
+			$output->hasCacheTime() &&
+			!$output->expired( $wikiPage->getTouched() ) &&
+			$options->isSafeToCache( $output->getUsedOptions() ) &&
+			\MediaWiki\Extension\Wikidebates\ArgumentGraph\GraphNavigationCache::onRejectParserCacheValue(
+				$output, $wikiPage, $options
+			) !== false;
+	}
+
+	/**
 	 * Returns the rendered output for the given page if it is present in the cache.
 	 *
 	 * @param PageRecord $page
@@ -228,7 +260,14 @@ class ParserOutputAccess {
 
 		if ( $useCache === self::CACHE_PRIMARY ) {
 			if ( $this->localCache->hasField( $classCacheKey, $page->getLatest() ) && !$isOld ) {
-				return $this->localCache->getField( $classCacheKey, $page->getLatest() );
+				$local = $this->localCache->getField( $classCacheKey, $page->getLatest() );
+				if ( $this->acceptReviewedLocalOutput( $local, $page, $parserOptions ) ) {
+					return $local;
+				}
+				// A process-local hit can predate an edit, carry a different
+				// render reason, or have been produced without ParserCache.
+				// Retry the ordinary persistent lookup, not a purge or forced
+				// render. Its native metadata and rejection hooks still run.
 			}
 			$output = $primaryCache->get( $page, $parserOptions );
 		} elseif ( $useCache === self::CACHE_SECONDARY && $revision ) {
