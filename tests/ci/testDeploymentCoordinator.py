@@ -247,6 +247,18 @@ class PolicyTests(unittest.TestCase):
 			c.gate(dc.FARM, farm, dc.FARM_GATE, "success", "fixture", merge=M)
 			self.assertEqual([x.args[1] for x in status.call_args_list], [H, M])
 
+	def test_pilot_rejects_source_aliases_before_any_gate(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
+		first = pr(dc.CORE, number=12)
+		second = pr(dc.CORE, number=13)
+		with patch.object(c, "open_prs", return_value=[first, second]) as inventory, \
+				patch.object(c, "reconcile_core") as admit, patch.object(c, "gate") as gate:
+			with self.assertRaisesRegex(ValueError, "share a status commit"):
+				c.reconcile_component({})
+			inventory.assert_called_once_with(dc.CORE)
+			admit.assert_not_called()
+			gate.assert_not_called()
+
 	def test_component_registry_and_modes_are_allowlisted(self):
 		self.assertEqual(len(dc.COMPONENTS), 9)
 		self.assertEqual(dc.component_modes(""), {})
@@ -454,6 +466,30 @@ class PolicyTests(unittest.TestCase):
 			if not merged:
 				self.assertTrue(any(call.args[0] == dc.CORE and call.args[3] == "success" for call in gate.call_args_list))
 				self.assertFalse(any(call.args[0] == dc.FARM and call.args[3] == "success" for call in gate.call_args_list))
+
+	def test_managed_final_snapshot_rejects_ref_repo_base_or_author_drift(self):
+		core = pr()
+		farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A))
+		for live_core, live_farm in (
+				(dict(core, head=dict(core["head"], ref="renamed")), farm),
+				(dict(core, head=dict(core["head"], repo={"full_name": "fork/source"})), farm),
+				(dict(core, base=dict(core["base"], ref="another")), farm),
+				(dict(core, base=dict(core["base"], sha=F)), farm),
+				(core, dict(farm, head=dict(farm["head"], ref="renamed"))),
+				(core, dict(farm, base=dict(farm["base"], sha=H))),
+				(core, dict(farm, user={"login": "another"})),
+				(core, dict(farm, draft=True))):
+			with self.subTest(core=live_core, farm=live_farm):
+				c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+				with patch.object(c, "pr", side_effect=[core, farm, live_core, live_farm]), \
+						patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
+						patch.object(c, "pin", return_value=A), patch.object(c, "ancestor", return_value=True), \
+						patch.object(c, "ensure_candidate", return_value=farm), patch.object(c, "validate_candidate"), \
+						patch.object(c, "farm_tests"), patch.object(c, "gate") as gate, patch.object(c, "write") as write:
+					c.reconcile_core(12, [])
+					write.assert_not_called()
+					self.assertTrue(gate.called)
+					self.assertTrue(all(call.args[3] == "pending" for call in gate.call_args_list))
 
 	def test_failed_farm_check_never_releases(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)

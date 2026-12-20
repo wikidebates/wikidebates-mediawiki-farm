@@ -673,10 +673,11 @@ class Coordinator:
 			live_core = self.pr(self.repo, number)
 			live_farm = self.pr(FARM, farm_pr["number"])
 			if (self.main(FARM) != farm_base or self.main(self.repo) != core_main
-					or live_core["head"]["sha"] != head or live_core["state"] != core_pr["state"]
-					or live_farm["head"]["sha"] != farm_pr["head"]["sha"]
-					or live_farm["state"] != "open" or live_farm.get("merge_commit_sha") != farm_merge
-					or not self.selected(live_core) or live_core.get("draft")):
+					or not self.same_pr_snapshot(core_pr, live_core) or live_core["state"] != core_pr["state"]
+					or not self.source_allowed(live_core)
+					or not self.same_pr_snapshot(farm_pr, live_farm) or live_farm["state"] != "open"
+					or live_farm.get("merge_commit_sha") != farm_merge
+					or live_farm["user"]["login"] != self.bot or live_farm.get("draft") != farm_pr.get("draft")):
 				raise Blocked("PR or main changed during verification")
 			if core_pr["state"] == "open":
 				if live_core.get("merge_commit_sha") != core_merge:
@@ -725,7 +726,7 @@ class Coordinator:
 			and pr["base"]["sha"] == farm_base and bool(repo_name(pr["head"].get("repo")))
 			and not pr["head"]["ref"].startswith(RESERVED_PREFIX))
 
-	def same_ordinary_snapshot(self, snapshot, live):
+	def same_pr_snapshot(self, snapshot, live):
 		return (live["number"] == snapshot["number"] and live["head"]["sha"] == snapshot["head"]["sha"]
 			and live["head"]["ref"] == snapshot["head"]["ref"]
 			and repo_name(live["head"].get("repo")) == repo_name(snapshot["head"].get("repo"))
@@ -734,7 +735,7 @@ class Coordinator:
 
 	def ordinary_live(self, snapshot, farm_base):
 		pr = self.pr(FARM, snapshot["number"])
-		if (not self.ordinary_queue_allowed(pr, farm_base) or not self.same_ordinary_snapshot(snapshot, pr)
+		if (not self.ordinary_queue_allowed(pr, farm_base) or not self.same_pr_snapshot(snapshot, pr)
 				or self.main(FARM) != farm_base):
 			raise Blocked("Ordinary Farm PR or main changed during queue selection")
 		return pr
@@ -790,7 +791,7 @@ class Coordinator:
 		pr = self.pr(FARM, snapshot["number"])
 		if pr["state"] != "open":
 			return
-		if not self.same_ordinary_snapshot(snapshot, pr):
+		if not self.same_pr_snapshot(snapshot, pr):
 			raise RuntimeError("Competing ordinary PR changed before withdrawal")
 		print(f"Farm #{pr['number']} deferred: {reason}")
 		self.gate(FARM, pr, FARM_GATE, "pending", "Waiting for the shared delivery slot")
@@ -817,7 +818,7 @@ class Coordinator:
 				self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
 			live = self.pr(FARM, pr["number"])
 			if (self.main(FARM) != base or live.get("merge_commit_sha") != merge
-					or not self.ordinary_queue_allowed(live, base) or not self.same_ordinary_snapshot(pr, live)):
+					or not self.ordinary_queue_allowed(live, base) or not self.same_pr_snapshot(pr, live)):
 				raise Blocked("Farm PR or main changed")
 			self.gate(FARM, pr, FARM_GATE, "success",
 				"Exact automatic MediaWiki release passed all checks" if patch_release else "Ordinary Farm PR: coordinated pins are safe",
@@ -867,7 +868,9 @@ class Coordinator:
 
 	def reconcile_component(self, managed):
 		numbers = set(managed)
-		for pr in self.open_prs(self.repo):
+		sources = self.open_prs(self.repo)
+		scheduling.require_distinct_status_commits(sources, self.repo)
+		for pr in sources:
 			if self.selected(pr) and not pr.get("draft") and repo_name(pr["head"].get("repo")) == self.repo:
 				numbers.add(pr["number"])
 		errors = []
@@ -892,7 +895,10 @@ class Coordinator:
 		coordinators = (self, *peers)
 		managed = {c.component.slug: {} for c in coordinators}
 		ordinary = []
-		for pr in self.open_prs(FARM):
+		farm_prs = self.open_prs(FARM)
+		if self.mode != "active":
+			scheduling.require_distinct_status_commits(farm_prs, FARM)
+		for pr in farm_prs:
 			owner = None
 			if pr["user"]["login"] == self.bot:
 				for c in coordinators:
@@ -925,7 +931,7 @@ class Coordinator:
 				if c.component.slug == "minerva":
 					c.verify_rules(require_gate=False)
 				errors.extend(c.reconcile_component(managed[c.component.slug]))
-			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
+			except (RuntimeError, KeyError, ValueError, urllib.error.URLError, TimeoutError) as error:
 				errors.append(f"{c.repo}: {error}")
 		for error in errors:
 			print(error, file=sys.stderr)

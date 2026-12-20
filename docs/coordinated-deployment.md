@@ -377,3 +377,11 @@ inventory have also been retired. Every managed component candidate proves
 exactly one changed gitlink by rebuilding the verified Git tree along that path; the shared
 scheduler always checks the complete Farm commit inventory for aliases.
 No gate is repeated when the head and merge reference are identical.
+The same commit-status alias check is applied to each source repository's
+already-fetched PR inventory, including drafts and forks, before planning
+any release. No additional read or mutation is needed. This prevents a new
+success grant when two observed PRs refer to the same status object; it does
+not replace branch protection or establish an atomic snapshot across GitHub APIs.
+Managed and ordinary admission also use the same final PR identity
+comparison (number, source repository/ref/commit, base ref/commit and merge
+reference) rather than separate partial predicates.

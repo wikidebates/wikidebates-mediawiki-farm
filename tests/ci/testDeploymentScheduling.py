@@ -327,7 +327,7 @@ class ReconcileQueueTests(unittest.TestCase):
 			self.Blocked, self.Superseded, ordinary=(), farm_coordinator=coordinators[0])
 
 	def test_one_owner_revocation_before_new_candidate_across_components(self):
-		a, b, d = self.source(456, 80), self.source(457, 75), self.source(4, 90)
+		a, b, d = self.source(456, 80), self.source(457, 75, head=C), self.source(4, 90)
 		ca, cb = self.candidate(a, 822, 5), self.candidate(b, 823, 4)
 		cd = self.candidate(d, 824, 10, C)
 		core, hit = self.coordinator("core", [a, b]), self.coordinator("hitcounters", [d])
@@ -342,6 +342,22 @@ class ReconcileQueueTests(unittest.TestCase):
 		core.close.assert_not_called()
 		hit.close.assert_not_called()
 
+	def test_source_commit_alias_or_duplicate_stops_all_admission(self):
+		a = self.source(456, 80)
+		for b in (self.source(457, 75), dict(self.source(457, 75, head=C), merge_commit_sha=B),
+				dict(self.source(456, 75, head=C))):
+			with self.subTest(b=b):
+				core = self.coordinator("core", [a, b])
+				hit = self.coordinator("hitcounters", [self.source(4, 90)])
+				with self.assertRaises(ValueError):
+					self.run_queue((hit, core), {"core": {}, "hitcounters": {}})
+				for c in (core, hit):
+					c.queue_eligible.assert_not_called()
+					c.defer_queue.assert_not_called()
+					c.reconcile_core.assert_not_called()
+					c.close.assert_not_called()
+					c.open_prs.assert_called_once_with(c.repo)
+
 	def test_revocation_failure_prevents_all_admissions(self):
 		a, b = self.source(456, 80), self.source(4, 90)
 		core, hit = self.coordinator("core", [a]), self.coordinator("hitcounters", [b])
@@ -353,11 +369,11 @@ class ReconcileQueueTests(unittest.TestCase):
 		hit.reconcile_core.assert_not_called()
 
 	def test_expired_or_blocked_owner_yields_no_recreation_of_deferred_candidate(self):
-		a, b = self.source(456, 80), self.source(457, 75)
+		a, b = self.source(456, 80), self.source(457, 75, head=C)
 		ca = self.candidate(a, 822, 46)
 		core = self.coordinator("core", [a, b])
 		self.assertTrue(self.run_queue((core,), {"core": {456: [ca]}}))
-		core.reconcile_core.assert_called_once_with(457, (), expected_head=B, expected_farm_base=A)
+		core.reconcile_core.assert_called_once_with(457, (), expected_head=C, expected_farm_base=A)
 		core.defer_queue.assert_called_once()
 		core.close.assert_not_called()
 		core.reconcile_core.reset_mock()

@@ -232,7 +232,7 @@ def ordinary_entry(coordinator, pr, now, reservation):
 		mark + RESERVATION if mark is not None else None, True)
 
 
-def require_distinct_farm_heads(prs):
+def require_distinct_status_commits(prs, repo):
 	"""Commit statuses are not PR-scoped; refuse an ambiguous live inventory.
 
 	Do not grant one PR a success that would also release another PR. The
@@ -243,13 +243,13 @@ def require_distinct_farm_heads(prs):
 	for pr in prs:
 		number = pr["number"]
 		if number in numbers:
-			raise ValueError("Duplicate Farm PR inventory")
+			raise ValueError(f"{repo}: duplicate PR inventory")
 		numbers.add(number)
 		for sha in {pr["head"]["sha"], pr.get("merge_commit_sha")} - {None}:
 			if type(sha) is not str or not SHA.fullmatch(sha):
-				raise ValueError("Invalid Farm PR commit identity")
+				raise ValueError(f"{repo}: invalid PR commit identity")
 			if sha in owners and owners[sha] != number:
-				raise ValueError("Farm PRs share a status commit; inspect before admission")
+				raise ValueError(f"{repo}: PRs share a status commit; inspect before admission")
 			owners[sha] = number
 
 
@@ -276,11 +276,13 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 	Ordinary PRs share admission but keep their existing merge policy.
 	"""
 	entries, obsolete = [], []
-	require_distinct_farm_heads([*ordinary, *(pr for groups in managed.values()
-		for candidates in groups.values() for pr in candidates)])
+	require_distinct_status_commits([*ordinary, *(pr for groups in managed.values()
+		for candidates in groups.values() for pr in candidates)], "Farm")
 	for coordinator in coordinators:
 		old = managed[coordinator.component.slug]
-		sources = {pr["number"]: pr for pr in coordinator.open_prs(coordinator.repo)}
+		open_sources = coordinator.open_prs(coordinator.repo)
+		require_distinct_status_commits(open_sources, coordinator.repo)
+		sources = {pr["number"]: pr for pr in open_sources}
 		for number in old.keys() - sources.keys():
 			sources[number] = coordinator.pr(coordinator.repo, number)
 		for number, source in sources.items():
