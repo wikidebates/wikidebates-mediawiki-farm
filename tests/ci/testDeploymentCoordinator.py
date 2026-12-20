@@ -275,7 +275,7 @@ class PolicyTests(unittest.TestCase):
 		})
 		self.assertEqual(events["schedule"], [{"cron": "7,17,27,37,47,57 * * * *"}])
 		self.assertEqual(events["push"]["branches"], ["main"])
-		self.assertIn("workflow_dispatch", events)
+		self.assertEqual(events["workflow_dispatch"], {})
 		self.assertEqual(set(events["repository_dispatch"]["types"]), {
 			"wikidebates-core-changed", "wikidebates-component-changed",
 		})
@@ -285,6 +285,17 @@ class PolicyTests(unittest.TestCase):
 		self.assertIn("github.event.workflow_run.name == 'Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)' && "
 			"github.event.workflow_run.head_repository.full_name == github.repository && "
 			"startsWith(github.event.workflow_run.head_branch, 'deploy-coordinated/')", job["if"])
+		steps = {step.get("id"): step["with"] for step in job["steps"] if "with" in step}
+		for token in ("core", "additional", "farm"):
+			self.assertEqual(steps[token]["permission-statuses"], "write")
+		for token in ("core", "additional"):
+			self.assertEqual(steps[token]["permission-contents"], "read")
+			self.assertEqual(steps[token]["permission-pull-requests"], "read")
+		self.assertEqual(steps["farm"]["permission-contents"], "write")
+		self.assertEqual(steps["farm"]["permission-pull-requests"], "write")
+		self.assertEqual(steps["farm"]["permission-checks"], "read")
+		self.assertEqual(steps["farm"]["permission-actions"], "read")
+		self.assertEqual(job["steps"][-1]["run"], "python3 tests/ci/deploymentCoordinator.py")
 		self.assertEqual(job["concurrency"], {
 			"group": "wikidebates-deployment-coordinator",
 			"cancel-in-progress": False,
