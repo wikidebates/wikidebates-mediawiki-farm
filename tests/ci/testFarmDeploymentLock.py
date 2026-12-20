@@ -87,40 +87,50 @@ class DeploymentLockTests(unittest.TestCase):
 		finally:
 			os.close(fd)
 
-	def test_waiting_deployment_prevents_new_shared_work(self):
+	def test_waiting_deployment_allows_campaign_cache_dependency(self):
 		reader = lock.acquire_lock(self.directory, shared=True)
+		# Three independent open descriptions: campaign, waiting deployment
+		# and the cache worker needed by the campaign before it can finish.
 		process = subprocess.Popen([sys.executable, "-c",
-			"import runpy,sys,os; from pathlib import Path; "
-			"m=runpy.run_path(sys.argv[1]); fd=m['acquire_lock'](Path(sys.argv[2]), wait_seconds=5); "
-			"print('deployed',flush=True); os.close(fd)",
+			"""import runpy, sys, os
+from pathlib import Path
+m = runpy.run_path(sys.argv[1])
+g = m["acquire_lock"].__globals__
+retry = g["retry_before"]
+def signal_wait(deadline):
+	if not getattr(signal_wait, "sent", False):
+		print("waiting", flush=True)
+		signal_wait.sent = True
+	return retry(deadline)
+g["retry_before"] = signal_wait
+fd = m["acquire_lock"](Path(sys.argv[2]), wait_seconds=5)
+print("deployed", flush=True)
+os.close(fd)
+""",
 			str(SOURCE), str(self.directory)], stdout=subprocess.PIPE, text=True)
 		try:
-			# Wait until the writer owns admission, without relying on a sleep
-			# or killing the real holder of the Farm lock.
-			admission = lock.open_private_lock(self.directory, lock.ADMISSION_NAME)
-			try:
-				deadline = time.monotonic() + 3
-				while True:
-					try:
-						lock.fcntl.flock(admission, lock.fcntl.LOCK_SH | lock.fcntl.LOCK_NB)
-						lock.fcntl.flock(admission, lock.fcntl.LOCK_UN)
-					except BlockingIOError:
-						break
-					self.assertLess(time.monotonic(), deadline)
-					time.sleep(.01)
-			finally:
-				os.close(admission)
-			with self.assertRaises(BlockingIOError):
-				lock.acquire_lock(self.directory, shared=True)
+			self.assertEqual(process.stdout.readline().strip(), "waiting")
+			worker = subprocess.run([sys.executable, "-c",
+				"import runpy,sys,os; from pathlib import Path; "
+				"m=runpy.run_path(sys.argv[1]); "
+				"fd=m['acquire_lock'](Path(sys.argv[2]),shared=True); "
+				"print('proof'); os.close(fd)",
+				str(SOURCE), str(self.directory)], capture_output=True, text=True, timeout=3)
+			self.assertEqual(worker.returncode, 0, worker.stderr)
+			self.assertEqual(worker.stdout.strip(), "proof")
 			self.assertIsNone(process.poll())
 		finally:
 			os.close(reader)
-			output, _ = process.communicate(timeout=6)
+			try:
+				output, _ = process.communicate(timeout=6)
+			except subprocess.TimeoutExpired:
+				process.kill()
+				process.communicate()
+				raise
 		self.assertEqual(process.returncode, 0)
 		self.assertEqual(output.strip(), "deployed")
-		os.close(lock.acquire_lock(self.directory, shared=True))
 
-	def test_timed_out_deployment_releases_admission(self):
+	def test_timed_out_deployment_does_not_block_future_work(self):
 		reader = lock.acquire_lock(self.directory, shared=True)
 		try:
 			with self.assertRaises(BlockingIOError):
@@ -128,13 +138,19 @@ class DeploymentLockTests(unittest.TestCase):
 			os.close(lock.acquire_lock(self.directory, shared=True))
 		finally:
 			os.close(reader)
+		os.close(lock.acquire_lock(self.directory))
 
-	def test_insecure_admission_file_refused(self):
-		admission = self.directory / lock.ADMISSION_NAME
-		admission.touch(mode=0o644)
-		with self.assertRaises(PermissionError):
-			lock.acquire_lock(self.directory, shared=True)
-		self.assertFalse(self.path.exists())
+	def test_legacy_admission_inode_is_ignored_and_preserved(self):
+		admission = self.directory / ".farm-git-deploy-admission.lock"
+		admission.touch(mode=0o600)
+		fd = os.open(admission, os.O_RDWR)
+		try:
+			lock.fcntl.flock(fd, lock.fcntl.LOCK_EX | lock.fcntl.LOCK_NB)
+			os.close(lock.acquire_lock(self.directory, shared=True))
+			os.close(lock.acquire_lock(self.directory))
+			self.assertEqual(admission.stat().st_ino, os.fstat(fd).st_ino)
+		finally:
+			os.close(fd)
 
 	def test_inherited_lock_preserves_exclusive_mode(self):
 		command = [sys.executable, "-c",
