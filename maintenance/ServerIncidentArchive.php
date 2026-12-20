@@ -156,18 +156,28 @@ final class ServerIncidentArchive {
 		$wikis = [];
 		foreach ( $logs as $wiki => $data ) {
 			$entry = [];
+			$legacy = $data['legacyTraffic'] ?? $data;
 			foreach ( [
 				'totalRequests', 'rawTotalRequests', 'ordinaryPageRequests',
 				'ordinaryPageFileCacheConfirmedRequests', 'dynamicRequests',
 				'fastRejectedRequests', 'http429Requests', 'apiGetRequests', 'apiPostRequests',
 			] as $key ) {
-				$entry[$key] = max( 0, (int)( $data[$key] ?? 0 ) );
+				$entry[$key] = max( 0, (int)( $legacy[$key] ?? 0 ) );
+			}
+			foreach ( [ 'dynamicTotalRequests', 'apiPostTotalRequests', 'apiGetTotalRequests',
+				'externalDynamicRequests', 'externalApiPostRequests', 'externalSuspiciousRequests',
+				'confirmedInternalApiPostRequests', 'confirmedInternalApiPostHttp500',
+				'confirmedInternalApiPostCpuUsec', 'claimedInternalApiPostRequests',
+				'legacyExcludedRequests', 'http500TotalRequests' ] as $key ) {
+				if ( array_key_exists( $key, $data ) ) {
+					$entry[$key] = max( 0, (int)$data[$key] );
+				}
 			}
 			foreach ( [ 'special', 'index', 'api', 'load' ] as $bucket ) {
-				$entry['traffic_' . $bucket] = max( 0, (int)( $data['trafficBucketCounts'][$bucket] ?? 0 ) );
+				$entry['traffic_' . $bucket] = max( 0, (int)( $legacy['trafficBucketCounts'][$bucket] ?? 0 ) );
 			}
-			$entry['uniqueIps'] = count( $data['allIps'] ?? [] );
-			$entry['dynamicUniqueIps'] = count( $data['dynamicIps'] ?? [] );
+			$entry['uniqueIps'] = count( $legacy['allIps'] ?? [] );
+			$entry['dynamicUniqueIps'] = count( $legacy['dynamicIps'] ?? [] );
 			$wikis[substr( (string)$wiki, 0, 30 )] = $entry;
 		}
 		$activeWikis = [];
@@ -290,8 +300,19 @@ final class ServerIncidentArchive {
 	 * Pure notification policy. Keep the highest notified values during an
 	 * episode to avoid repeated alerts when measurements oscillate.
 	 * Legacy state has no reliable evidence that a pressure mail was sent.
+	 *
+	 * Optional origins are already established causal verdicts for the exact
+	 * signals of THIS observation, not telemetry, account markers or guesses.
+	 * No existing observation source supplies such verdicts. Default to shadow
+	 * mode and never suppress for absent, incomplete or ambiguous evidence.
 	 */
-	public static function notificationPlan( array $state, array $issues, bool $pressure ): array {
+	public static function notificationPlan(
+		array $state,
+		array $issues,
+		bool $pressure,
+		array $signalOrigins = [],
+		bool $enforceInternalSuppression = false
+	): array {
 		$steps = [
 			'php-fpm-active' => 8,
 			'php-fpm-queue' => 3,
@@ -323,6 +344,10 @@ final class ServerIncidentArchive {
 				$send = true;
 			}
 		}
+		$legacySend = $send;
+		$origin = self::notificationOrigin( $issues, $signals, $signalOrigins );
+		$wouldSuppress = $legacySend && $origin === 'internal_only';
+		$send = $legacySend && !( $enforceInternalSuppression && $wouldSuppress );
 		if ( $send ) {
 			foreach ( $signals as $type => $value ) {
 				$water[$type] = max( (int)( $water[$type] ?? 0 ), $value );
@@ -333,7 +358,41 @@ final class ServerIncidentArchive {
 			'notified' => $notified || $send,
 			'active_notified' => $activeNotified || ( $send && $pressure ),
 			'high_water' => $water,
+			'origin' => $origin,
+			'legacy_send' => $legacySend,
+			'would_suppress' => $wouldSuppress,
+			'suppressed' => $legacySend && !$send,
 		];
+	}
+
+	private static function notificationOrigin( array $issues, array $signals, array $origins ): string {
+		if ( $signals === [] ) {
+			return 'not_applicable';
+		}
+		// Additional diagnostics or duplicate signals are not covered by this
+		// input contract. Treat them conservatively, not as evidence of origin.
+		if ( count( $issues ) !== count( $signals ) ||
+			array_diff_key( $signals, $origins ) || array_diff_key( $origins, $signals ) ) {
+			return 'unknown';
+		}
+		$seen = [];
+		foreach ( $issues as $issue ) {
+			$type = $issue['type'] ?? '';
+			if ( !isset( $signals[$type] ) || isset( $seen[$type] ) || $signals[$type] <= 0 ) {
+				return 'unknown';
+			}
+			$seen[$type] = true;
+		}
+		$internal = false;
+		$external = false;
+		foreach ( $origins as $origin ) {
+			if ( !in_array( $origin, [ 'internal_only', 'external', 'mixed' ], true ) ) {
+				return 'unknown';
+			}
+			$internal = $internal || $origin === 'internal_only' || $origin === 'mixed';
+			$external = $external || $origin === 'external' || $origin === 'mixed';
+		}
+		return $internal ? ( $external ? 'mixed' : 'internal_only' ) : 'external';
 	}
 
 	private static function pressureExplanation( array $issue ): ?string {
@@ -434,11 +493,11 @@ final class ServerIncidentArchive {
 		$wikis = $data['wikis'];
 		uksort( $wikis, static function ( $a, $b ) use ( $wikis, $affected ): int {
 			return (int)isset( $affected[$b] ) <=> (int)isset( $affected[$a] )
-				?: ( $wikis[$b]['dynamicRequests'] <=> $wikis[$a]['dynamicRequests'] )
-				?: ( $wikis[$b]['totalRequests'] <=> $wikis[$a]['totalRequests'] );
+				?: ( ( $wikis[$b]['dynamicTotalRequests'] ?? $wikis[$b]['dynamicRequests'] ) <=> ( $wikis[$a]['dynamicTotalRequests'] ?? $wikis[$a]['dynamicRequests'] ) )
+				?: ( ( $wikis[$b]['rawTotalRequests'] ?? $wikis[$b]['totalRequests'] ) <=> ( $wikis[$a]['rawTotalRequests'] ?? $wikis[$a]['totalRequests'] ) );
 		} );
 		foreach ( $wikis as $wiki => $counts ) {
-			if ( !in_array( $wiki, self::WIKIS, true ) || ( !$counts['totalRequests'] && !isset( $affected[$wiki] ) ) ) {
+			if ( !in_array( $wiki, self::WIKIS, true ) || ( !( $counts['rawTotalRequests'] ?? $counts['totalRequests'] ) && !isset( $affected[$wiki] ) ) ) {
 				continue;
 			}
 			$line = '- ' . $wiki . ' : ' . $counts['totalRequests'] . ' requêtes, '
@@ -455,6 +514,16 @@ final class ServerIncidentArchive {
 			}
 			if ( $counts['fastRejectedRequests'] || $counts['http429Requests'] ) {
 				$line .= ' ; refus observés : HTTP 418=' . $counts['fastRejectedRequests'] . ', HTTP 429=' . $counts['http429Requests'];
+			}
+			if ( array_key_exists( 'dynamicTotalRequests', $counts ) ) {
+				$line .= ' (ventilation historique)';
+				$lines[] = '- ' . $wiki . ' — trafic réel : ' . $counts['rawTotalRequests'] . ' requêtes, '
+					. $counts['dynamicTotalRequests'] . ' dynamiques, ' . $counts['apiGetTotalRequests'] . ' GET API, '
+					. $counts['apiPostTotalRequests'] . ' POST API ; ' . $counts['confirmedInternalApiPostRequests']
+					. ' POST internes confirmés ; ' . $counts['externalApiPostRequests'] . ' POST externes ou indéterminés ; '
+					. $counts['externalDynamicRequests'] . ' dynamiques externes ou indéterminées ; HTTP 500='
+					. $counts['http500TotalRequests'] . ' (internes confirmés=' . $counts['confirmedInternalApiPostHttp500']
+					. ') ; CPU estimé des POST internes confirmés : ' . $counts['confirmedInternalApiPostCpuUsec'] . ' µs.';
 			}
 			$lines[] = $line . '.';
 		}
