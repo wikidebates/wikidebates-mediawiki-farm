@@ -637,6 +637,26 @@ class PolicyTests(unittest.TestCase):
 				c.queue_eligible(entry, A, True)
 			checks.assert_called_once_with(farm, M)
 
+	def test_admission_repeats_source_history_proof_after_planning(self):
+		from types import SimpleNamespace
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		core = pr()
+		entry = SimpleNamespace(source=core, current=None)
+		with patch.object(c, "pr", return_value=core), patch.object(c, "main", return_value=A), \
+				patch.object(c, "pin", return_value=A) as pin, \
+				patch.object(c, "ancestor", side_effect=[True, False]) as ancestor, \
+				patch.object(c, "exact_pr_merge", return_value=M) as merge, \
+				patch.object(c, "find_candidate", return_value=None), patch.object(c, "candidate_ref"), \
+				patch.object(c, "ensure_candidate") as ensure, patch.object(c, "gate") as gate:
+			c.queue_eligible(entry, A, False)
+			c.reconcile_core(12, [], expected_head=H, expected_farm_base=A)
+			self.assertEqual(merge.call_count, 2)
+			self.assertEqual(pin.call_count, 2)
+			self.assertEqual(ancestor.call_count, 2)
+			ensure.assert_not_called()
+			self.assertEqual(gate.call_args.args[3], "pending")
+			self.assertIn("discard", gate.call_args.args[4])
+
 	def test_closed_deterministic_candidate_cannot_reserve_queue(self):
 		from types import SimpleNamespace
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
