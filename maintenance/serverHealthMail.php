@@ -1124,556 +1124,621 @@ class ServerHealthMail extends Maintenance {
 		return max( 0, (int)trim( $output ) );
 	}
 
-	private function analyseLogs( DateTimeImmutable $since ): array {
+	/**
+	 * Scan once. Keep the historical view for existing archive consumers, the
+	 * complete view for load, and the external-or-unconfirmed view for crawl.
+	 * Copies are made lazily only when a request differs between views.
+	 */
+	private function analyseLogs( DateTimeImmutable $since, ?array $evidence = null ): array {
 		$result = [];
-
+		$evidence ??= $this->loadTechnicalApiEvidence();
 		foreach ( $this->wikis as $wiki => $logPath ) {
-			$result[$wiki] = [
-				'rawTotalRequests' => 0,
-				'internalRequests' => 0,
-				'internalIps' => [],
-				'totalRequests' => 0,
-				'pageRequests' => 0,
-				'ordinaryPageRequests' => 0,
-				'ordinaryPageIps' => [],
-				'ordinaryPageIpRequestCounts' => [],
-				'ordinaryPageIpSecondCounts' => [],
-				'ordinaryPageSecondCounts' => [],
-				'ordinaryPageSecondIps' => [],
-				'ordinaryPageUaRefGroups' => [],
-				'ordinaryPageDeclaredBotRequests' => 0,
-				'ordinaryPageDeclaredBotIps' => [],
-				'ordinaryPageDeclaredBotUa' => [],
-				'ordinaryPageNonDeclaredBotRequests' => 0,
-				'ordinaryPageNonDeclaredBotIps' => [],
-				'ordinaryPageNonDeclaredBotIpRequestCounts' => [],
-				'ordinaryPageNonDeclaredBotSecondCounts' => [],
-				'ordinaryPageNonDeclaredBotSecondIps' => [],
-				'ordinaryPageNonDeclaredBotUaRefGroups' => [],
-				'recentOrdinaryPageLines' => [],
-				'recentOrdinaryPageNonDeclaredBotLines' => [],
-				'ordinaryPageFileCacheConfirmedRequests' => 0,
-				'ordinaryPageFileCacheConfirmedIps' => [],
-				'ordinaryPageProtectionRecords' => [],
-				'ordinaryHeadRequests' => 0,
-				'ordinaryHeadIps' => [],
-				'ordinaryHeadIpRequestCounts' => [],
-				'ordinaryHeadIpSecondCounts' => [],
-				'ordinaryHeadSecondCounts' => [],
-				'ordinaryHeadSecondIps' => [],
-				'ordinaryHeadUa' => [],
-				'recentOrdinaryHeadLines' => [],
-				'dynamicRequests' => 0,
-				'dynamicIps' => [],
-				'fastRejectedRequests' => 0,
-				'fastRejectedIps' => [],
-				'fastRejectedUrls' => [],
-				'recentFastRejectedLines' => [],
-				'http429Requests' => 0,
-				'http429Ips' => [],
-				'http429IpRequestCounts' => [],
-				'http429Urls' => [],
-				'http429Ua' => [],
-				'recentHttp429Lines' => [],
-				'suspiciousRequests' => 0,
-				'allIps' => [],
-				'ipRequestCounts' => [],
-				'ipSecondCounts' => [],
-				'ipUaRequestCounts' => [],
-				'ipDeclaredBotRequests' => [],
-				'ipDeclaredBotUaRequestCounts' => [],
-				'securityScanRequests' => 0,
-				'securityScanIps' => [],
-				'securityScanIpRequestCounts' => [],
-				'securityScanIpTypes' => [],
-				'securityScanIpLines' => [],
-				'securityScanTypes' => [],
-				'securityScanTypeIps' => [],
-				'recentSecurityScanLines' => [],
-				'allSecondCounts' => [],
-				'allSecondIps' => [],
-				'trafficBucketCounts' => [],
-				'trafficBucketIps' => [],
-				'trafficBucketSecondCounts' => [],
-				'trafficBucketSecondIps' => [],
-				'loadPhpDebugRequests' => 0,
-				'loadPhpDebugIps' => [],
-				'loadPhpDebugValues' => [],
-				'statusSecondCounts' => [],
-				'statusSecondIps' => [],
-				'methods' => [],
-				'statuses' => [],
-				'allUa' => [],
-				'paths' => [],
-				'apiGetRequests' => 0,
-				'apiGetIps' => [],
-				'apiGetIpRequestCounts' => [],
-				'apiGetIpActions' => [],
-				'apiGetIpOperations' => [],
-				'apiGetActions' => [],
-				'apiGetOperations' => [],
-				'recentApiGetLines' => [],
-				'apiPostRequests' => 0,
-				'apiPostIps' => [],
-				'apiPostUa' => [],
-				'recentApiPostLines' => [],
-				'suspiciousIps' => [],
-				'dynamicUrls' => [],
-				'recentDynamicLines' => [],
-				'recentSuspiciousLines' => [],
-				'ua' => [],
+			$data = $this->emptyLogStats();
+			$legacy = null;
+			$external = null;
+			$pending = [];
+			$seenIds = [];
+			$claims = 0;
+			$confirmed = 0;
+			$confirmed500 = 0;
+			$confirmedCpu = 0;
+			$historyExcluded = 0;
+			$historyIps = [];
+			$handle = is_readable( $logPath )
+				? popen( 'tac ' . escapeshellarg( $logPath ) . ' 2>/dev/null', 'r' )
+				: false;
+			if ( $handle ) {
+				while ( ( $line = fgets( $handle ) ) !== false ) {
+					$parsed = $this->parseLogLine( $line );
+					if ( !$parsed ) {
+						continue;
+					}
+					if ( $parsed['time'] < $since ) {
+						break;
+					}
+					$rid = $parsed['requestId'] ?? null;
+					if ( $rid !== null && isset( $evidence[$rid] ) ) {
+						$seenIds[$rid] = ( $seenIds[$rid] ?? 0 ) + 1;
+					}
+					$legacyMatch = $this->isIgnoredInternalBot( $parsed['ua'], $parsed['ip'], $wiki, $parsed['url'] );
+					$match = $this->confirmedTechnicalPost( $wiki, $parsed, $evidence );
+					if ( $legacyMatch ) {
+						$legacy ??= $data;
+						$historyExcluded++;
+						$historyIps[$parsed['ip']] = true;
+					}
+					if ( $match !== null ) {
+						$external ??= $data;
+						// Defer positive rows until duplicate IDs in this exact
+						// access-log scan have been ruled out.
+						$pending[$rid][] = [ $parsed, $match ];
+					}
+					if ( $this->isClaimedTechnicalPost( $parsed ) ) {
+						$claims++;
+					}
+					$this->accumulateLogRequest( $data, $wiki, $parsed );
+					if ( $legacy !== null && !$legacyMatch ) {
+						$this->accumulateLogRequest( $legacy, $wiki, $parsed );
+					}
+					if ( $external !== null && $match === null ) {
+						$this->accumulateLogRequest( $external, $wiki, $parsed );
+					}
+				}
+				pclose( $handle );
+			}
+			foreach ( $pending as $rid => $rows ) {
+				if ( ( $seenIds[$rid] ?? 0 ) !== 1 ) {
+					foreach ( $rows as [ $parsed, $match ] ) {
+						$this->accumulateLogRequest( $external, $wiki, $parsed );
+					}
+					continue;
+				}
+				[ $parsed, $match ] = $rows[0];
+				$confirmed++;
+				$confirmed500 += (int)( $parsed['status'] === '500' );
+				$confirmedCpu += $match;
+			}
+			$legacy ??= $data;
+			$external ??= $data;
+			$data['rawTotalRequests'] = $data['totalRequests'];
+			$data['internalRequests'] = $historyExcluded;
+			$data['internalIps'] = $historyIps;
+			$legacy['rawTotalRequests'] = $data['rawTotalRequests'];
+			$legacy['internalRequests'] = $historyExcluded;
+			$legacy['internalIps'] = $historyIps;
+			$data['legacyTraffic'] = $legacy;
+			$data['crawlTraffic'] = $external;
+			$data['dynamicTotalRequests'] = $data['dynamicRequests'];
+			$data['apiPostTotalRequests'] = $data['apiPostRequests'];
+			$data['apiGetTotalRequests'] = $data['apiGetRequests'];
+			$data['externalSuspiciousRequests'] = $external['suspiciousRequests'];
+			$data['externalDynamicRequests'] = $external['dynamicRequests'];
+			$data['externalApiPostRequests'] = $external['apiPostRequests'];
+			$data['confirmedInternalApiPostRequests'] = $confirmed;
+			$data['confirmedInternalApiPostHttp500'] = $confirmed500;
+			$data['confirmedInternalApiPostCpuUsec'] = $confirmedCpu;
+			$data['claimedInternalApiPostRequests'] = $claims;
+			$data['legacyExcludedRequests'] = $historyExcluded;
+			$data['http500TotalRequests'] = $data['statuses']['500'] ?? 0;
+			$result[$wiki] = $data;
+		}
+		return $result;
+	}
+
+	private function emptyLogStats(): array {
+		return [
+			'rawTotalRequests' => 0,
+			'internalRequests' => 0,
+			'internalIps' => [],
+			'totalRequests' => 0,
+			'pageRequests' => 0,
+			'ordinaryPageRequests' => 0,
+			'ordinaryPageIps' => [],
+			'ordinaryPageIpRequestCounts' => [],
+			'ordinaryPageIpSecondCounts' => [],
+			'ordinaryPageSecondCounts' => [],
+			'ordinaryPageSecondIps' => [],
+			'ordinaryPageUaRefGroups' => [],
+			'ordinaryPageDeclaredBotRequests' => 0,
+			'ordinaryPageDeclaredBotIps' => [],
+			'ordinaryPageDeclaredBotUa' => [],
+			'ordinaryPageNonDeclaredBotRequests' => 0,
+			'ordinaryPageNonDeclaredBotIps' => [],
+			'ordinaryPageNonDeclaredBotIpRequestCounts' => [],
+			'ordinaryPageNonDeclaredBotSecondCounts' => [],
+			'ordinaryPageNonDeclaredBotSecondIps' => [],
+			'ordinaryPageNonDeclaredBotUaRefGroups' => [],
+			'recentOrdinaryPageLines' => [],
+			'recentOrdinaryPageNonDeclaredBotLines' => [],
+			'ordinaryPageFileCacheConfirmedRequests' => 0,
+			'ordinaryPageFileCacheConfirmedIps' => [],
+			'ordinaryPageProtectionRecords' => [],
+			'ordinaryHeadRequests' => 0,
+			'ordinaryHeadIps' => [],
+			'ordinaryHeadIpRequestCounts' => [],
+			'ordinaryHeadIpSecondCounts' => [],
+			'ordinaryHeadSecondCounts' => [],
+			'ordinaryHeadSecondIps' => [],
+			'ordinaryHeadUa' => [],
+			'recentOrdinaryHeadLines' => [],
+			'dynamicRequests' => 0,
+			'dynamicIps' => [],
+			'fastRejectedRequests' => 0,
+			'fastRejectedIps' => [],
+			'fastRejectedUrls' => [],
+			'recentFastRejectedLines' => [],
+			'http429Requests' => 0,
+			'http429Ips' => [],
+			'http429IpRequestCounts' => [],
+			'http429Urls' => [],
+			'http429Ua' => [],
+			'recentHttp429Lines' => [],
+			'suspiciousRequests' => 0,
+			'allIps' => [],
+			'ipRequestCounts' => [],
+			'ipSecondCounts' => [],
+			'ipUaRequestCounts' => [],
+			'ipDeclaredBotRequests' => [],
+			'ipDeclaredBotUaRequestCounts' => [],
+			'securityScanRequests' => 0,
+			'securityScanIps' => [],
+			'securityScanIpRequestCounts' => [],
+			'securityScanIpTypes' => [],
+			'securityScanIpLines' => [],
+			'securityScanTypes' => [],
+			'securityScanTypeIps' => [],
+			'recentSecurityScanLines' => [],
+			'allSecondCounts' => [],
+			'allSecondIps' => [],
+			'trafficBucketCounts' => [],
+			'trafficBucketIps' => [],
+			'trafficBucketSecondCounts' => [],
+			'trafficBucketSecondIps' => [],
+			'loadPhpDebugRequests' => 0,
+			'loadPhpDebugIps' => [],
+			'loadPhpDebugValues' => [],
+			'statusSecondCounts' => [],
+			'statusSecondIps' => [],
+			'methods' => [],
+			'statuses' => [],
+			'allUa' => [],
+			'paths' => [],
+			'apiGetRequests' => 0,
+			'apiGetIps' => [],
+			'apiGetIpRequestCounts' => [],
+			'apiGetIpActions' => [],
+			'apiGetIpOperations' => [],
+			'apiGetActions' => [],
+			'apiGetOperations' => [],
+			'recentApiGetLines' => [],
+			'apiPostRequests' => 0,
+			'apiPostIps' => [],
+			'apiPostUa' => [],
+			'recentApiPostLines' => [],
+			'suspiciousIps' => [],
+			'dynamicUrls' => [],
+			'recentDynamicLines' => [],
+			'recentSuspiciousLines' => [],
+			'ua' => [],
+		];
+
+	}
+
+	private function accumulateLogRequest( array &$data, string $wiki, array $parsed ): void {
+		$data['totalRequests']++;
+		$data['allIps'][$parsed['ip']] = true;
+		$data['ipRequestCounts'][$parsed['ip']] = ( $data['ipRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
+
+		$method = strtoupper( (string)$parsed['method'] );
+		$status = (string)$parsed['status'];
+		$ua = $this->normalizeUserAgent( $parsed['ua'] );
+		$safeUrl = $this->sanitizeUrl( $parsed['url'] );
+		$safeReferrer = $this->sanitizeUrl( $parsed['referrer'] );
+		$formattedLine = $this->formatLogLine(
+			$parsed,
+			$safeUrl,
+			$safeReferrer
+		);
+		$second = $parsed['time']->getTimestamp();
+		$trafficBucket = $this->classifyTrafficBucket( $parsed['url'] );
+
+		$data['ipSecondCounts'][$parsed['ip']][$second] =
+			( $data['ipSecondCounts'][$parsed['ip']][$second] ?? 0 ) + 1;
+		$data['ipUaRequestCounts'][$parsed['ip']][$ua] =
+			( $data['ipUaRequestCounts'][$parsed['ip']][$ua] ?? 0 ) + 1;
+
+		if ( $this->isSelfDeclaredBotUserAgent( $ua ) ) {
+			$data['ipDeclaredBotRequests'][$parsed['ip']] =
+				( $data['ipDeclaredBotRequests'][$parsed['ip']] ?? 0 ) + 1;
+			$data['ipDeclaredBotUaRequestCounts'][$parsed['ip']][$ua] =
+				( $data['ipDeclaredBotUaRequestCounts'][$parsed['ip']][$ua] ?? 0 ) + 1;
+		}
+
+		$data['allSecondCounts'][$second] =
+			( $data['allSecondCounts'][$second] ?? 0 ) + 1;
+		$data['allSecondIps'][$second][$parsed['ip']] = true;
+		$data['trafficBucketCounts'][$trafficBucket] =
+			( $data['trafficBucketCounts'][$trafficBucket] ?? 0 ) + 1;
+		$data['trafficBucketIps'][$trafficBucket][$parsed['ip']] = true;
+		$data['trafficBucketSecondCounts'][$trafficBucket][$second] =
+			( $data['trafficBucketSecondCounts'][$trafficBucket][$second] ?? 0 ) + 1;
+		$data['trafficBucketSecondIps'][$trafficBucket][$second][$parsed['ip']] = true;
+
+		if ( $trafficBucket === 'load' ) {
+			$loadUrlParts = parse_url( $parsed['url'] );
+			$loadArgs = [];
+
+			if ( is_array( $loadUrlParts ) && isset( $loadUrlParts['query'] ) ) {
+				parse_str( (string)$loadUrlParts['query'], $loadArgs );
+			}
+
+			if ( array_key_exists( 'debug', $loadArgs ) ) {
+				$debugValue = $loadArgs['debug'];
+				$debugValue = is_array( $debugValue ) ? (string)reset( $debugValue ) : (string)$debugValue;
+				$debugValue = trim( $debugValue );
+				$debugValue = $debugValue !== '' ? $debugValue : '(vide)';
+				$data['loadPhpDebugRequests']++;
+				$data['loadPhpDebugIps'][$parsed['ip']] = true;
+				$data['loadPhpDebugValues'][$debugValue] =
+					( $data['loadPhpDebugValues'][$debugValue] ?? 0 ) + 1;
+			}
+		}
+
+		$data['statusSecondCounts'][$status][$second] =
+			( $data['statusSecondCounts'][$status][$second] ?? 0 ) + 1;
+		$data['statusSecondIps'][$status][$second][$parsed['ip']] = true;
+
+		$data['methods'][$method] = ( $data['methods'][$method] ?? 0 ) + 1;
+		$data['statuses'][$status] = ( $data['statuses'][$status] ?? 0 ) + 1;
+
+		if ( !isset( $data['allUa'][$ua] ) ) {
+			$data['allUa'][$ua] = [
+				'requests' => 0,
+				'ips' => [],
 			];
+		}
 
-			if ( !is_readable( $logPath ) ) {
-				continue;
+		$data['allUa'][$ua]['requests']++;
+		$data['allUa'][$ua]['ips'][$parsed['ip']] = true;
+
+		$urlParts = parse_url( $parsed['url'] );
+		$path = is_array( $urlParts ) ? (string)( $urlParts['path'] ?? '' ) : '';
+		$path = $path !== '' ? $path : '(chemin vide)';
+
+		if ( !isset( $data['paths'][$path] ) ) {
+			$data['paths'][$path] = [
+				'count' => 0,
+				'ips' => [],
+			];
+		}
+
+		$data['paths'][$path]['count']++;
+		$data['paths'][$path]['ips'][$parsed['ip']] = true;
+
+		$isFastRejected = (string)$parsed['status'] === '418';
+
+		if ( $isFastRejected ) {
+			$data['fastRejectedRequests']++;
+			$data['fastRejectedIps'][$parsed['ip']] = true;
+
+			if ( !isset( $data['fastRejectedUrls'][$safeUrl] ) ) {
+				$data['fastRejectedUrls'][$safeUrl] = [
+					'count' => 0,
+					'ips' => [],
+				];
 			}
 
-			$command = 'tac ' . escapeshellarg( $logPath ) . ' 2>/dev/null';
-			$handle = popen( $command, 'r' );
+			$data['fastRejectedUrls'][$safeUrl]['count']++;
+			$data['fastRejectedUrls'][$safeUrl]['ips'][$parsed['ip']] = true;
 
-			if ( !$handle ) {
-				continue;
+			if ( count( $data['recentFastRejectedLines'] ) < self::MAX_RECENT_FAST_REJECT_LINES ) {
+				$data['recentFastRejectedLines'][] = $formattedLine;
+			}
+		}
+
+		if ( $status === '429' ) {
+			$data['http429Requests']++;
+			$data['http429Ips'][$parsed['ip']] = true;
+			$data['http429IpRequestCounts'][$parsed['ip']] =
+				( $data['http429IpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
+
+			if ( !isset( $data['http429Urls'][$safeUrl] ) ) {
+				$data['http429Urls'][$safeUrl] = [
+					'count' => 0,
+					'ips' => [],
+				];
 			}
 
-			while ( ( $line = fgets( $handle ) ) !== false ) {
-				$parsed = $this->parseLogLine( $line );
+			$data['http429Urls'][$safeUrl]['count']++;
+			$data['http429Urls'][$safeUrl]['ips'][$parsed['ip']] = true;
 
-				if ( !$parsed ) {
-					continue;
-				}
+			if ( !isset( $data['http429Ua'][$ua] ) ) {
+				$data['http429Ua'][$ua] = [
+					'requests' => 0,
+					'ips' => [],
+				];
+			}
 
-				if ( $parsed['time'] < $since ) {
-					break;
-				}
+			$data['http429Ua'][$ua]['requests']++;
+			$data['http429Ua'][$ua]['ips'][$parsed['ip']] = true;
 
-				$result[$wiki]['rawTotalRequests']++;
+			if ( count( $data['recentHttp429Lines'] ) < self::MAX_RECENT_HTTP_429_LINES ) {
+				$data['recentHttp429Lines'][] = $formattedLine;
+			}
+		}
 
-				if ( $this->isIgnoredInternalBot( $parsed['ua'], $parsed['ip'], $wiki, $parsed['url'] ) ) {
-					$result[$wiki]['internalRequests']++;
-					$result[$wiki]['internalIps'][$parsed['ip']] = true;
-					continue;
-				}
+		if ( $method === 'GET' && strtolower( $path ) === '/w/api.php' ) {
+			$apiAction = $this->extractApiAction( $parsed['url'] );
+			$apiOperation = $this->extractApiOperation( $parsed['url'] );
+			$data['apiGetRequests']++;
+			$data['apiGetIps'][$parsed['ip']] = true;
+			$data['apiGetIpRequestCounts'][$parsed['ip']] =
+				( $data['apiGetIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
+			$data['apiGetIpActions'][$parsed['ip']][$apiAction] =
+				( $data['apiGetIpActions'][$parsed['ip']][$apiAction] ?? 0 ) + 1;
+			$data['apiGetIpOperations'][$parsed['ip']][$apiOperation] =
+				( $data['apiGetIpOperations'][$parsed['ip']][$apiOperation] ?? 0 ) + 1;
 
-				$result[$wiki]['totalRequests']++;
-				$result[$wiki]['allIps'][$parsed['ip']] = true;
-				$result[$wiki]['ipRequestCounts'][$parsed['ip']] = ( $result[$wiki]['ipRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
+			if ( !isset( $data['apiGetActions'][$apiAction] ) ) {
+				$data['apiGetActions'][$apiAction] = [
+					'requests' => 0,
+					'ips' => [],
+				];
+			}
 
-				$method = strtoupper( (string)$parsed['method'] );
-				$status = (string)$parsed['status'];
-				$ua = $this->normalizeUserAgent( $parsed['ua'] );
-				$safeUrl = $this->sanitizeUrl( $parsed['url'] );
-				$safeReferrer = $this->sanitizeUrl( $parsed['referrer'] );
-				$formattedLine = $this->formatLogLine(
-					$parsed,
-					$safeUrl,
-					$safeReferrer
-				);
-				$second = $parsed['time']->getTimestamp();
-				$trafficBucket = $this->classifyTrafficBucket( $parsed['url'] );
+			$data['apiGetActions'][$apiAction]['requests']++;
+			$data['apiGetActions'][$apiAction]['ips'][$parsed['ip']] = true;
 
-				$result[$wiki]['ipSecondCounts'][$parsed['ip']][$second] =
-					( $result[$wiki]['ipSecondCounts'][$parsed['ip']][$second] ?? 0 ) + 1;
-				$result[$wiki]['ipUaRequestCounts'][$parsed['ip']][$ua] =
-					( $result[$wiki]['ipUaRequestCounts'][$parsed['ip']][$ua] ?? 0 ) + 1;
+			if ( !isset( $data['apiGetOperations'][$apiOperation] ) ) {
+				$data['apiGetOperations'][$apiOperation] = [
+					'requests' => 0,
+					'ips' => [],
+				];
+			}
 
-				if ( $this->isSelfDeclaredBotUserAgent( $ua ) ) {
-					$result[$wiki]['ipDeclaredBotRequests'][$parsed['ip']] =
-						( $result[$wiki]['ipDeclaredBotRequests'][$parsed['ip']] ?? 0 ) + 1;
-					$result[$wiki]['ipDeclaredBotUaRequestCounts'][$parsed['ip']][$ua] =
-						( $result[$wiki]['ipDeclaredBotUaRequestCounts'][$parsed['ip']][$ua] ?? 0 ) + 1;
-				}
+			$data['apiGetOperations'][$apiOperation]['requests']++;
+			$data['apiGetOperations'][$apiOperation]['ips'][$parsed['ip']] = true;
 
-				$result[$wiki]['allSecondCounts'][$second] =
-					( $result[$wiki]['allSecondCounts'][$second] ?? 0 ) + 1;
-				$result[$wiki]['allSecondIps'][$second][$parsed['ip']] = true;
-				$result[$wiki]['trafficBucketCounts'][$trafficBucket] =
-					( $result[$wiki]['trafficBucketCounts'][$trafficBucket] ?? 0 ) + 1;
-				$result[$wiki]['trafficBucketIps'][$trafficBucket][$parsed['ip']] = true;
-				$result[$wiki]['trafficBucketSecondCounts'][$trafficBucket][$second] =
-					( $result[$wiki]['trafficBucketSecondCounts'][$trafficBucket][$second] ?? 0 ) + 1;
-				$result[$wiki]['trafficBucketSecondIps'][$trafficBucket][$second][$parsed['ip']] = true;
+			if ( count( $data['recentApiGetLines'] ) < self::MAX_RECENT_API_GET_LINES ) {
+				$data['recentApiGetLines'][] = $formattedLine;
+			}
+		}
 
-				if ( $trafficBucket === 'load' ) {
-					$loadUrlParts = parse_url( $parsed['url'] );
-					$loadArgs = [];
+		if ( $method === 'POST' && strtolower( $path ) === '/w/api.php' ) {
+			$data['apiPostRequests']++;
+			$data['apiPostIps'][$parsed['ip']] = true;
 
-					if ( is_array( $loadUrlParts ) && isset( $loadUrlParts['query'] ) ) {
-						parse_str( (string)$loadUrlParts['query'], $loadArgs );
-					}
+			if ( !isset( $data['apiPostUa'][$ua] ) ) {
+				$data['apiPostUa'][$ua] = [
+					'requests' => 0,
+					'ips' => [],
+					'lines' => [],
+				];
+			}
 
-					if ( array_key_exists( 'debug', $loadArgs ) ) {
-						$debugValue = $loadArgs['debug'];
-						$debugValue = is_array( $debugValue ) ? (string)reset( $debugValue ) : (string)$debugValue;
-						$debugValue = trim( $debugValue );
-						$debugValue = $debugValue !== '' ? $debugValue : '(vide)';
-						$result[$wiki]['loadPhpDebugRequests']++;
-						$result[$wiki]['loadPhpDebugIps'][$parsed['ip']] = true;
-						$result[$wiki]['loadPhpDebugValues'][$debugValue] =
-							( $result[$wiki]['loadPhpDebugValues'][$debugValue] ?? 0 ) + 1;
-					}
-				}
+			$data['apiPostUa'][$ua]['requests']++;
+			$data['apiPostUa'][$ua]['ips'][$parsed['ip']] = true;
 
-				$result[$wiki]['statusSecondCounts'][$status][$second] =
-					( $result[$wiki]['statusSecondCounts'][$status][$second] ?? 0 ) + 1;
-				$result[$wiki]['statusSecondIps'][$status][$second][$parsed['ip']] = true;
+			if ( count( $data['apiPostUa'][$ua]['lines'] ) < self::MAX_UA_LINES ) {
+				$data['apiPostUa'][$ua]['lines'][] = $formattedLine;
+			}
 
-				$result[$wiki]['methods'][$method] = ( $result[$wiki]['methods'][$method] ?? 0 ) + 1;
-				$result[$wiki]['statuses'][$status] = ( $result[$wiki]['statuses'][$status] ?? 0 ) + 1;
+			if ( count( $data['recentApiPostLines'] ) < self::MAX_RECENT_DYNAMIC_LINES ) {
+				$data['recentApiPostLines'][] = $formattedLine;
+			}
+		}
 
-				if ( !isset( $result[$wiki]['allUa'][$ua] ) ) {
-					$result[$wiki]['allUa'][$ua] = [
+		$class = $this->classifyRequest( $parsed['url'] );
+
+		if ( $class['suspicious'] ) {
+			$data['suspiciousRequests']++;
+			$data['suspiciousIps'][$parsed['ip']] = true;
+
+			if ( count( $data['recentSuspiciousLines'] ) < self::MAX_RECENT_SUSPICIOUS_LINES ) {
+				$data['recentSuspiciousLines'][] = $formattedLine;
+			}
+		}
+
+		if ( $class['scanType'] !== null ) {
+			$scanType = $class['scanType'];
+			$data['securityScanRequests']++;
+			$data['securityScanIps'][$parsed['ip']] = true;
+			$data['securityScanIpRequestCounts'][$parsed['ip']] =
+				( $data['securityScanIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
+			$data['securityScanIpTypes'][$parsed['ip']][$scanType] =
+				( $data['securityScanIpTypes'][$parsed['ip']][$scanType] ?? 0 ) + 1;
+			$data['securityScanTypes'][$scanType] =
+				( $data['securityScanTypes'][$scanType] ?? 0 ) + 1;
+			$data['securityScanTypeIps'][$scanType][$parsed['ip']] = true;
+
+			if ( count( $data['securityScanIpLines'][$parsed['ip']] ?? [] ) < self::MAX_SECURITY_SCAN_LINES ) {
+				$data['securityScanIpLines'][$parsed['ip']][] = $formattedLine;
+			}
+
+			if ( count( $data['recentSecurityScanLines'] ) < self::MAX_SECURITY_SCAN_LINES ) {
+				$data['recentSecurityScanLines'][] = $formattedLine;
+			}
+		}
+
+		if ( !$class['pageLike'] ) {
+			return;
+		}
+
+		$data['pageRequests']++;
+
+		if ( $class['ordinary'] && $method === 'HEAD' && !$isFastRejected ) {
+			$data['ordinaryHeadRequests']++;
+			$data['ordinaryHeadIps'][$parsed['ip']] = true;
+			$data['ordinaryHeadIpRequestCounts'][$parsed['ip']] =
+				( $data['ordinaryHeadIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
+			$data['ordinaryHeadIpSecondCounts'][$parsed['ip']][$second] =
+				( $data['ordinaryHeadIpSecondCounts'][$parsed['ip']][$second] ?? 0 ) + 1;
+			$data['ordinaryHeadSecondCounts'][$second] =
+				( $data['ordinaryHeadSecondCounts'][$second] ?? 0 ) + 1;
+			$data['ordinaryHeadSecondIps'][$second][$parsed['ip']] = true;
+
+			if ( !isset( $data['ordinaryHeadUa'][$ua] ) ) {
+				$data['ordinaryHeadUa'][$ua] = [
+					'requests' => 0,
+					'ips' => [],
+				];
+			}
+
+			$data['ordinaryHeadUa'][$ua]['requests']++;
+			$data['ordinaryHeadUa'][$ua]['ips'][$parsed['ip']] = true;
+
+			if ( count( $data['recentOrdinaryHeadLines'] ) < self::MAX_RECENT_ORDINARY_LINES ) {
+				$data['recentOrdinaryHeadLines'][] = $formattedLine;
+			}
+		}
+
+		if ( $class['ordinary'] && $method === 'GET' && !$isFastRejected ) {
+			$data['ordinaryPageRequests']++;
+			$data['ordinaryPageIps'][$parsed['ip']] = true;
+			$data['ordinaryPageIpRequestCounts'][$parsed['ip']] =
+				( $data['ordinaryPageIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
+			$data['ordinaryPageIpSecondCounts'][$parsed['ip']][$second] =
+				( $data['ordinaryPageIpSecondCounts'][$parsed['ip']][$second] ?? 0 ) + 1;
+
+			$data['ordinaryPageSecondCounts'][$second] =
+				( $data['ordinaryPageSecondCounts'][$second] ?? 0 ) + 1;
+			$data['ordinaryPageSecondIps'][$second][$parsed['ip']] = true;
+
+			$uaRefKey = sha1( $ua . "\n" . $safeReferrer );
+
+			if ( !isset( $data['ordinaryPageUaRefGroups'][$uaRefKey] ) ) {
+				$data['ordinaryPageUaRefGroups'][$uaRefKey] = [
+					'ua' => $ua,
+					'referrer' => $safeReferrer,
+					'requests' => 0,
+					'ips' => [],
+				];
+			}
+
+			$data['ordinaryPageUaRefGroups'][$uaRefKey]['requests']++;
+			$data['ordinaryPageUaRefGroups'][$uaRefKey]['ips'][$parsed['ip']] = true;
+
+			if ( $this->isSelfDeclaredBotUserAgent( $ua ) ) {
+				$data['ordinaryPageDeclaredBotRequests']++;
+				$data['ordinaryPageDeclaredBotIps'][$parsed['ip']] = true;
+
+				if ( !isset( $data['ordinaryPageDeclaredBotUa'][$ua] ) ) {
+					$data['ordinaryPageDeclaredBotUa'][$ua] = [
 						'requests' => 0,
 						'ips' => [],
-					];
-				}
-
-				$result[$wiki]['allUa'][$ua]['requests']++;
-				$result[$wiki]['allUa'][$ua]['ips'][$parsed['ip']] = true;
-
-				$urlParts = parse_url( $parsed['url'] );
-				$path = is_array( $urlParts ) ? (string)( $urlParts['path'] ?? '' ) : '';
-				$path = $path !== '' ? $path : '(chemin vide)';
-
-				if ( !isset( $result[$wiki]['paths'][$path] ) ) {
-					$result[$wiki]['paths'][$path] = [
-						'count' => 0,
-						'ips' => [],
-					];
-				}
-
-				$result[$wiki]['paths'][$path]['count']++;
-				$result[$wiki]['paths'][$path]['ips'][$parsed['ip']] = true;
-
-				$isFastRejected = (string)$parsed['status'] === '418';
-
-				if ( $isFastRejected ) {
-					$result[$wiki]['fastRejectedRequests']++;
-					$result[$wiki]['fastRejectedIps'][$parsed['ip']] = true;
-
-					if ( !isset( $result[$wiki]['fastRejectedUrls'][$safeUrl] ) ) {
-						$result[$wiki]['fastRejectedUrls'][$safeUrl] = [
-							'count' => 0,
-							'ips' => [],
-						];
-					}
-
-					$result[$wiki]['fastRejectedUrls'][$safeUrl]['count']++;
-					$result[$wiki]['fastRejectedUrls'][$safeUrl]['ips'][$parsed['ip']] = true;
-
-					if ( count( $result[$wiki]['recentFastRejectedLines'] ) < self::MAX_RECENT_FAST_REJECT_LINES ) {
-						$result[$wiki]['recentFastRejectedLines'][] = $formattedLine;
-					}
-				}
-
-				if ( $status === '429' ) {
-					$result[$wiki]['http429Requests']++;
-					$result[$wiki]['http429Ips'][$parsed['ip']] = true;
-					$result[$wiki]['http429IpRequestCounts'][$parsed['ip']] =
-						( $result[$wiki]['http429IpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
-
-					if ( !isset( $result[$wiki]['http429Urls'][$safeUrl] ) ) {
-						$result[$wiki]['http429Urls'][$safeUrl] = [
-							'count' => 0,
-							'ips' => [],
-						];
-					}
-
-					$result[$wiki]['http429Urls'][$safeUrl]['count']++;
-					$result[$wiki]['http429Urls'][$safeUrl]['ips'][$parsed['ip']] = true;
-
-					if ( !isset( $result[$wiki]['http429Ua'][$ua] ) ) {
-						$result[$wiki]['http429Ua'][$ua] = [
-							'requests' => 0,
-							'ips' => [],
-						];
-					}
-
-					$result[$wiki]['http429Ua'][$ua]['requests']++;
-					$result[$wiki]['http429Ua'][$ua]['ips'][$parsed['ip']] = true;
-
-					if ( count( $result[$wiki]['recentHttp429Lines'] ) < self::MAX_RECENT_HTTP_429_LINES ) {
-						$result[$wiki]['recentHttp429Lines'][] = $formattedLine;
-					}
-				}
-
-				if ( $method === 'GET' && strtolower( $path ) === '/w/api.php' ) {
-					$apiAction = $this->extractApiAction( $parsed['url'] );
-					$apiOperation = $this->extractApiOperation( $parsed['url'] );
-					$result[$wiki]['apiGetRequests']++;
-					$result[$wiki]['apiGetIps'][$parsed['ip']] = true;
-					$result[$wiki]['apiGetIpRequestCounts'][$parsed['ip']] =
-						( $result[$wiki]['apiGetIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
-					$result[$wiki]['apiGetIpActions'][$parsed['ip']][$apiAction] =
-						( $result[$wiki]['apiGetIpActions'][$parsed['ip']][$apiAction] ?? 0 ) + 1;
-					$result[$wiki]['apiGetIpOperations'][$parsed['ip']][$apiOperation] =
-						( $result[$wiki]['apiGetIpOperations'][$parsed['ip']][$apiOperation] ?? 0 ) + 1;
-
-					if ( !isset( $result[$wiki]['apiGetActions'][$apiAction] ) ) {
-						$result[$wiki]['apiGetActions'][$apiAction] = [
-							'requests' => 0,
-							'ips' => [],
-						];
-					}
-
-					$result[$wiki]['apiGetActions'][$apiAction]['requests']++;
-					$result[$wiki]['apiGetActions'][$apiAction]['ips'][$parsed['ip']] = true;
-
-					if ( !isset( $result[$wiki]['apiGetOperations'][$apiOperation] ) ) {
-						$result[$wiki]['apiGetOperations'][$apiOperation] = [
-							'requests' => 0,
-							'ips' => [],
-						];
-					}
-
-					$result[$wiki]['apiGetOperations'][$apiOperation]['requests']++;
-					$result[$wiki]['apiGetOperations'][$apiOperation]['ips'][$parsed['ip']] = true;
-
-					if ( count( $result[$wiki]['recentApiGetLines'] ) < self::MAX_RECENT_API_GET_LINES ) {
-						$result[$wiki]['recentApiGetLines'][] = $formattedLine;
-					}
-				}
-
-				if ( $method === 'POST' && strtolower( $path ) === '/w/api.php' ) {
-					$result[$wiki]['apiPostRequests']++;
-					$result[$wiki]['apiPostIps'][$parsed['ip']] = true;
-
-					if ( !isset( $result[$wiki]['apiPostUa'][$ua] ) ) {
-						$result[$wiki]['apiPostUa'][$ua] = [
-							'requests' => 0,
-							'ips' => [],
-							'lines' => [],
-						];
-					}
-
-					$result[$wiki]['apiPostUa'][$ua]['requests']++;
-					$result[$wiki]['apiPostUa'][$ua]['ips'][$parsed['ip']] = true;
-
-					if ( count( $result[$wiki]['apiPostUa'][$ua]['lines'] ) < self::MAX_UA_LINES ) {
-						$result[$wiki]['apiPostUa'][$ua]['lines'][] = $formattedLine;
-					}
-
-					if ( count( $result[$wiki]['recentApiPostLines'] ) < self::MAX_RECENT_DYNAMIC_LINES ) {
-						$result[$wiki]['recentApiPostLines'][] = $formattedLine;
-					}
-				}
-
-				$class = $this->classifyRequest( $parsed['url'] );
-
-				if ( $class['suspicious'] ) {
-					$result[$wiki]['suspiciousRequests']++;
-					$result[$wiki]['suspiciousIps'][$parsed['ip']] = true;
-
-					if ( count( $result[$wiki]['recentSuspiciousLines'] ) < self::MAX_RECENT_SUSPICIOUS_LINES ) {
-						$result[$wiki]['recentSuspiciousLines'][] = $formattedLine;
-					}
-				}
-
-				if ( $class['scanType'] !== null ) {
-					$scanType = $class['scanType'];
-					$result[$wiki]['securityScanRequests']++;
-					$result[$wiki]['securityScanIps'][$parsed['ip']] = true;
-					$result[$wiki]['securityScanIpRequestCounts'][$parsed['ip']] =
-						( $result[$wiki]['securityScanIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
-					$result[$wiki]['securityScanIpTypes'][$parsed['ip']][$scanType] =
-						( $result[$wiki]['securityScanIpTypes'][$parsed['ip']][$scanType] ?? 0 ) + 1;
-					$result[$wiki]['securityScanTypes'][$scanType] =
-						( $result[$wiki]['securityScanTypes'][$scanType] ?? 0 ) + 1;
-					$result[$wiki]['securityScanTypeIps'][$scanType][$parsed['ip']] = true;
-
-					if ( count( $result[$wiki]['securityScanIpLines'][$parsed['ip']] ?? [] ) < self::MAX_SECURITY_SCAN_LINES ) {
-						$result[$wiki]['securityScanIpLines'][$parsed['ip']][] = $formattedLine;
-					}
-
-					if ( count( $result[$wiki]['recentSecurityScanLines'] ) < self::MAX_SECURITY_SCAN_LINES ) {
-						$result[$wiki]['recentSecurityScanLines'][] = $formattedLine;
-					}
-				}
-
-				if ( !$class['pageLike'] ) {
-					continue;
-				}
-
-				$result[$wiki]['pageRequests']++;
-
-				if ( $class['ordinary'] && $method === 'HEAD' && !$isFastRejected ) {
-					$result[$wiki]['ordinaryHeadRequests']++;
-					$result[$wiki]['ordinaryHeadIps'][$parsed['ip']] = true;
-					$result[$wiki]['ordinaryHeadIpRequestCounts'][$parsed['ip']] =
-						( $result[$wiki]['ordinaryHeadIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
-					$result[$wiki]['ordinaryHeadIpSecondCounts'][$parsed['ip']][$second] =
-						( $result[$wiki]['ordinaryHeadIpSecondCounts'][$parsed['ip']][$second] ?? 0 ) + 1;
-					$result[$wiki]['ordinaryHeadSecondCounts'][$second] =
-						( $result[$wiki]['ordinaryHeadSecondCounts'][$second] ?? 0 ) + 1;
-					$result[$wiki]['ordinaryHeadSecondIps'][$second][$parsed['ip']] = true;
-
-					if ( !isset( $result[$wiki]['ordinaryHeadUa'][$ua] ) ) {
-						$result[$wiki]['ordinaryHeadUa'][$ua] = [
-							'requests' => 0,
-							'ips' => [],
-						];
-					}
-
-					$result[$wiki]['ordinaryHeadUa'][$ua]['requests']++;
-					$result[$wiki]['ordinaryHeadUa'][$ua]['ips'][$parsed['ip']] = true;
-
-					if ( count( $result[$wiki]['recentOrdinaryHeadLines'] ) < self::MAX_RECENT_ORDINARY_LINES ) {
-						$result[$wiki]['recentOrdinaryHeadLines'][] = $formattedLine;
-					}
-				}
-
-				if ( $class['ordinary'] && $method === 'GET' && !$isFastRejected ) {
-					$result[$wiki]['ordinaryPageRequests']++;
-					$result[$wiki]['ordinaryPageIps'][$parsed['ip']] = true;
-					$result[$wiki]['ordinaryPageIpRequestCounts'][$parsed['ip']] =
-						( $result[$wiki]['ordinaryPageIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
-					$result[$wiki]['ordinaryPageIpSecondCounts'][$parsed['ip']][$second] =
-						( $result[$wiki]['ordinaryPageIpSecondCounts'][$parsed['ip']][$second] ?? 0 ) + 1;
-
-					$result[$wiki]['ordinaryPageSecondCounts'][$second] =
-						( $result[$wiki]['ordinaryPageSecondCounts'][$second] ?? 0 ) + 1;
-					$result[$wiki]['ordinaryPageSecondIps'][$second][$parsed['ip']] = true;
-
-					$uaRefKey = sha1( $ua . "\n" . $safeReferrer );
-
-					if ( !isset( $result[$wiki]['ordinaryPageUaRefGroups'][$uaRefKey] ) ) {
-						$result[$wiki]['ordinaryPageUaRefGroups'][$uaRefKey] = [
-							'ua' => $ua,
-							'referrer' => $safeReferrer,
-							'requests' => 0,
-							'ips' => [],
-						];
-					}
-
-					$result[$wiki]['ordinaryPageUaRefGroups'][$uaRefKey]['requests']++;
-					$result[$wiki]['ordinaryPageUaRefGroups'][$uaRefKey]['ips'][$parsed['ip']] = true;
-
-					if ( $this->isSelfDeclaredBotUserAgent( $ua ) ) {
-						$result[$wiki]['ordinaryPageDeclaredBotRequests']++;
-						$result[$wiki]['ordinaryPageDeclaredBotIps'][$parsed['ip']] = true;
-
-						if ( !isset( $result[$wiki]['ordinaryPageDeclaredBotUa'][$ua] ) ) {
-							$result[$wiki]['ordinaryPageDeclaredBotUa'][$ua] = [
-								'requests' => 0,
-								'ips' => [],
-								'lines' => [],
-							];
-						}
-
-						$result[$wiki]['ordinaryPageDeclaredBotUa'][$ua]['requests']++;
-						$result[$wiki]['ordinaryPageDeclaredBotUa'][$ua]['ips'][$parsed['ip']] = true;
-
-						if (
-							count( $result[$wiki]['ordinaryPageDeclaredBotUa'][$ua]['lines'] ) < self::MAX_UA_LINES
-						) {
-							$result[$wiki]['ordinaryPageDeclaredBotUa'][$ua]['lines'][] = $formattedLine;
-						}
-					} else {
-						$result[$wiki]['ordinaryPageNonDeclaredBotRequests']++;
-						$result[$wiki]['ordinaryPageNonDeclaredBotIps'][$parsed['ip']] = true;
-						$result[$wiki]['ordinaryPageNonDeclaredBotIpRequestCounts'][$parsed['ip']] =
-							( $result[$wiki]['ordinaryPageNonDeclaredBotIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
-						$result[$wiki]['ordinaryPageNonDeclaredBotSecondCounts'][$second] =
-							( $result[$wiki]['ordinaryPageNonDeclaredBotSecondCounts'][$second] ?? 0 ) + 1;
-						$result[$wiki]['ordinaryPageNonDeclaredBotSecondIps'][$second][$parsed['ip']] = true;
-
-						if ( !isset( $result[$wiki]['ordinaryPageNonDeclaredBotUaRefGroups'][$uaRefKey] ) ) {
-							$result[$wiki]['ordinaryPageNonDeclaredBotUaRefGroups'][$uaRefKey] = [
-								'ua' => $ua,
-								'referrer' => $safeReferrer,
-								'requests' => 0,
-								'ips' => [],
-							];
-						}
-
-						$result[$wiki]['ordinaryPageNonDeclaredBotUaRefGroups'][$uaRefKey]['requests']++;
-						$result[$wiki]['ordinaryPageNonDeclaredBotUaRefGroups'][$uaRefKey]['ips'][$parsed['ip']] = true;
-
-						if (
-							count( $result[$wiki]['recentOrdinaryPageNonDeclaredBotLines'] ) < self::MAX_RECENT_ORDINARY_LINES
-						) {
-							$result[$wiki]['recentOrdinaryPageNonDeclaredBotLines'][] = $formattedLine;
-						}
-					}
-
-					if ( count( $result[$wiki]['recentOrdinaryPageLines'] ) < self::MAX_RECENT_ORDINARY_LINES ) {
-						$result[$wiki]['recentOrdinaryPageLines'][] = $formattedLine;
-					}
-
-					if ( $this->isConfirmedFileCacheHit( $wiki, $parsed, $path ) ) {
-						$result[$wiki]['ordinaryPageFileCacheConfirmedRequests']++;
-						$result[$wiki]['ordinaryPageFileCacheConfirmedIps'][$parsed['ip']] = true;
-					} else {
-						$result[$wiki]['ordinaryPageProtectionRecords'][] = [
-							'ip' => $parsed['ip'],
-							'second' => $second,
-							'ua' => $ua,
-							'referrer' => $safeReferrer,
-							'declaredBot' => $this->isSelfDeclaredBotUserAgent( $ua ),
-							'line' => $formattedLine,
-						];
-					}
-				}
-
-				if ( $class['dynamic'] && !$isFastRejected ) {
-					$result[$wiki]['dynamicRequests']++;
-					$result[$wiki]['dynamicIps'][$parsed['ip']] = true;
-
-					if ( !isset( $result[$wiki]['dynamicUrls'][$safeUrl] ) ) {
-						$result[$wiki]['dynamicUrls'][$safeUrl] = [
-							'count' => 0,
-							'ips' => [],
-						];
-					}
-
-					$result[$wiki]['dynamicUrls'][$safeUrl]['count']++;
-					$result[$wiki]['dynamicUrls'][$safeUrl]['ips'][$parsed['ip']] = true;
-
-					if ( count( $result[$wiki]['recentDynamicLines'] ) < self::MAX_RECENT_DYNAMIC_LINES ) {
-						$result[$wiki]['recentDynamicLines'][] = $formattedLine;
-					}
-				}
-
-				if ( !isset( $result[$wiki]['ua'][$ua] ) ) {
-					$result[$wiki]['ua'][$ua] = [
-						'requests' => 0,
-						'dynamic' => 0,
-						'suspicious' => 0,
-						'ips' => [],
-						'examples' => [],
 						'lines' => [],
 					];
 				}
 
-				$result[$wiki]['ua'][$ua]['requests']++;
-				$result[$wiki]['ua'][$ua]['ips'][$parsed['ip']] = true;
-
-				if ( $class['dynamic'] && !$isFastRejected ) {
-					$result[$wiki]['ua'][$ua]['dynamic']++;
-				}
-
-				if ( $class['suspicious'] ) {
-					$result[$wiki]['ua'][$ua]['suspicious']++;
-				}
+				$data['ordinaryPageDeclaredBotUa'][$ua]['requests']++;
+				$data['ordinaryPageDeclaredBotUa'][$ua]['ips'][$parsed['ip']] = true;
 
 				if (
-					( ( $class['dynamic'] && !$isFastRejected ) || $class['suspicious'] )
-					&& count( $result[$wiki]['ua'][$ua]['lines'] ) < self::MAX_UA_LINES
+					count( $data['ordinaryPageDeclaredBotUa'][$ua]['lines'] ) < self::MAX_UA_LINES
 				) {
-					$result[$wiki]['ua'][$ua]['lines'][] = $formattedLine;
+					$data['ordinaryPageDeclaredBotUa'][$ua]['lines'][] = $formattedLine;
+				}
+			} else {
+				$data['ordinaryPageNonDeclaredBotRequests']++;
+				$data['ordinaryPageNonDeclaredBotIps'][$parsed['ip']] = true;
+				$data['ordinaryPageNonDeclaredBotIpRequestCounts'][$parsed['ip']] =
+					( $data['ordinaryPageNonDeclaredBotIpRequestCounts'][$parsed['ip']] ?? 0 ) + 1;
+				$data['ordinaryPageNonDeclaredBotSecondCounts'][$second] =
+					( $data['ordinaryPageNonDeclaredBotSecondCounts'][$second] ?? 0 ) + 1;
+				$data['ordinaryPageNonDeclaredBotSecondIps'][$second][$parsed['ip']] = true;
+
+				if ( !isset( $data['ordinaryPageNonDeclaredBotUaRefGroups'][$uaRefKey] ) ) {
+					$data['ordinaryPageNonDeclaredBotUaRefGroups'][$uaRefKey] = [
+						'ua' => $ua,
+						'referrer' => $safeReferrer,
+						'requests' => 0,
+						'ips' => [],
+					];
 				}
 
+				$data['ordinaryPageNonDeclaredBotUaRefGroups'][$uaRefKey]['requests']++;
+				$data['ordinaryPageNonDeclaredBotUaRefGroups'][$uaRefKey]['ips'][$parsed['ip']] = true;
+
 				if (
-					$class['suspicious']
-					&& count( $result[$wiki]['ua'][$ua]['examples'] ) < 8
+					count( $data['recentOrdinaryPageNonDeclaredBotLines'] ) < self::MAX_RECENT_ORDINARY_LINES
 				) {
-					$result[$wiki]['ua'][$ua]['examples'][] = $safeUrl;
+					$data['recentOrdinaryPageNonDeclaredBotLines'][] = $formattedLine;
 				}
 			}
 
-			pclose( $handle );
+			if ( count( $data['recentOrdinaryPageLines'] ) < self::MAX_RECENT_ORDINARY_LINES ) {
+				$data['recentOrdinaryPageLines'][] = $formattedLine;
+			}
+
+			if ( $this->isConfirmedFileCacheHit( $wiki, $parsed, $path ) ) {
+				$data['ordinaryPageFileCacheConfirmedRequests']++;
+				$data['ordinaryPageFileCacheConfirmedIps'][$parsed['ip']] = true;
+			} else {
+				$data['ordinaryPageProtectionRecords'][] = [
+					'ip' => $parsed['ip'],
+					'second' => $second,
+					'ua' => $ua,
+					'referrer' => $safeReferrer,
+					'declaredBot' => $this->isSelfDeclaredBotUserAgent( $ua ),
+					'line' => $formattedLine,
+				];
+			}
 		}
 
-		return $result;
+		if ( $class['dynamic'] && !$isFastRejected ) {
+			$data['dynamicRequests']++;
+			$data['dynamicIps'][$parsed['ip']] = true;
+
+			if ( !isset( $data['dynamicUrls'][$safeUrl] ) ) {
+				$data['dynamicUrls'][$safeUrl] = [
+					'count' => 0,
+					'ips' => [],
+				];
+			}
+
+			$data['dynamicUrls'][$safeUrl]['count']++;
+			$data['dynamicUrls'][$safeUrl]['ips'][$parsed['ip']] = true;
+
+			if ( count( $data['recentDynamicLines'] ) < self::MAX_RECENT_DYNAMIC_LINES ) {
+				$data['recentDynamicLines'][] = $formattedLine;
+			}
+		}
+
+		if ( !isset( $data['ua'][$ua] ) ) {
+			$data['ua'][$ua] = [
+				'requests' => 0,
+				'dynamic' => 0,
+				'suspicious' => 0,
+				'ips' => [],
+				'examples' => [],
+				'lines' => [],
+			];
+		}
+
+		$data['ua'][$ua]['requests']++;
+		$data['ua'][$ua]['ips'][$parsed['ip']] = true;
+
+		if ( $class['dynamic'] && !$isFastRejected ) {
+			$data['ua'][$ua]['dynamic']++;
+		}
+
+		if ( $class['suspicious'] ) {
+			$data['ua'][$ua]['suspicious']++;
+		}
+
+		if (
+			( ( $class['dynamic'] && !$isFastRejected ) || $class['suspicious'] )
+			&& count( $data['ua'][$ua]['lines'] ) < self::MAX_UA_LINES
+		) {
+			$data['ua'][$ua]['lines'][] = $formattedLine;
+		}
+
+		if (
+			$class['suspicious']
+			&& count( $data['ua'][$ua]['examples'] ) < 8
+		) {
+			$data['ua'][$ua]['examples'][] = $safeUrl;
+		}
 	}
 
 	private function isConfirmedFileCacheHit( string $wiki, array $parsed, string $path ): bool {
@@ -1915,7 +1980,196 @@ class ServerHealthMail extends Maintenance {
 		return $data;
 	}
 
+	/**
+	 * Correlation is observational only. A missing, unreadable or ambiguous
+	 * source cannot authorize an exclusion.
+	 */
+	private function loadTechnicalApiEvidence(): array {
+		$markers = $this->readEvidenceFile(
+			'/home/users/webmaster/files/wikidebates-technical-api-log/technical-api.log', true
+		);
+		$apache = $this->readEvidenceFile( '/var/log/wikidebates-correlation/access.log', false );
+		$fpm = $this->readEvidenceFile( '/var/log/php8.4-fpm-webmaster-access.log', false );
+		if ( $markers === null || $apache === null || $fpm === null ) {
+			return [];
+		}
+		return $this->projectTechnicalApiEvidence( $markers, $apache, $fpm, time() );
+	}
+
+	private function readEvidenceFile( string $path, bool $private ): ?array {
+		$limit = 16 * 1024 * 1024;
+		clearstatcache( true, $path );
+		if ( realpath( $path ) !== $path || !is_readable( $path ) ) {
+			return null;
+		}
+		$fp = @fopen( $path, 'rb' );
+		if ( !$fp ) {
+			return null;
+		}
+		try {
+			$stat = fstat( $fp );
+			$named = @lstat( $path );
+			if ( !$stat || !$named || $stat['ino'] !== $named['ino'] || $stat['dev'] !== $named['dev']
+				|| ( $stat['mode'] & 0170000 ) !== 0100000
+				|| ( $stat['mode'] & 0022 ) !== 0
+			) {
+				return null;
+			}
+			if ( $private ) {
+				$parent = @lstat( dirname( $path ) );
+				if ( !function_exists( 'posix_geteuid' ) || posix_geteuid() === 0 || !$parent
+					|| $stat['uid'] !== posix_geteuid() || $parent['uid'] !== $stat['uid']
+					|| ( $stat['mode'] & 0777 ) !== 0600 || ( $parent['mode'] & 0170777 ) !== 0040700
+					|| $stat['size'] > $limit
+				) {
+					return null;
+				}
+			} elseif ( $stat['uid'] !== 0 ) {
+				return null;
+			}
+			$offset = max( 0, $stat['size'] - $limit );
+			if ( fseek( $fp, $offset ) !== 0 ) {
+				return null;
+			}
+			$contents = stream_get_contents( $fp, $stat['size'] - $offset );
+			clearstatcache( true, $path );
+			$after = @lstat( $path );
+			if ( $contents === false || !$after || $after['ino'] !== $stat['ino']
+				|| $after['dev'] !== $stat['dev'] || $after['size'] < $stat['size']
+				|| strlen( $contents ) !== $stat['size'] - $offset
+			) {
+				return null;
+			}
+			if ( $private && $contents !== '' && !str_ends_with( $contents, "\n" ) ) {
+				return null;
+			}
+			$lines = explode( "\n", $contents );
+			if ( $offset > 0 ) {
+				array_shift( $lines );
+			}
+			// A partial trailing row is never evidence.
+			array_pop( $lines );
+			return $lines;
+		} finally {
+			fclose( $fp );
+		}
+	}
+
+	private function projectTechnicalApiEvidence( array $markers, array $apache, array $fpm, int $now ): array {
+		$byId = [];
+		foreach ( $markers as $line ) {
+			if ( !preg_match( '/\Av1 ([0-9]{10}) ([A-Za-z0-9_@-]{16,128}) (FR|EN|DE|ES|IT|PT|DEV|FARM) account-session\z/D', $line, $m )
+				|| isset( $byId[$m[2]] ) || (int)$m[1] > $now + 3
+			) {
+				return [];
+			}
+			$byId[$m[2]] = [ 'time' => (int)$m[1], 'wiki' => $m[3] ];
+		}
+		$aRows = [];
+		$fRows = [];
+		$aSeen = [];
+		$fSeen = [];
+		$apachePattern = <<<'REGEX'
+/\A([A-Za-z0-9_@-]{16,128}) ([0-9]{15,17}) ([0-9]{15,17}) (\S+) (\S+) (\S+) ([A-Z]+) ([0-9]{3}) "((?:[^"\\]|\\.)*)"(?: "(?:wd-route-v1:[^"]+|-)"(?: "(?:wd-auth-v1:[^"]+|-)")?)?\z/D
+REGEX;
+		foreach ( $apache as $line ) {
+			$id = explode( ' ', $line, 2 )[0];
+			if ( !isset( $byId[$id] ) ) {
+				continue;
+			}
+			$aSeen[$id] = ( $aSeen[$id] ?? 0 ) + 1;
+			if ( preg_match( $apachePattern, $line, $m ) ) {
+				$aRows[$id] = $m;
+			}
+		}
+		$fpmPattern = <<<'REGEX'
+/\A([0-9]{2}\/[A-Za-z]{3}\/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}) (\S+) "([A-Z]+) ([^"]*)" ([0-9]{3}) ([0-9]{1,12}(?:\.[0-9]{1,6})?)ms [0-9]+KB (.+)\z/D
+REGEX;
+		foreach ( $fpm as $line ) {
+			// Count malformed rows bearing the same ID as contradictions too.
+			if ( !preg_match( '/\A[^ ]+ [+-][0-9]{4} ([A-Za-z0-9_@-]{16,128})\|[^ ]* /D', $line, $idMatch ) ) {
+				continue;
+			}
+			$id = $idMatch[1];
+			if ( !isset( $byId[$id] ) ) {
+				continue;
+			}
+			$fSeen[$id] = ( $fSeen[$id] ?? 0 ) + 1;
+			if ( preg_match( $fpmPattern, $line, $m )
+				&& preg_match( '/\A' . preg_quote( $id, '/' ) . '\|([0-9]+(?:\.[0-9]+)?)\z/D', $m[2], $cpu )
+			) {
+				$fRows[$id] = [ $m, (float)$cpu[1] ];
+			}
+		}
+		$result = [];
+		foreach ( $byId as $id => $marker ) {
+			if ( ( $aSeen[$id] ?? 0 ) !== 1 || ( $fSeen[$id] ?? 0 ) !== 1
+				|| !isset( $aRows[$id], $fRows[$id] ) || !in_array( $marker['wiki'], [ 'FR', 'EN' ], true )
+			) {
+				continue;
+			}
+			$a = $aRows[$id];
+			[ $f, $cpuPercent ] = $fRows[$id];
+			$start = intdiv( (int)$a[2], 1000000 );
+			$end = intdiv( (int)$a[3], 1000000 );
+			$ft = DateTimeImmutable::createFromFormat( '!d/M/Y:H:i:s O', $f[1] );
+			if ( !$ft || $ft->format( 'd/M/Y:H:i:s O' ) !== $f[1]
+				|| $a[4] !== strtolower( $marker['wiki'] ) . '.wikidebates.org'
+				|| $a[7] !== 'POST' || $f[3] !== 'POST' || $a[8] !== $f[5]
+				|| $f[7] !== '/home/users/webmaster/www/farm.wikidebates.org/w/api.php'
+				|| parse_url( $f[4], PHP_URL_PATH ) !== '/w/api.php'
+				|| (int)$a[3] < (int)$a[2] || $end > $now + 3
+				|| $marker['time'] < $start || $marker['time'] > $end
+				|| $marker['time'] > $ft->getTimestamp() || abs( $end - $ft->getTimestamp() ) > 3
+				|| !is_finite( $cpuPercent ) || $cpuPercent > 10000
+			) {
+				continue;
+			}
+			$cpu = (float)$f[6] * $cpuPercent * 10;
+			if ( !is_finite( $cpu ) || $cpu > 1000000000000 ) {
+				continue;
+			}
+			$result[$id] = [
+				'wiki' => $marker['wiki'], 'start' => $start, 'ip' => $a[5],
+				'ua' => $a[9], 'status' => $a[8], 'cpu' => (int)round( $cpu ),
+			];
+		}
+		return $result;
+	}
+
+	private function confirmedTechnicalPost( string $wiki, array $parsed, array $evidence ): ?int {
+		$row = $evidence[$parsed['requestId'] ?? ''] ?? null;
+		if ( $row === null || $parsed['method'] !== 'POST'
+			|| parse_url( $parsed['url'], PHP_URL_PATH ) !== '/w/api.php'
+			|| $row['wiki'] !== $wiki || $row['start'] !== $parsed['time']->getTimestamp()
+			|| $row['status'] !== $parsed['status'] || $row['ip'] !== $parsed['ip'] || $row['ua'] !== $parsed['ua']
+		) {
+			return null;
+		}
+		return $row['cpu'];
+	}
+
+	private function isClaimedTechnicalPost( array $parsed ): bool {
+		return $parsed['method'] === 'POST' && parse_url( $parsed['url'], PHP_URL_PATH ) === '/w/api.php'
+			&& ( stripos( $parsed['ua'], 'wikidebia' ) !== false || stripos( $parsed['ua'], 'pywikibot' ) !== false );
+	}
+
 	private function parseLogLine( string $line ): ?array {
+		// Only the explicitly server-generated, final combined-log field
+		// is accepted as correlation evidence (never a header or UA token).
+		$pattern = <<<'REGEX'
+/\A(\S+) \S+ \S+ \[([^\]]+)\] "([A-Z]+) (\S+) HTTP\/[0-9.]+" ([0-9]{3}) ([0-9]+|-) "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)" "wd-id-v1:([A-Za-z0-9_@-]{16,128})"\z/D
+REGEX;
+		if ( preg_match( $pattern, rtrim( $line, "\r\n" ), $tagged ) ) {
+			$time = DateTimeImmutable::createFromFormat( '!d/M/Y:H:i:s O', $tagged[2] );
+			if ( $time && $time->format( 'd/M/Y:H:i:s O' ) === $tagged[2] ) {
+				return [
+					'ip' => $tagged[1], 'time' => $time, 'method' => $tagged[3],
+					'url' => $tagged[4], 'status' => $tagged[5], 'bytes' => $tagged[6],
+					'referrer' => $tagged[7], 'ua' => $tagged[8], 'requestId' => $tagged[9],
+				];
+			}
+		}
 		$parts = explode( '"', rtrim( $line ) );
 
 		if ( count( $parts ) < 6 ) {
@@ -2777,6 +3031,7 @@ class ServerHealthMail extends Maintenance {
 			: self::DECLARED_BOT_ORDINARY_REQUEST_THRESHOLD_WITHOUT_PRESSURE;
 
 		foreach ( $logs as $wiki => $data ) {
+			$data = $data['crawlTraffic'] ?? $data;
 			foreach ( $this->detectSecurityIpIssues( $wiki, $data, $serverPressure ) as $securityIssue ) {
 				$issues[] = $securityIssue;
 			}
@@ -3757,7 +4012,8 @@ class ServerHealthMail extends Maintenance {
 		arsort( $traffic, SORT_NUMERIC );
 
 		foreach ( $traffic as $wiki => $rawCount ) {
-			$data = $logs[$wiki];
+			$real = $logs[$wiki];
+			$data = $real['legacyTraffic'] ?? $real;
 			$body .= "$wiki : {$data['totalRequests']} requêtes analysées";
 			$body .= " | brutes=$rawCount";
 			$body .= " | internes ignorées={$data['internalRequests']}";
@@ -3790,6 +4046,7 @@ class ServerHealthMail extends Maintenance {
 			$body .= " | GET API={$data['apiGetRequests']}";
 			$body .= " | POST API={$data['apiPostRequests']}";
 			$body .= " | très suspectes={$data['suspiciousRequests']}\n";
+			$body .= "$wiki — trafic réel : dynamiques={$real['dynamicTotalRequests']} ; POST API={$real['apiPostTotalRequests']} ; POST internes confirmés={$real['confirmedInternalApiPostRequests']} ; dynamiques externes ou indéterminées={$real['externalDynamicRequests']} ; HTTP 500={$real['http500TotalRequests']}\n";
 		}
 
 		$body .= "\n";
@@ -3810,7 +4067,8 @@ class ServerHealthMail extends Maintenance {
 				continue;
 			}
 
-			$data = $logs[$wiki];
+			$real = $logs[$wiki];
+			$data = $real['legacyTraffic'] ?? $real;
 
 			$body .= "### $wiki ###\n\n";
 			$body .= "Requêtes brutes : {$data['rawTotalRequests']}\n";
@@ -3871,10 +4129,17 @@ class ServerHealthMail extends Maintenance {
 			$body .= 'IP distinctes sur requêtes très suspectes : ';
 			$body .= count( $data['suspiciousIps'] ) . "\n\n";
 
-			$body .= $this->buildAllTrafficDiagnostics( $data );
+			$body .= "Trafic réel (sans exclusion UA/IP) : {$real['rawTotalRequests']}\n";
+			$body .= "Dynamiques totales : {$real['dynamicTotalRequests']} ; externes ou indéterminées : {$real['externalDynamicRequests']}\n";
+			$body .= "API GET totaux : {$real['apiGetTotalRequests']} ; POST totaux : {$real['apiPostTotalRequests']} ; POST externes ou indéterminés : {$real['externalApiPostRequests']}\n";
+			$body .= "POST internes confirmés : {$real['confirmedInternalApiPostRequests']} ; UA revendiqués (non probants) : {$real['claimedInternalApiPostRequests']}\n";
+			$body .= "HTTP 500 réels : {$real['http500TotalRequests']} ; POST internes confirmés HTTP 500 : {$real['confirmedInternalApiPostHttp500']}\n";
+			$body .= "CPU estimé des POST internes confirmés (microsecondes) : {$real['confirmedInternalApiPostCpuUsec']}\n";
+			$body .= "Très suspectes externes ou indéterminées : {$real['externalSuspiciousRequests']}\n";
+			$body .= $this->buildAllTrafficDiagnostics( $real );
 			$body .= $this->buildFastRejectDiagnostics( $data );
 			$body .= $this->buildHttp429Diagnostics( $data );
-			$body .= $this->buildTopUserAgents( $data );
+			$body .= $this->buildTopUserAgents( $real['crawlTraffic'] ?? $real );
 			$body .= $this->buildTopDynamicUrls( $data );
 			$body .= $this->buildRelevantLogLines( $data );
 		}
@@ -4996,7 +5261,8 @@ class ServerHealthMail extends Maintenance {
 		arsort( $traffic, SORT_NUMERIC );
 
 		foreach ( $traffic as $wiki => $rawCount ) {
-			$data = $logs[$wiki];
+			$real = $logs[$wiki];
+			$data = $real['legacyTraffic'] ?? $real;
 			$body .= "$wiki : {$data['totalRequests']} analysées";
 			$body .= " | brutes=$rawCount";
 			$body .= " | internes ignorées={$data['internalRequests']}";
@@ -5014,6 +5280,7 @@ class ServerHealthMail extends Maintenance {
 			$body .= " | rejets 418={$data['fastRejectedRequests']}";
 			$body .= " | HTTP 429={$data['http429Requests']}";
 			$body .= " | GET API={$data['apiGetRequests']}\n";
+			$body .= "$wiki — trafic réel : dynamiques={$real['dynamicTotalRequests']} ; POST API={$real['apiPostTotalRequests']} ; POST internes confirmés={$real['confirmedInternalApiPostRequests']} ; dynamiques externes ou indéterminées={$real['externalDynamicRequests']} ; HTTP 500={$real['http500TotalRequests']}\n";
 		}
 
 		return $body;
