@@ -90,60 +90,35 @@ def git_tree_sha(entries):
 	return hashlib.sha1(f"tree {len(raw)}\0".encode("ascii") + raw, usedforsecurity=False).hexdigest()
 
 
-def expected_gitlinks_tree(get_tree, base_tree, replacements):
-	"""Prove the whole tree for one to three distinct existing gitlinks.
-
-	Replacements are ordered pairs, not a dict: duplicate paths must be
-	rejected, not silently overwritten. Shared ancestors are reconstructed
-	once. The result proves Git identity only; it is not CI or merge authority.
-	"""
+def expected_gitlink_tree(get_tree, base_tree, path, head):
+	"""Prove the whole tree after replacing exactly one existing gitlink."""
 	if (type(base_tree) is not str or not SHA.fullmatch(base_tree)
-			or type(replacements) not in (list, tuple) or not 1 <= len(replacements) <= 3):
-		raise ValueError("Invalid gitlink replacements")
-	targets = {}
-	for pair in replacements:
-		if type(pair) not in (list, tuple) or len(pair) != 2:
-			raise ValueError("Invalid gitlink replacement pair")
-		path, head = pair
-		if type(path) is not str or type(head) is not str or not SHA.fullmatch(head):
-			raise ValueError("Invalid gitlink replacement")
-		parts = tuple(path.split("/"))
-		if any(not part or part in (".", "..") or "\0" in part for part in parts):
-			raise ValueError("Invalid gitlink path")
-		if any(parts[:len(other)] == other or other[:len(parts)] == parts for other in targets):
-			raise ValueError("Duplicate or overlapping gitlink path")
-		targets[parts] = head
+			or type(head) is not str or not SHA.fullmatch(head) or type(path) is not str):
+		raise ValueError("Invalid gitlink replacement")
+	parts = path.split("/")
+	if any(not part or part in (".", "..") or "\0" in part for part in parts):
+		raise ValueError("Invalid gitlink path")
 
-	def replace(tree, pending):
+	def replace(tree, depth):
 		data = get_tree(tree)
 		if (not isinstance(data, dict) or data.get("sha") != tree or data.get("truncated") is not False
 				or type(data.get("tree")) is not list or git_tree_sha(data["tree"]) != tree):
 			raise ValueError("Incomplete or unverified Git tree")
 		entries = [dict(entry) for entry in data["tree"]]
-		by_name = {entry["path"]: entry for entry in entries}
-		groups = {}
-		for parts, head in pending.items():
-			groups.setdefault(parts[0], {})[parts[1:]] = head
-		for name, group in groups.items():
-			entry = by_name.get(name)
-			if entry is None:
-				raise ValueError("Missing gitlink path")
-			if () in group:
-				if entry["mode"] != "160000" or entry["type"] != "commit":
-					raise ValueError("Not an existing gitlink")
-				entry["sha"] = group[()]
-			else:
-				if entry["mode"] != "040000" or entry["type"] != "tree":
-					raise ValueError("Not an existing gitlink directory")
-				entry["sha"] = replace(entry["sha"], group)
+		entry = next((entry for entry in entries if entry["path"] == parts[depth]), None)
+		if entry is None:
+			raise ValueError("Missing gitlink path")
+		if depth == len(parts) - 1:
+			if entry["mode"] != "160000" or entry["type"] != "commit":
+				raise ValueError("Not an existing gitlink")
+			entry["sha"] = head
+		else:
+			if entry["mode"] != "040000" or entry["type"] != "tree":
+				raise ValueError("Not an existing gitlink directory")
+			entry["sha"] = replace(entry["sha"], depth + 1)
 		return git_tree_sha(entries)
 
-	return replace(base_tree, targets)
-
-
-def expected_gitlink_tree(get_tree, base_tree, path, head):
-	"""Single-pin compatibility entry point; no change to CI authority."""
-	return expected_gitlinks_tree(get_tree, base_tree, [(path, head)])
+	return replace(base_tree, 0)
 
 
 def timestamp(value):
@@ -292,7 +267,7 @@ def choose_entry(entries, now, eligible):
 
 
 def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, superseded,
-		*, ordinary=(), farm_coordinator=None, peers=()):
+		*, ordinary, farm_coordinator, peers=()):
 	"""One release slot per pass across all configured participants.
 
 	The queue is reconstructed from durable GitHub PRs. Before admitting the
@@ -301,9 +276,8 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 	Ordinary PRs share admission but keep their existing merge policy.
 	"""
 	entries, obsolete = [], []
-	if farm_coordinator is not None:
-		require_distinct_farm_heads([*ordinary, *(pr for groups in managed.values()
-			for candidates in groups.values() for pr in candidates)])
+	require_distinct_farm_heads([*ordinary, *(pr for groups in managed.values()
+		for candidates in groups.values() for pr in candidates)])
 	for coordinator in coordinators:
 		old = managed[coordinator.component.slug]
 		sources = {pr["number"]: pr for pr in coordinator.open_prs(coordinator.repo)}
@@ -317,10 +291,9 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 			entries.append(queue_entry(coordinator, source, candidates, farm_base, identity, now,
 				coordinator.queue_reservation))
 
-	if farm_coordinator is not None:
-		for pr in ordinary:
-			if farm_coordinator.ordinary_queue_allowed(pr, farm_base):
-				entries.append(ordinary_entry(farm_coordinator, pr, now, farm_coordinator.queue_reservation))
+	for pr in ordinary:
+		if farm_coordinator.ordinary_queue_allowed(pr, farm_base):
+			entries.append(ordinary_entry(farm_coordinator, pr, now, farm_coordinator.queue_reservation))
 
 	reasons, discarded = {}, set()
 
@@ -350,12 +323,11 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 		key = entry.key()
 		if key not in discarded and entry.candidates:
 			entry.coordinator.defer_queue(entry, farm_base, reasons.get(key, "Waiting for the coordinated delivery slot"))
-	if farm_coordinator is not None:
-		for pr in ordinary:
-			if owner is not None and owner.ordinary and owner.source["number"] == pr["number"]:
-				continue
-			farm_coordinator.defer_ordinary(pr, farm_base,
-				reasons.get(("farm", pr["number"]), "Waiting for the shared delivery slot"))
+	for pr in ordinary:
+		if owner is not None and owner.ordinary and owner.source["number"] == pr["number"]:
+			continue
+		farm_coordinator.defer_ordinary(pr, farm_base,
+			reasons.get(("farm", pr["number"]), "Waiting for the shared delivery slot"))
 	if owner is not None:
 		if owner.ordinary:
 			# An ordinary PR is never automatically merged except through the
