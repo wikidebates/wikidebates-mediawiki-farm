@@ -363,10 +363,10 @@ class Coordinator:
 		self.status(repo, pr["head"]["sha"], context, state, reason, target)
 		# GitHub can evaluate a synthetic merge commit rather than the PR head.
 		# Never put success on an unverified synthetic commit.
+		if not merge or merge == pr["head"]["sha"]:
+			merge = pr.get("merge_commit_sha") if state != "success" and pr["state"] == "open" else None
 		if merge and merge != pr["head"]["sha"]:
 			self.status(repo, merge, context, state, reason, target)
-		elif state != "success" and pr["state"] == "open" and pr.get("merge_commit_sha"):
-			self.status(repo, pr["merge_commit_sha"], context, state, reason, target)
 
 	def expected_candidate_tree(self, base, head):
 		# Recompute the exact single-gitlink replacement from immutable Git
@@ -816,8 +816,7 @@ class Coordinator:
 			else:
 				self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
 			live = self.pr(FARM, pr["number"])
-			if (self.main(FARM) != base or live["state"] != "open" or live["head"]["sha"] != pr["head"]["sha"]
-					or live.get("merge_commit_sha") != merge or (patch_release and live.get("draft"))
+			if (self.main(FARM) != base or live.get("merge_commit_sha") != merge
 					or not self.ordinary_queue_allowed(live, base) or not self.same_ordinary_snapshot(pr, live)):
 				raise Blocked("Farm PR or main changed")
 			self.gate(FARM, pr, FARM_GATE, "success",

@@ -365,10 +365,15 @@ No previous successful check is transferred to a new tree.
 The experimental combined-candidate planner, draft storage, review and manual
 preview were never enabled for delivery. They have been removed as part of
 [#992](https://github.com/wikidebates/wikidebates-mediawiki-farm/issues/992).
-The coordinator still admits one owner per pass. The immutable Git tree proof
-(including the single-pin interface), exact CI provenance, reservations and
+The coordinator still admits one owner per pass. The immutable single-pin Git tree proof, exact CI provenance, reservations and
 protected merge policy remain unchanged. The reserved branch prefix is still
 excluded from ordinary admission.
 
 The historical design and test evidence remain in Git history. Do not dispatch
 the former batch preview option; manual dispatch is normal reconciliation.
+
+The remaining multi-pin helper and the unused scheduler entry without a Farm
+inventory have also been retired. Every managed component candidate proves
+exactly one changed gitlink by rebuilding the verified Git tree along that path; the shared
+scheduler always checks the complete Farm commit inventory for aliases.
+No gate is repeated when the head and merge reference are identical.

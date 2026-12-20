@@ -222,6 +222,31 @@ class PolicyTests(unittest.TestCase):
 			write.assert_called_once_with(dc.CORE, f"/statuses/{H}",
 				{"context": dc.CORE_GATE, "state": "success", "description": "verified"})
 
+	def test_gate_does_not_repeat_status_for_same_commit(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM)
+		farm["merge_commit_sha"] = H
+		with patch.object(c, "status") as status:
+			for state in ("pending", "success"):
+				for merge in (None, H):
+					with self.subTest(state=state, merge=merge):
+						status.reset_mock()
+						c.gate(dc.FARM, farm, dc.FARM_GATE, state, "fixture", merge=merge)
+						status.assert_called_once_with(dc.FARM, H, dc.FARM_GATE, state, "fixture", None)
+
+	def test_gate_holds_distinct_merge_but_never_grants_unverified_merge(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM)
+		with patch.object(c, "status") as status:
+			c.gate(dc.FARM, farm, dc.FARM_GATE, "pending", "fixture")
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H, M])
+			status.reset_mock()
+			c.gate(dc.FARM, farm, dc.FARM_GATE, "success", "fixture")
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H])
+			status.reset_mock()
+			c.gate(dc.FARM, farm, dc.FARM_GATE, "success", "fixture", merge=M)
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H, M])
+
 	def test_component_registry_and_modes_are_allowlisted(self):
 		self.assertEqual(len(dc.COMPONENTS), 9)
 		self.assertEqual(dc.component_modes(""), {})
