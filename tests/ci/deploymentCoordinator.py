@@ -103,15 +103,10 @@ COMPONENTS = {
 def component_modes(raw):
 	modes = json.loads(raw or "{}")
 	if not isinstance(modes, dict) or any(
-		(slug not in COMPONENTS and slug != "veforall") or slug == "core" or mode not in ("pilot", "active")
+		slug not in COMPONENTS or slug == "core" or mode not in ("pilot", "active")
 		for slug, mode in modes.items()
 	):
 		raise ValueError("Invalid DEPLOYMENT_COMPONENTS: use known non-Core slugs and pilot/active")
-	# Old repository variables may still mention the retired standalone editor.
-	# Accept only its previously valid modes, then exclude it from coordination.
-	if "veforall" in modes:
-		print("Ignoring retired veforall component; remove it from DEPLOYMENT_COMPONENTS", file=sys.stderr)
-		del modes["veforall"]
 	return modes
 
 
@@ -807,24 +802,23 @@ class Coordinator:
 			raise RuntimeError("Ordinary Farm candidate changed before admission") from error
 		self.ordinary_farm(pr, peers, queued_base=farm_base)
 
-	def ordinary_farm(self, pr, peers=(), *, queued_base=None):
+	def ordinary_farm(self, pr, peers=(), *, queued_base):
 		# The gate is branch-wide. Ordinary PRs retain their original merge
 		# policy; only the automatic MediaWiki patch-release path may merge.
 		try:
 			base = self.main(FARM)
-			if queued_base is not None and (base != queued_base or not self.ordinary_queue_allowed(pr, base)):
+			if base != queued_base or not self.ordinary_queue_allowed(pr, base):
 				raise Blocked("Ordinary Farm PR or main changed after queue selection")
 			merge = self.ordinary_tree(pr, base, peers)
 			patch_release = pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX)
 			if patch_release:
 				self.verify_patch_release(pr, base, merge)
-			elif queued_base is not None:
+			else:
 				self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
 			live = self.pr(FARM, pr["number"])
 			if (self.main(FARM) != base or live["state"] != "open" or live["head"]["sha"] != pr["head"]["sha"]
 					or live.get("merge_commit_sha") != merge or (patch_release and live.get("draft"))
-					or (queued_base is not None and (not self.ordinary_queue_allowed(live, base)
-						or not self.same_ordinary_snapshot(pr, live)))):
+					or not self.ordinary_queue_allowed(live, base) or not self.same_ordinary_snapshot(pr, live)):
 				raise Blocked("Farm PR or main changed")
 			self.gate(FARM, pr, FARM_GATE, "success",
 				"Exact automatic MediaWiki release passed all checks" if patch_release else "Ordinary Farm PR: coordinated pins are safe",
@@ -888,25 +882,6 @@ class Coordinator:
 					self.invalidate_release(number, managed.get(number, []))
 				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
 					errors.append(f"Could not invalidate {self.repo} #{number}: {invalidation_error}")
-		return errors
-
-	def reconcile_ordinary(self, ordinary, peers):
-		# The active Farm rules require up-to-date branches. The list response
-		# already supplies the base SHA. Do not spend API quota repeatedly
-		# evaluating drafts or stale branches that cannot currently merge.
-		# A fresh list on the next event/scheduled pass admits updated branches.
-		base = self.main(FARM)
-		skipped = 0
-		errors = []
-		for pr in ordinary:
-			if pr.get("draft") or pr["base"]["sha"] != base:
-				skipped += 1
-				continue
-			try:
-				self.ordinary_farm(self.pr(FARM, pr["number"]), peers)
-			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
-				errors.append(f"Farm #{pr['number']}: {error}")
-		print(f"Ordinary Farm PRs: considered={len(ordinary) - skipped}, draft/stale={skipped}")
 		return errors
 
 	def run(self, peers=()):

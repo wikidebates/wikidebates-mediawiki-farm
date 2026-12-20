@@ -1,6 +1,7 @@
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 import urllib.error
 from unittest.mock import Mock, patch
@@ -58,13 +59,13 @@ class PolicyTests(unittest.TestCase):
 				patch.object(c, "pin", return_value=H), patch.object(c, "pr", return_value=farm), \
 				patch.object(c, "verify_patch_release") as verify, patch.object(c, "gate") as gate, \
 				patch.object(c, "write", return_value={"merged": True, "sha": M}) as write:
-			c.ordinary_farm(farm)
+			c.ordinary_farm(farm, queued_base=A)
 			verify.assert_called_once_with(farm, A, M)
 			write.assert_called_once_with(dc.FARM, "/pulls/12/merge", {"sha": H, "merge_method": "merge"}, "PUT")
 			self.assertEqual(gate.call_args.args[3], "success")
 			verify.side_effect = dc.Blocked("Waiting for release checks")
 			write.reset_mock()
-			c.ordinary_farm(farm)
+			c.ordinary_farm(farm, queued_base=A)
 			write.assert_not_called()
 			self.assertEqual(gate.call_args.args[3], "pending")
 
@@ -108,26 +109,28 @@ class PolicyTests(unittest.TestCase):
 				self.assertNotIn("private body", str(halted.exception))
 				urlopen.assert_called_once()
 
-	def test_ordinary_stale_and_draft_prs_do_not_consume_api_quota(self):
+	def test_ordinary_queue_excludes_stale_draft_and_reserved_prs(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
 		fresh = pr(dc.FARM, number=1, base=A)
 		stale = pr(dc.FARM, number=2, base=F)
 		draft = {**pr(dc.FARM, number=3, base=A), "draft": True}
-		with patch.object(c, "main", return_value=A), patch.object(c, "pr", return_value=fresh) as fetch, \
-				patch.object(c, "ordinary_farm") as ordinary:
-			self.assertEqual(c.reconcile_ordinary([fresh, stale, draft], ()), [])
-			fetch.assert_called_once_with(dc.FARM, 1)
-			ordinary.assert_called_once_with(fresh, ())
+		reserved = pr(dc.FARM, ref=dc.candidate_branch(12, H, A))
+		self.assertTrue(c.ordinary_queue_allowed(fresh, A))
+		for candidate in (stale, draft, reserved):
+			self.assertFalse(c.ordinary_queue_allowed(candidate, A))
+		c.api.request.assert_not_called()
 
-	def test_api_halt_is_not_swallowed_per_pr(self):
+	def test_api_halt_is_not_swallowed_during_ordinary_admission(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
 		fresh = pr(dc.FARM, number=1, base=A)
+		entry = SimpleNamespace(source=fresh)
 		error = urllib.error.HTTPError("https://api.github.com", 403, "rate", {"retry-after": "60"}, io.BytesIO(b""))
 		halt = dc.ApiHalt(dc.FARM, "/pulls/1", error)
-		with patch.object(c, "main", return_value=A), patch.object(c, "pr", side_effect=halt) as fetch:
+		with patch.object(c, "pr", side_effect=halt) as fetch, patch.object(c, "gate") as gate:
 			with self.assertRaises(dc.ApiHalt):
-				c.reconcile_ordinary([fresh, {**fresh, "number": 2}], ())
+				c.reconcile_ordinary_slot(entry, A, ())
 			fetch.assert_called_once_with(dc.FARM, 1)
+			gate.assert_not_called()
 
 	def test_identity_binds_full_shas(self):
 		branch = dc.candidate_branch(12, H, F)
@@ -232,11 +235,9 @@ class PolicyTests(unittest.TestCase):
 
 	def test_retired_editor_cannot_be_coordinated(self):
 		self.assertNotIn("veforall", dc.COMPONENTS)
-		self.assertEqual(dc.component_modes('{"veforall":"active"}'), {})
-		self.assertEqual(dc.component_modes('{"veforall":"pilot","vector":"active"}'), {"vector": "active"})
-		self.assertEqual(dc.additional_repositories('{"veforall":"active"}'), "")
-		with self.assertRaises(ValueError):
-			dc.component_modes('{"veforall":"invalid"}')
+		for raw in ('{"veforall":"active"}', '{"veforall":"pilot","vector":"active"}', '{"veforall":"invalid"}'):
+			with self.assertRaises(ValueError):
+				dc.component_modes(raw)
 
 	def test_component_candidate_namespaces_do_not_collide(self):
 		branch = dc.candidate_branch(12, H, F, "wikiseo")
@@ -374,7 +375,7 @@ class PolicyTests(unittest.TestCase):
 		farm = pr(dc.FARM, ref=dc.candidate_branch(12, H, A, "vector"))
 		with patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
 				patch.object(c, "gate") as gate, patch.object(c, "pin") as pin:
-			c.ordinary_farm(farm)
+			c.ordinary_farm(farm, queued_base=A)
 			pin.assert_not_called()
 			self.assertEqual(gate.call_args.args[3], "pending")
 
@@ -386,7 +387,7 @@ class PolicyTests(unittest.TestCase):
 				patch.object(c, "gate") as gate, patch.object(c, "pin", return_value=A), \
 				patch.object(v, "pin", side_effect=[H, F]), patch.object(v, "main", return_value=A), \
 				patch.object(v, "ancestor", return_value=False):
-			c.ordinary_farm(farm, (v,))
+			c.ordinary_farm(farm, (v,), queued_base=A)
 			self.assertEqual(gate.call_args.args[3], "pending")
 
 	def test_stale_base_rejected(self):
