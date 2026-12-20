@@ -246,6 +246,12 @@ class PolicyTests(unittest.TestCase):
 			status.reset_mock()
 			c.gate(dc.FARM, farm, dc.FARM_GATE, "success", "fixture", merge=M)
 			self.assertEqual([x.args[1] for x in status.call_args_list], [H, M])
+			status.reset_mock()
+			c.gate(dc.FARM, farm, dc.FARM_GATE, "pending", "fixture", merge=H)
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H, M])
+			status.reset_mock()
+			c.gate(dc.FARM, dict(farm, state="closed"), dc.FARM_GATE, "pending", "fixture")
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H])
 
 	def test_pilot_rejects_source_aliases_before_any_gate(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
@@ -656,6 +662,20 @@ class PolicyTests(unittest.TestCase):
 		c.api.pages.assert_called_once_with(dc.FARM, "/commits/" + F + "/statuses")
 		c.api.request.assert_not_called()
 
+	def test_pilot_reconcile_invalidates_once_and_preserves_ambiguous_halt(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
+		with patch.object(c, "open_prs", return_value=[]), \
+				patch.object(c, "reconcile_release", side_effect=RuntimeError("read failed")), \
+				patch.object(c, "invalidate_release") as invalidate:
+			self.assertEqual(c.reconcile_component({12: []}), [f"{c.repo} #12: read failed"])
+			invalidate.assert_called_once_with(12, [])
+		with patch.object(c, "open_prs", return_value=[]), \
+				patch.object(c, "reconcile_release", side_effect=dc.scheduling.AmbiguousWrite("lost response")), \
+				patch.object(c, "invalidate_release") as invalidate:
+			with self.assertRaises(dc.scheduling.AmbiguousWrite):
+				c.reconcile_component({12: []})
+			invalidate.assert_not_called()
+
 	def test_renew_queue_appends_a_non_authorizing_marker_only_after_expiry(self):
 		from datetime import timedelta
 		from types import SimpleNamespace
@@ -716,7 +736,8 @@ class PolicyTests(unittest.TestCase):
 		entry = SimpleNamespace(source=core, current=farm, reserved_since=created)
 		valid = dict(dc.scheduling.reservation_status(farm), creator={"login": c.bot}, created_at=now.isoformat())
 		for result in ({"unexpected": 1}, dict(valid, creator={"login": "other"}), dict(valid, state="success"),
-				dict(valid, created_at=created.isoformat())):
+				dict(valid, created_at=created.isoformat()),
+				dict(valid, created_at=(now + timedelta(minutes=5)).isoformat())):
 			with self.subTest(result=result), patch.object(c, "pr", side_effect=lambda repo, number: core if repo == dc.CORE else farm), \
 					patch.object(c, "main", return_value=A), patch.object(c, "validate_candidate"), \
 					patch.object(c, "queue_reservation", return_value=None), patch.object(c, "gate") as gate, \
