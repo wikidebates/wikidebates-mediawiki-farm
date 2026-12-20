@@ -136,7 +136,7 @@ contactpage, hitcounters. Private repositories MinervaNeue, CrawlerBurstProtecti
 and wikidebates-exercises are intentionally excluded: public Farm CI must never be
 provided private source or credentials. Other upstream/external pins are not managed.
 
-The former `veforall` component is integrated into PageFormsWikidebates and is no longer coordinated as a gitlink. Remove its key from `DEPLOYMENT_COMPONENTS`, preserving other entries. Valid legacy `pilot`/`active` values for this retired key are ignored with a warning during migration; invalid values still fail validation.
+The former `veforall` component is integrated into PageFormsWikidebates and is no longer coordinated as a gitlink. Remove its key from `DEPLOYMENT_COMPONENTS`, preserving other entries. The retired key is rejected like any other unregistered component; the live allowlist was verified without it before removing migration compatibility.
 
 ## API pressure and reconciliation
 
@@ -272,7 +272,7 @@ open. No claim of universal starvation freedom or cross-tree CI reuse.
 In active mode the same admission planner now includes ordinary Farm PRs
 and the configured pilot peers, rather than running a separate ordinary and
 pilot reconciliation after the coordinated slot. Standalone pilot mode
-retains its previous behavior. No new automatic merge permission is added:
+retains its previous behavior. The obsolete independent ordinary admission path is removed; every ordinary admission requires the shared queue base and exact baseline evidence. No new automatic merge permission is added:
 ordinary PRs remain manually merged through the normal protected path;
 only the existing explicitly identified automatic MediaWiki patch-release
 path may merge automatically, with its original full check inventory.

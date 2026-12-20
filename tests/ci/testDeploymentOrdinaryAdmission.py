@@ -33,6 +33,11 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 			self.assertEqual(gate.call_args.args[3], 'pending')
 			write.assert_not_called()
 
+	def test_no_unqueued_ordinary_admission(self):
+		with self.assertRaises(TypeError):
+			self.c.ordinary_farm(self.pr)
+		self.c.api.request.assert_not_called()
+
 	def test_expired_turn_requires_exact_baseline_and_fresh_head(self):
 		c = self.c
 		with patch.object(c, 'pr', return_value=self.pr), patch.object(c, 'main', return_value=A), \
@@ -139,7 +144,7 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 		with patch.object(c, 'verify_rules') as verify, patch.object(c, 'get', return_value={}), \
 				patch.object(dc, 'valid_rules', return_value=True), patch.object(c, 'open_prs', return_value=[ordinary]), \
 				patch.object(c, 'main', return_value=A), patch.object(dc.scheduling, 'reconcile_active') as queue, \
-				patch.object(c, 'reconcile_ordinary') as old, patch.object(c, 'reconcile_component') as component:
+				patch.object(c, 'reconcile_component') as component:
 			self.assertEqual(c.run((active, pilot)), 0)
 			verify.assert_called_once()
 			active.verify_rules.assert_called_once_with()
@@ -147,7 +152,6 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 			self.assertEqual(queue.call_args.args[0], (c, active, pilot))
 			self.assertEqual(queue.call_args.args[1], {'core': {}, 'vector': {}, 'minerva': {}})
 			self.assertEqual(queue.call_args.kwargs, {'ordinary': [ordinary], 'farm_coordinator': c, 'peers': (active, pilot)})
-			old.assert_not_called()
 			component.assert_not_called()
 			active.reconcile_component.assert_not_called()
 			pilot.reconcile_component.assert_not_called()
@@ -158,10 +162,9 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 		ordinary = dict(self.pr, user={'login': 'contributor'})
 		with patch.object(c, 'open_prs', return_value=[ordinary]), \
 				patch.object(c, 'reconcile_component', return_value=[]) as legacy, \
-				patch.object(c, 'reconcile_ordinary') as old, patch.object(dc.scheduling, 'reconcile_active') as queue:
+				patch.object(dc.scheduling, 'reconcile_active') as queue:
 			self.assertEqual(c.run(), 0)
 			legacy.assert_called_once_with({})
-			old.assert_not_called()
 			queue.assert_not_called()
 
 
