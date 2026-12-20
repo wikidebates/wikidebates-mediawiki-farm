@@ -2157,8 +2157,9 @@ REGEX;
 	private function parseLogLine( string $line ): ?array {
 		// Only the explicitly server-generated, final combined-log field
 		// is accepted as correlation evidence (never a header or UA token).
+		// KeyHelp appends two numeric byte counters (%I %O, or 0 0) before it.
 		$pattern = <<<'REGEX'
-/\A(\S+) \S+ \S+ \[([^\]]+)\] "([A-Z]+) (\S+) HTTP\/[0-9.]+" ([0-9]{3}) ([0-9]+|-) "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)" "wd-id-v1:([A-Za-z0-9_@-]{16,128})"\z/D
+/\A(\S+) \S+ \S+ \[([^\]]+)\] "([A-Z]+) (\S+) HTTP\/[0-9.]+" ([0-9]{3}) ([0-9]+|-) "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"(?: [0-9]+ [0-9]+)? "wd-id-v1:([A-Za-z0-9_@-]{16,128})"\z/D
 REGEX;
 		if ( preg_match( $pattern, rtrim( $line, "\r\n" ), $tagged ) ) {
 			$time = DateTimeImmutable::createFromFormat( '!d/M/Y:H:i:s O', $tagged[2] );
