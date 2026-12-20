@@ -419,7 +419,7 @@ def main():
 		require(not args.prepare, "Internal preparation flag")
 		pending_path = Path.home() / "files/wikidebates-updates/pending.json"
 		def locked(shared, extra=()):
-			return subprocess.call([sys.executable, str(wrapper), "--wait", "60",
+			return subprocess.call([sys.executable, str(wrapper), "--wait", "60" if shared else "1800",
 				*(["--shared"] if shared else []), "--", sys.executable, str(Path(__file__).resolve()),
 				*sys.argv[1:], *extra])
 		started = time.monotonic()
