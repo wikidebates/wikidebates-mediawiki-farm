@@ -342,6 +342,20 @@ class ReconcileQueueTests(unittest.TestCase):
 		core.close.assert_not_called()
 		hit.close.assert_not_called()
 
+	def test_waiting_source_without_candidate_gets_pending_reason_before_admission(self):
+		a, b = self.source(456, 80), self.source(457, 75, head=C)
+		core = self.coordinator("core", [a, b])
+		calls = []
+		core.defer_queue.side_effect = lambda entry, base, reason: calls.append((entry.source["number"], reason))
+		core.reconcile_core.side_effect = lambda *args, **kw: calls.append(("admit", args[0]))
+		self.assertTrue(self.run_queue((core,), {"core": {}}))
+		self.assertEqual(calls, [(457, "Waiting for the coordinated delivery slot"), ("admit", 456)])
+		calls.clear()
+		core.queue_eligible.side_effect = self.Blocked("Waiting for the current PR merge reference")
+		self.assertFalse(self.run_queue((core,), {"core": {}}))
+		self.assertEqual(calls, [(456, "Waiting for the current PR merge reference"),
+			(457, "Waiting for the current PR merge reference")])
+
 	def test_source_commit_alias_or_duplicate_stops_all_admission(self):
 		a = self.source(456, 80)
 		for b in (self.source(457, 75), dict(self.source(457, 75, head=C), merge_commit_sha=B),

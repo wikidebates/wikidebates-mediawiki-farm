@@ -794,8 +794,10 @@ class Coordinator:
 			return
 		if not self.same_pr_snapshot(snapshot, pr):
 			raise RuntimeError("Competing ordinary PR changed before withdrawal")
+		if pr.get("draft"):
+			reason = "Draft PR: not in the delivery queue"
 		print(f"Farm #{pr['number']} deferred: {reason}")
-		self.gate(FARM, pr, FARM_GATE, "pending", "Waiting for the shared delivery slot")
+		self.gate(FARM, pr, FARM_GATE, "pending", reason)
 
 	def reconcile_ordinary_slot(self, entry, farm_base, peers):
 		try:

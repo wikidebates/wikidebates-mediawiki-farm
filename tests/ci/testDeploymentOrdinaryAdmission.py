@@ -105,7 +105,7 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 		draft = dict(self.pr, draft=True)
 		with patch.object(c, 'pr', return_value=draft), patch.object(c, 'gate') as gate:
 			c.defer_ordinary(draft, A, 'waiting')
-			gate.assert_called_once_with(dc.FARM, draft, dc.FARM_GATE, 'pending', 'Waiting for the shared delivery slot')
+			gate.assert_called_once_with(dc.FARM, draft, dc.FARM_GATE, 'pending', 'Draft PR: not in the delivery queue')
 			gate.reset_mock()
 			c.defer_ordinary(draft, F, 'stale')
 			gate.assert_not_called()
@@ -113,6 +113,15 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 			with patch.object(c, 'pr', return_value=changed), self.assertRaises(RuntimeError):
 				c.defer_ordinary(draft, A, 'changed')
 			gate.assert_not_called()
+
+	def test_defer_ordinary_reports_exact_block_or_actual_slot_wait(self):
+		c = self.c
+		for reason in ('Waiting for Farm: farm-baseline',
+				'Farm check did not succeed: farm-baseline',
+				'Waiting for the shared delivery slot'):
+			with self.subTest(reason=reason), patch.object(c, 'pr', return_value=self.pr), patch.object(c, 'gate') as gate:
+				c.defer_ordinary(self.pr, A, reason)
+				gate.assert_called_once_with(dc.FARM, self.pr, dc.FARM_GATE, 'pending', reason)
 
 	def test_fork_baseline_requires_exact_head_repository_and_original_farm_workflow(self):
 		c = self.c
