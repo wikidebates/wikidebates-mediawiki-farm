@@ -53,8 +53,9 @@ pas celle des anciens forks ou des prototypes.
   chantiers, ni les candidats Farm deploy-coordinated/ et releases MediaWiki
   gérés par le coordinateur. Le coordinateur conserve leur fusion exacte.
 - Sur une PR de livraison autorisée, vérifier le résultat de l'activation
-  et consigner le SHA de la tête. Si elle change, refaire la revue avant
-  toute fusion ; ne pas assimiler attente de créneau, tests en cours et
+  et consigner le SHA de la tête. Désactiver auto-merge avant toute modification
+  de cette tête ; refaire la revue et les validations avant de le réactiver.
+  Ne pas assimiler attente de créneau, tests en cours et
   réussite de la livraison. Aucun déploiement serveur n'est déclenché par
   la seule activation de cette option.
 
