@@ -30,6 +30,41 @@ Les checks suivants sont actuellement imposes aux PR par les rulesets `protect-m
 Ne pas rendre obligatoires les jobs des workflows dont l'evenement `pull_request` utilise `paths` : ils ne se lancent pas sur toutes les PR et pourraient empecher des fusions sans rapport. Les tests specialises sont conserves et leurs resultats doivent etre examines avant les fusions concernees. Modifier les rulesets dans `Settings > Rules > Rulesets > protect-main` (et non par PR), puis verifier les checks sur une PR representative. Les depots principaux suppriment automatiquement les branches apres fusion ; les branches anciennes encore presentes sont a evaluer individuellement.
 
 
+### Fusion native après autorisation de la livraison (#992)
+
+Cette règle s'applique à Farm et Core ainsi qu'aux composants publics actifs
+du coordinateur : WikiSEO, Interlanguage, Vector, ReplaceText, Thanks,
+ContactPage et HitCounters. La liste active est celle de DEPLOYMENT_COMPONENTS,
+pas celle des anciens forks ou des prototypes.
+
+- Activer **Allow auto-merge** au niveau du dépôt, sans modifier les rulesets,
+  les protections de branches, les checks requis ni les droits de l'App.
+  Cette option est une capacité, pas une autorisation générale de fusion.
+- Un agent active la fusion native (méthode merge, sans --admin ni bypass)
+  uniquement pour une PR de sa propre mission, explicitement approuvée pour
+  livraison, non draft, sur la tête exacte revue. Il vérifie d'abord toutes les
+  CI pertinentes non obligatoires, les revues et les validations spécifiques
+  à la livraison : GitHub auto-merge n'attend que les conditions requises.
+  Si l'unique attente reste un check obligatoire comme farm-preflight ou
+  deployment-ready, il active auto-merge au lieu de demander une seconde
+  intervention après la fin des tests. Ne jamais anticiper une recette de
+  production, un contrôle spécialisé ou une approbation encore manquants.
+- Ne pas activer auto-merge sur les drafts de validation, les PR des autres
+  chantiers, ni les candidats Farm deploy-coordinated/ et releases MediaWiki
+  gérés par le coordinateur. Le coordinateur conserve leur fusion exacte.
+- Sur une PR de livraison autorisée, vérifier le résultat de l'activation
+  et consigner le SHA de la tête. Désactiver auto-merge avant toute modification
+  de cette tête ; refaire la revue et les validations avant de le réactiver.
+  Ne pas assimiler attente de créneau, tests en cours et
+  réussite de la livraison. Aucun déploiement serveur n'est déclenché par
+  la seule activation de cette option.
+
+Exemple sur une PR autorisée, une fois les autres validations terminées :
+
+```sh
+gh pr merge NUMERO --repo wikidebates/NOM_DU_DEPOT --auto --merge --match-head-commit SHA_REVU
+```
+
 ## Sous-modules et reproductibilite
 
 - Le depot de la ferme contient 53 gitlinks enregistres au 23 novembre 2026, dont un sous-module d'outillage Docker facultatif sous `extensions/CrawlerProtection/build`.

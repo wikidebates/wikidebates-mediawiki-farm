@@ -323,7 +323,8 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 		if entry is owner or entry.ordinary:
 			continue
 		key = entry.key()
-		if key not in discarded and entry.candidates:
+		if key not in discarded:
+			# Report a pending source even before its first Farm candidate exists.
 			entry.coordinator.defer_queue(entry, farm_base, reasons.get(key, "Waiting for the coordinated delivery slot"))
 	for pr in ordinary:
 		if owner is not None and owner.ordinary and owner.source["number"] == pr["number"]:
