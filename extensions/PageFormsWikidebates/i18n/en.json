@@ -182,7 +182,7 @@
 	"pf-formedit-otherforms": "Other forms:",
 	"pf-formedit-donotuseform": "Create page without a form.",
 	"pf_formedit_createtitle": "Create $1: $2",
-	"pf_formedit_createtitlenotarget": "Create $1",
+	"pf_formedit_createtitlenotarget": "Create: $1",
 	"pf_formedit_badurl": "This is the page for editing with a form. You must specify both a form name and a target page in the URL;\nit should look like \"Special:FormEdit?form=<form name>&target=<target page>\", or \"Special:FormEdit/<form name>/<target page>\".",
 	"pf_formedit_altforms": "You can instead add this page with one of the following forms:",
 	"pf_formedit_altformsonly": "Please select from one of the following forms to add this page:",
