@@ -7,6 +7,41 @@ PHP 8.4 workboard: https://phabricator.wikimedia.org/tag/php_8.4_support/
 PHP 8.5 workboard: https://phabricator.wikimedia.org/tag/php_8.5_support/
 PHP 8.6 workboard: https://phabricator.wikimedia.org/tag/php_8.6_support/
 
+== MediaWiki 1.43.15 ==
+
+This is a maintenance release of the MediaWiki 1.43 branch.
+
+=== Changes since 1.43.14 ===
+* Localisation updates.
+* (T449580) Upgrading guzzlehttp/guzzle (7.18.0 => 7.19.1).
+* (T192727) Invalidate emailed temporary passwords on email address change.
+* (T441567) SpecialConfirmEmail: Show success message if email is already
+  confirmed.
+* (T378736) Use User::getInstanceForUpdate to update user on
+  SpecialEmailInvalidate.
+* (T405231) Replace User::getInstanceForUpdate().
+* (T411804) Fetch user from primary DB when saving settings.
+* (T58074) User: Make email confirmation methods public.
+* (T444898, T205703) SpecialConfirmEmail: Distinguish already confirmed from
+  newly confirmed.
+* (T192727) User: Don't invalidate bot passwords on email change.
+* Add message for exif-capturesoftware (GPano metadata).
+* Xml: Handle non-string attributes in Xml::elementClean.
+* Request: Skip ints in WebRequest::normalizeUnicode.
+* Upgrading wikimedia/utfnormal (4.0.0 => 4.1.0).
+* (T447218) ParserOutput: Skip invalid image names in collectMetadata().
+* (T449975) The default password hashing costs in $wgPasswordConfig have been
+  raised to match current recommendations: "pbkdf2" (the default
+  $wgPasswordDefault) now uses 220,000 rounds of PBKDF2-HMAC-SHA512 instead of
+  30,000, and "bcrypt" uses cost 12 instead of 9. Existing password hashes keep
+  working and are rehashed with the new settings when users next log in. Each
+  login now takes about seven times (PBKDF2) or eight times (bcrypt) as much
+  CPU time for hashing, around 0.1 seconds per login for PBKDF2 on current
+  hardware. Wikis that need the old values can set them in $wgPasswordConfig.
+* PHPVersionCheck: Make the upper bound of known-bad ranges inclusive.
+* Password: Compare parameters as strings in needsUpdate().
+* Password: Use the configured type name in Argon2Password::toString().
+
 == MediaWiki 1.43.14 ==
 
 This is a security and maintenance release of the MediaWiki 1.43 branch.
@@ -31,6 +66,8 @@ This is a security and maintenance release of the MediaWiki 1.43 branch.
   from the request URL.
 * (T445510, CVE-2026-151291) SECURITY: Enforce ASCII alnum + underscore for
   site IDs in $wgConf.
+* (T445812, CVE-2026-151294) SECURITY: Add new user right for adding users to
+  groups.
 * (T442527, CVE-2026-151277) SECURITY: Check view permissions for BlockTarget
   on Special:Block.
 * (T441034, CVE-2026-151274) SECURITY: Preprocessor: Set nesting depth limits
