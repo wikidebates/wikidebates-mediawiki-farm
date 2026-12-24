@@ -8,6 +8,19 @@ successive production releases. This is a preparatory library only:
 there is no command, privileged installation, configuration discovery,
 network request, file mutation, review grant or runtime reader change.
 
+## Delivery phases (owner decision, 24 December)
+
+The first delivery must provide a local Farm adapter usable independently
+of MCP, with the same independent authorization, durable exclusive claim,
+locks, native CLI/FPM evidence and recovery guarantees described below.
+Integration with the MCP connector remains mandatory in a later phase
+tracked by MCP #19, but is not a prerequisite for the local delivery.
+References below to the common MCP authority describe that later adapter;
+the local adapter must enforce equivalent guarantees without trusting
+its own generated evidence as approval. Recovery of an already stale
+literal requires separately authenticated historical opt-in and explicit
+approval; never infer opt-in from the literal alone.
+
 ## Trust boundary
 
 The existing authorized delivery adapter, not this library, must:
