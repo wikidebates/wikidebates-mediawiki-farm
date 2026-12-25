@@ -1,7 +1,9 @@
 # Coordinated Core deployment
 
-The production checkout still pulls the protected Farm main branch and its exact
-gitlinks. No server changes, moving submodule references, or CI bypasses.
+The coordinator merges exact gitlinks into protected Farm main. It does not
+install them on the production server. The updater, its lock and its private
+FR/EN review and receipt remain the separate production authority. No moving
+submodule references or CI bypasses.
 
 ## Protocol
 
@@ -85,15 +87,18 @@ gitlinks. No server changes, moving submodule references, or CI bypasses.
    Run the Farm coordinator manually on main to reconcile current PRs. Active
    mode checks the existing ruleset IDs and fails closed if missing or relaxed.
 7. For future releases, use the normal Core PR merge button. Farm is merged
-   automatically when ready; confirm Farm main contains the release before
-   running git pull on the server.
+   automatically when ready. Confirm the exact Farm target before using the
+   reviewed updater (maintenance/updateWikidebates.py), not a direct git pull.
+   A pending release must be resumed at its recorded target with its frozen
+   runner; do not remove its journal or start a new rehearsal.
 
 ## Recovery
 
 Disable automatic deployment by first removing the two newly added required
 contexts (keep all original checks), then setting DEPLOYMENT_MODE to disabled
 in both repositories. Close any outstanding coordinator-created draft PRs.
-The previous manual Core -> Farm -> git pull procedure remains available.
+Manual source/Farm PRs still use normal branch protections; production remains
+subject to the reviewed updater and its release journal.
 Do not rotate or delete the App until its mandatory checks have been removed.
 The periodic reconciliation is a fallback; scheduled Actions can be delayed.
 If a candidate is superseded by a later Core merge, only the current tested
@@ -136,7 +141,7 @@ contactpage, hitcounters. Private repositories MinervaNeue, CrawlerBurstProtecti
 and wikidebates-exercises are intentionally excluded: public Farm CI must never be
 provided private source or credentials. Other upstream/external pins are not managed.
 
-The former `veforall` component is integrated into PageFormsWikidebates and is no longer coordinated as a gitlink. Remove its key from `DEPLOYMENT_COMPONENTS`, preserving other entries. Valid legacy `pilot`/`active` values for this retired key are ignored with a warning during migration; invalid values still fail validation.
+The former `veforall` component is integrated into PageFormsWikidebates and is no longer coordinated as a gitlink. Remove its key from `DEPLOYMENT_COMPONENTS`, preserving other entries. The retired key is rejected like any other unregistered component; the live allowlist was verified without it before removing migration compatibility.
 
 ## API pressure and reconciliation
 
@@ -272,7 +277,7 @@ open. No claim of universal starvation freedom or cross-tree CI reuse.
 In active mode the same admission planner now includes ordinary Farm PRs
 and the configured pilot peers, rather than running a separate ordinary and
 pilot reconciliation after the coordinated slot. Standalone pilot mode
-retains its previous behavior. No new automatic merge permission is added:
+retains its previous behavior. The obsolete independent ordinary admission path is removed; every ordinary admission requires the shared queue base and exact baseline evidence. No new automatic merge permission is added:
 ordinary PRs remain manually merged through the normal protected path;
 only the existing explicitly identified automatic MediaWiki patch-release
 path may merge automatically, with its original full check inventory.
@@ -360,159 +365,28 @@ hard ten-minute delivery guarantee. Measure wake-up counts, API requests,
 queue latency and missed-event recovery before further reducing triggers.
 No previous successful check is transferred to a new tree.
 
-### Combined candidate groundwork (development only)
+### Retired experimental batch preview
 
-The multi-pin tree proof accepts one to three explicit existing gitlink
-replacements, rejecting duplicate paths, overlaps, invalid pins and
-incomplete or substituted trees. Shared ancestors are read and rebuilt
-together. The existing single-pin interface delegates to this proof.
-This is not a batch admission or validation grant; no batch is activated.
+The experimental combined-candidate planner, draft storage, review and manual
+preview were never enabled for delivery. They have been removed as part of
+[#992](https://github.com/wikidebates/wikidebates-mediawiki-farm/issues/992).
+The coordinator still admits one owner per pass. The immutable single-pin Git tree proof, exact CI provenance, reservations and
+protected merge policy remain unchanged. The reserved branch prefix is still
+excluded from ordinary admission.
 
-The proposed initial batch policy is conservative: at most three distinct
-active registered components, one exact source head per component,
-no pilots or ordinary Farm PRs, and no new private-source access.
-Do not require an already admitted candidate to be rebuilt merely to
-fill a batch. Batch identity must bind exact Farm base, the ordered
-canonical component/source PR/head/pin set and the entire combined tree.
-Eligibility must check source ancestry and live policy separately for each
-member. Require the union of all members' original checks with exact
-combined candidate provenance; no skipped or individually successful
-checks can substitute for combined integration. Validate the applicable
-workflow paths before admission.
+The historical design and test evidence remain in Git history. Do not dispatch
+the former batch preview option; manual dispatch is normal reconciliation.
 
-Source merges across repositories are not atomic. A partial batch merge
-must not publish Farm: independently re-observe each source, require its
-exact tested tree to be merged and reachable, and retain the original
-final protected Farm merge checks. If one member becomes ineligible,
-expires or changes, withdraw observed affected grants and recover through
-the ordinary queue with a new exact candidate when necessary. Persist
-identities and bounded turns; do not extend a turn merely to refill a
-batch. The exact combined workflow tests and durable admission/recovery
-implementation are still required before activation.
-
-Local evidence: four new tree-proof test methods and three existing
-tree-proof methods passed using real disposable Git repositories and a
-locally reconstructed helper/fixture (not a complete Farm checkout).
-The new source and test snippets were verified by Git blob identity
-before integration. Full original coordinator CI remains required.
-
-
-### Combined candidate selection and durable identity (not activated)
-
-The pure deploymentBatching module extends the already-selected queue
-winner only with contiguous eligible entries, stopping at an ordinary PR,
-pilot, existing exact candidate, duplicate component/repository/gitlink
-or a failed eligibility check. It never replaces an existing reservation
-or expands a candidate whose validation has started. The caller must
-verify eligibility from live trusted sources and retain the original
-single-owner path if fewer than two members can be grouped. This initial
-conservative policy can reduce the opportunity to batch; measure it.
-
-A versioned canonical JSON manifest binds the exact Farm base, the
-combined tree, each member's registered repository, source PR number,
-head and gitlink, and the union of original required checks and their
-workflow filenames. A duplicate check name with a different workflow
-is rejected. An unchanged already-pinned component is excluded. A SHA-256
-digest binds the manifest to a deterministic reserved branch name.
-The restore helper accepts only the bounded canonical manifest matching
-that branch and recomputes the identity and tree using the trusted
-registry, active set and verified immutable Git tree objects.
-A digest or a manifest is never proof of a successful workflow.
-The caller must independently verify bot ownership, candidate parents,
-live source heads, policy and CI; durable PR metadata storage and live
-reconciliation after partial source merges remain unimplemented.
-No new branch with the batch prefix is created by the coordinator here.
-
-Local development evidence: 12 new tests passed using the exact new
-module/test blobs, real temporary Git repositories and a reconstructed
-subset of deploymentScheduling (tree helpers and QueueEntry), not a full
-Farm checkout. Tests cover contiguous selection, barriers, non-preemption,
-determinism, required check union/provenance conflicts, exact combined
-tree, and rejection of altered or stale manifests. Full original
-coordinator CI remains required. The coordinator's current reconciliation
-path is unchanged.
-
-
-### Combined draft creation and recovery (development only)
-
-The draft-only BatchCandidateStore uses the existing coordinator API.
-It stores the canonical manifest in the immutable candidate commit
-message, verifies the exact single parent and complete combined tree,
-and binds the branch, PR, bot and repository identities. A PR body
-is not trusted metadata. The caller must independently own the slot
-and provide a fresh source/policy verifier; the adapter cannot issue
-that authorization. It rereads Farm main around the verifier and
-before creating a ref or PR. This is not a distributed atomic lock.
-
-A deterministic existing draft is reused without writes. An orphan ref
-after interruption is checked before creating the missing draft, and
-an ambiguous PR response is recovered by the next pass from fresh
-read observations, not replayed within the same request. Duplicate,
-foreign, closed or non-draft candidates, wrong parents/tree/manifest,
-and stale base/policy are refused. No successful status or merge is
-written. The adapter is not yet invoked by the coordinator. Before
-activation, wire real policy/slot/source verification, inventory and
-expiry handling, combined workflow provenance and all-members merge
-recovery. Exercise real GitHub API behavior in a reviewed integration
-test, including exact commit-message round trip and lost responses.
-
-Local evidence: 20/20 methods passed (12 existing planning and eight
-new candidate-store tests). Temporary Git repositories are real; the
-API, authorization callback and reconstructed scheduling subset are
-fixtures, not end-to-end live GitHub execution. Source and test blobs
-match the locally executed files. Full CI is still required.
-
-
-### Combined CI and partial merge review (development only)
-
-BatchReviewer observes a combined candidate and all its source PRs
-using existing coordinator verifiers. It requires the caller's fresh
-Farm rules and slot/expiry check, strict active source rules, exact
-source identities, preserved pin ancestry and the exact Farm synthetic
-merge tree. It asks the existing Farm CI verifier for the union of
-required checks on the combined PR, with the additional repository
-provenance check. It rereads Farm and each source after CI verification
-and checks the slot again; an observed change causes a failed review.
-
-The result distinguishes awaiting_sources, partially_merged, and
-all_sources_merged. Even the last phase is only a read observation,
-not a grant, a distributed lock, or permission to publish. A missing
-check, superseded source, closed unmerged PR, policy change or
-unavailable read produces no observation. No status, gate, closure or
-merge is written by this module. A future mutating caller must implement
-fresh slot admission, competing grant withdrawal, bounded expiry and
-durable recovery, and reverify before every mutation. On partial
-failure it must withdraw affected grants before releasing the slot;
-an ambiguous write must stop rather than be replayed.
-
-Local evidence: 11/11 new review unit tests passed using the exact
-source and test blobs and simulated coordinator/store/slot callbacks.
-Full Farm checkout was unavailable locally (GitHub DNS resolution
-failed). This is not a test of live CI provenance or distributed
-reconciliation. Full original coordinator CI and integration remain
-required. The production reconciliation path is unchanged.
-
-
-### Read-only live batch preview
-
-An explicit manual workflow_dispatch option batch_preview invokes the
-same protected main coordinator and queue selection, but exits before
-the first mutation (including holds, closures and reservation writes).
-The workflow requests read-only contents, pull-request and status
-permissions for preview, and the API independently refuses non-GET
-requests or requests with a body. Normal scheduled, push and dispatch
-reconciliations are unchanged. Preview requires active mode and refuses
-an existing batch PR because durable batch recovery is not yet wired.
-It prints the possible canonical manifest/digest only if contiguous
-eligible new members exist, otherwise it reports no compatible batch.
-This is a live planning observation, not CI proof or authority to
-publish. Never dispatch preview merely to poll the queue; use a single
-reviewed observation when two compatible entries are actually waiting.
-
-The batch modules still cannot create or merge candidates in production.
-The next integration must bind durable slot ownership, expiry and
-competing grant withdrawal to candidate storage and the combined review,
-including interrupted and partially merged batches. All required
-original CI checks remain unchanged. The full public unit suite must
-pass before protected merge; the manual preview itself still requires
-a real post-merge check.
+The remaining multi-pin helper and the unused scheduler entry without a Farm
+inventory have also been retired. Every managed component candidate proves
+exactly one changed gitlink by rebuilding the verified Git tree along that path; the shared
+scheduler always checks the complete Farm commit inventory for aliases.
+No gate is repeated when the head and merge reference are identical.
+The same commit-status alias check is applied to each source repository's
+already-fetched PR inventory, including drafts and forks, before planning
+any release. No additional read or mutation is needed. This prevents a new
+success grant when two observed PRs refer to the same status object; it does
+not replace branch protection or establish an atomic snapshot across GitHub APIs.
+Managed and ordinary admission also use the same final PR identity
+comparison (number, source repository/ref/commit, base ref/commit and merge
+reference) rather than separate partial predicates.

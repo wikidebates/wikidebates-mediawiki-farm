@@ -7,16 +7,7 @@
 				"wikidebates-component-changed"
 			]
 		},
-		"workflow_dispatch": {
-			"inputs": {
-				"batch_preview": {
-					"description": "Read-only preview of compatible delivery batch (no gates or candidate creation)",
-					"type": "boolean",
-					"required": false,
-					"default": false
-				}
-			}
-		},
+		"workflow_dispatch": {},
 		"schedule": [
 			{
 				"cron": "7,17,27,37,47,57 * * * *"
@@ -81,7 +72,7 @@
 						"repositories": "wikidebates-core",
 						"permission-contents": "read",
 						"permission-pull-requests": "read",
-						"permission-statuses": "${{ github.event_name == 'workflow_dispatch' && inputs.batch_preview == true && 'read' || 'write' }}"
+						"permission-statuses": "write"
 					}
 				},
 				{
@@ -96,7 +87,7 @@
 						"repositories": "${{ steps.components.outputs.repositories }}",
 						"permission-contents": "read",
 						"permission-pull-requests": "read",
-						"permission-statuses": "${{ github.event_name == 'workflow_dispatch' && inputs.batch_preview == true && 'read' || 'write' }}"
+						"permission-statuses": "write"
 					}
 				},
 				{
@@ -108,9 +99,9 @@
 						"private-key": "${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}",
 						"owner": "wikidebates",
 						"repositories": "wikidebates-mediawiki-farm",
-						"permission-contents": "${{ github.event_name == 'workflow_dispatch' && inputs.batch_preview == true && 'read' || 'write' }}",
-						"permission-pull-requests": "${{ github.event_name == 'workflow_dispatch' && inputs.batch_preview == true && 'read' || 'write' }}",
-						"permission-statuses": "${{ github.event_name == 'workflow_dispatch' && inputs.batch_preview == true && 'read' || 'write' }}",
+						"permission-contents": "write",
+						"permission-pull-requests": "write",
+						"permission-statuses": "write",
 						"permission-checks": "read",
 						"permission-actions": "read"
 					}
@@ -124,10 +115,9 @@
 						"DEPLOYMENT_MODE": "${{ vars.DEPLOYMENT_MODE }}",
 						"DEPLOYMENT_APP_ID": "${{ vars.DEPLOYMENT_APP_ID }}",
 						"DEPLOYMENT_COMPONENTS": "${{ vars.DEPLOYMENT_COMPONENTS }}",
-						"COMPONENT_TOKEN": "${{ steps.additional.outputs.token }}",
-						"BATCH_PREVIEW": "${{ github.event_name == 'workflow_dispatch' && inputs.batch_preview == true }}"
+						"COMPONENT_TOKEN": "${{ steps.additional.outputs.token }}"
 					},
-					"run": "if [ \"$BATCH_PREVIEW\" = true ]; then\n\tpython3 tests/ci/deploymentCoordinator.py --preview-batch\nelse\n\tpython3 tests/ci/deploymentCoordinator.py\nfi"
+					"run": "python3 tests/ci/deploymentCoordinator.py"
 				}
 			],
 			"concurrency": {

@@ -1,6 +1,7 @@
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 import urllib.error
 from unittest.mock import Mock, patch
@@ -58,13 +59,13 @@ class PolicyTests(unittest.TestCase):
 				patch.object(c, "pin", return_value=H), patch.object(c, "pr", return_value=farm), \
 				patch.object(c, "verify_patch_release") as verify, patch.object(c, "gate") as gate, \
 				patch.object(c, "write", return_value={"merged": True, "sha": M}) as write:
-			c.ordinary_farm(farm)
+			c.ordinary_farm(farm, queued_base=A)
 			verify.assert_called_once_with(farm, A, M)
 			write.assert_called_once_with(dc.FARM, "/pulls/12/merge", {"sha": H, "merge_method": "merge"}, "PUT")
 			self.assertEqual(gate.call_args.args[3], "success")
 			verify.side_effect = dc.Blocked("Waiting for release checks")
 			write.reset_mock()
-			c.ordinary_farm(farm)
+			c.ordinary_farm(farm, queued_base=A)
 			write.assert_not_called()
 			self.assertEqual(gate.call_args.args[3], "pending")
 
@@ -108,26 +109,28 @@ class PolicyTests(unittest.TestCase):
 				self.assertNotIn("private body", str(halted.exception))
 				urlopen.assert_called_once()
 
-	def test_ordinary_stale_and_draft_prs_do_not_consume_api_quota(self):
+	def test_ordinary_queue_excludes_stale_draft_and_reserved_prs(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
 		fresh = pr(dc.FARM, number=1, base=A)
 		stale = pr(dc.FARM, number=2, base=F)
 		draft = {**pr(dc.FARM, number=3, base=A), "draft": True}
-		with patch.object(c, "main", return_value=A), patch.object(c, "pr", return_value=fresh) as fetch, \
-				patch.object(c, "ordinary_farm") as ordinary:
-			self.assertEqual(c.reconcile_ordinary([fresh, stale, draft], ()), [])
-			fetch.assert_called_once_with(dc.FARM, 1)
-			ordinary.assert_called_once_with(fresh, ())
+		reserved = pr(dc.FARM, ref=dc.candidate_branch(12, H, A))
+		self.assertTrue(c.ordinary_queue_allowed(fresh, A))
+		for candidate in (stale, draft, reserved):
+			self.assertFalse(c.ordinary_queue_allowed(candidate, A))
+		c.api.request.assert_not_called()
 
-	def test_api_halt_is_not_swallowed_per_pr(self):
+	def test_api_halt_is_not_swallowed_during_ordinary_admission(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
 		fresh = pr(dc.FARM, number=1, base=A)
+		entry = SimpleNamespace(source=fresh)
 		error = urllib.error.HTTPError("https://api.github.com", 403, "rate", {"retry-after": "60"}, io.BytesIO(b""))
 		halt = dc.ApiHalt(dc.FARM, "/pulls/1", error)
-		with patch.object(c, "main", return_value=A), patch.object(c, "pr", side_effect=halt) as fetch:
+		with patch.object(c, "pr", side_effect=halt) as fetch, patch.object(c, "gate") as gate:
 			with self.assertRaises(dc.ApiHalt):
-				c.reconcile_ordinary([fresh, {**fresh, "number": 2}], ())
+				c.reconcile_ordinary_slot(entry, A, ())
 			fetch.assert_called_once_with(dc.FARM, 1)
+			gate.assert_not_called()
 
 	def test_identity_binds_full_shas(self):
 		branch = dc.candidate_branch(12, H, F)
@@ -219,6 +222,49 @@ class PolicyTests(unittest.TestCase):
 			write.assert_called_once_with(dc.CORE, f"/statuses/{H}",
 				{"context": dc.CORE_GATE, "state": "success", "description": "verified"})
 
+	def test_gate_does_not_repeat_status_for_same_commit(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM)
+		farm["merge_commit_sha"] = H
+		with patch.object(c, "status") as status:
+			for state in ("pending", "success"):
+				for merge in (None, H):
+					with self.subTest(state=state, merge=merge):
+						status.reset_mock()
+						c.gate(dc.FARM, farm, dc.FARM_GATE, state, "fixture", merge=merge)
+						status.assert_called_once_with(dc.FARM, H, dc.FARM_GATE, state, "fixture", None)
+
+	def test_gate_holds_distinct_merge_but_never_grants_unverified_merge(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		farm = pr(dc.FARM)
+		with patch.object(c, "status") as status:
+			c.gate(dc.FARM, farm, dc.FARM_GATE, "pending", "fixture")
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H, M])
+			status.reset_mock()
+			c.gate(dc.FARM, farm, dc.FARM_GATE, "success", "fixture")
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H])
+			status.reset_mock()
+			c.gate(dc.FARM, farm, dc.FARM_GATE, "success", "fixture", merge=M)
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H, M])
+			status.reset_mock()
+			c.gate(dc.FARM, farm, dc.FARM_GATE, "pending", "fixture", merge=H)
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H, M])
+			status.reset_mock()
+			c.gate(dc.FARM, dict(farm, state="closed"), dc.FARM_GATE, "pending", "fixture")
+			self.assertEqual([x.args[1] for x in status.call_args_list], [H])
+
+	def test_pilot_rejects_source_aliases_before_any_gate(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
+		first = pr(dc.CORE, number=12)
+		second = pr(dc.CORE, number=13)
+		with patch.object(c, "open_prs", return_value=[first, second]) as inventory, \
+				patch.object(c, "reconcile_core") as admit, patch.object(c, "gate") as gate:
+			with self.assertRaisesRegex(ValueError, "share a status commit"):
+				c.reconcile_component({})
+			inventory.assert_called_once_with(dc.CORE)
+			admit.assert_not_called()
+			gate.assert_not_called()
+
 	def test_component_registry_and_modes_are_allowlisted(self):
 		self.assertEqual(len(dc.COMPONENTS), 9)
 		self.assertEqual(dc.component_modes(""), {})
@@ -232,11 +278,9 @@ class PolicyTests(unittest.TestCase):
 
 	def test_retired_editor_cannot_be_coordinated(self):
 		self.assertNotIn("veforall", dc.COMPONENTS)
-		self.assertEqual(dc.component_modes('{"veforall":"active"}'), {})
-		self.assertEqual(dc.component_modes('{"veforall":"pilot","vector":"active"}'), {"vector": "active"})
-		self.assertEqual(dc.additional_repositories('{"veforall":"active"}'), "")
-		with self.assertRaises(ValueError):
-			dc.component_modes('{"veforall":"invalid"}')
+		for raw in ('{"veforall":"active"}', '{"veforall":"pilot","vector":"active"}', '{"veforall":"invalid"}'):
+			with self.assertRaises(ValueError):
+				dc.component_modes(raw)
 
 	def test_component_candidate_namespaces_do_not_collide(self):
 		branch = dc.candidate_branch(12, H, F, "wikiseo")
@@ -275,7 +319,7 @@ class PolicyTests(unittest.TestCase):
 		})
 		self.assertEqual(events["schedule"], [{"cron": "7,17,27,37,47,57 * * * *"}])
 		self.assertEqual(events["push"]["branches"], ["main"])
-		self.assertIn("workflow_dispatch", events)
+		self.assertEqual(events["workflow_dispatch"], {})
 		self.assertEqual(set(events["repository_dispatch"]["types"]), {
 			"wikidebates-core-changed", "wikidebates-component-changed",
 		})
@@ -285,6 +329,17 @@ class PolicyTests(unittest.TestCase):
 		self.assertIn("github.event.workflow_run.name == 'Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)' && "
 			"github.event.workflow_run.head_repository.full_name == github.repository && "
 			"startsWith(github.event.workflow_run.head_branch, 'deploy-coordinated/')", job["if"])
+		steps = {step.get("id"): step["with"] for step in job["steps"] if "with" in step}
+		for token in ("core", "additional", "farm"):
+			self.assertEqual(steps[token]["permission-statuses"], "write")
+		for token in ("core", "additional"):
+			self.assertEqual(steps[token]["permission-contents"], "read")
+			self.assertEqual(steps[token]["permission-pull-requests"], "read")
+		self.assertEqual(steps["farm"]["permission-contents"], "write")
+		self.assertEqual(steps["farm"]["permission-pull-requests"], "write")
+		self.assertEqual(steps["farm"]["permission-checks"], "read")
+		self.assertEqual(steps["farm"]["permission-actions"], "read")
+		self.assertEqual(job["steps"][-1]["run"], "python3 tests/ci/deploymentCoordinator.py")
 		self.assertEqual(job["concurrency"], {
 			"group": "wikidebates-deployment-coordinator",
 			"cancel-in-progress": False,
@@ -363,7 +418,7 @@ class PolicyTests(unittest.TestCase):
 		farm = pr(dc.FARM, ref=dc.candidate_branch(12, H, A, "vector"))
 		with patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
 				patch.object(c, "gate") as gate, patch.object(c, "pin") as pin:
-			c.ordinary_farm(farm)
+			c.ordinary_farm(farm, queued_base=A)
 			pin.assert_not_called()
 			self.assertEqual(gate.call_args.args[3], "pending")
 
@@ -375,7 +430,7 @@ class PolicyTests(unittest.TestCase):
 				patch.object(c, "gate") as gate, patch.object(c, "pin", return_value=A), \
 				patch.object(v, "pin", side_effect=[H, F]), patch.object(v, "main", return_value=A), \
 				patch.object(v, "ancestor", return_value=False):
-			c.ordinary_farm(farm, (v,))
+			c.ordinary_farm(farm, (v,), queued_base=A)
 			self.assertEqual(gate.call_args.args[3], "pending")
 
 	def test_stale_base_rejected(self):
@@ -417,6 +472,30 @@ class PolicyTests(unittest.TestCase):
 			if not merged:
 				self.assertTrue(any(call.args[0] == dc.CORE and call.args[3] == "success" for call in gate.call_args_list))
 				self.assertFalse(any(call.args[0] == dc.FARM and call.args[3] == "success" for call in gate.call_args_list))
+
+	def test_managed_final_snapshot_rejects_ref_repo_base_or_author_drift(self):
+		core = pr()
+		farm = pr(dc.FARM, head=F, ref=dc.candidate_branch(12, H, A))
+		for live_core, live_farm in (
+				(dict(core, head=dict(core["head"], ref="renamed")), farm),
+				(dict(core, head=dict(core["head"], repo={"full_name": "fork/source"})), farm),
+				(dict(core, base=dict(core["base"], ref="another")), farm),
+				(dict(core, base=dict(core["base"], sha=F)), farm),
+				(core, dict(farm, head=dict(farm["head"], ref="renamed"))),
+				(core, dict(farm, base=dict(farm["base"], sha=H))),
+				(core, dict(farm, user={"login": "another"})),
+				(core, dict(farm, draft=True))):
+			with self.subTest(core=live_core, farm=live_farm):
+				c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+				with patch.object(c, "pr", side_effect=[core, farm, live_core, live_farm]), \
+						patch.object(c, "main", return_value=A), patch.object(c, "exact_pr_merge", return_value=M), \
+						patch.object(c, "pin", return_value=A), patch.object(c, "ancestor", return_value=True), \
+						patch.object(c, "ensure_candidate", return_value=farm), patch.object(c, "validate_candidate"), \
+						patch.object(c, "farm_tests"), patch.object(c, "gate") as gate, patch.object(c, "write") as write:
+					c.reconcile_core(12, [])
+					write.assert_not_called()
+					self.assertTrue(gate.called)
+					self.assertTrue(all(call.args[3] == "pending" for call in gate.call_args_list))
 
 	def test_failed_farm_check_never_releases(self):
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
@@ -558,6 +637,26 @@ class PolicyTests(unittest.TestCase):
 				c.queue_eligible(entry, A, True)
 			checks.assert_called_once_with(farm, M)
 
+	def test_admission_repeats_source_history_proof_after_planning(self):
+		from types import SimpleNamespace
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
+		core = pr()
+		entry = SimpleNamespace(source=core, current=None)
+		with patch.object(c, "pr", return_value=core), patch.object(c, "main", return_value=A), \
+				patch.object(c, "pin", return_value=A) as pin, \
+				patch.object(c, "ancestor", side_effect=[True, False]) as ancestor, \
+				patch.object(c, "exact_pr_merge", return_value=M) as merge, \
+				patch.object(c, "find_candidate", return_value=None), patch.object(c, "candidate_ref"), \
+				patch.object(c, "ensure_candidate") as ensure, patch.object(c, "gate") as gate:
+			c.queue_eligible(entry, A, False)
+			c.reconcile_core(12, [], expected_head=H, expected_farm_base=A)
+			self.assertEqual(merge.call_count, 2)
+			self.assertEqual(pin.call_count, 2)
+			self.assertEqual(ancestor.call_count, 2)
+			ensure.assert_not_called()
+			self.assertEqual(gate.call_args.args[3], "pending")
+			self.assertIn("discard", gate.call_args.args[4])
+
 	def test_closed_deterministic_candidate_cannot_reserve_queue(self):
 		from types import SimpleNamespace
 		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "active", 42)
@@ -582,6 +681,20 @@ class PolicyTests(unittest.TestCase):
 		self.assertEqual(c.queue_reservation(farm), now)
 		c.api.pages.assert_called_once_with(dc.FARM, "/commits/" + F + "/statuses")
 		c.api.request.assert_not_called()
+
+	def test_pilot_reconcile_invalidates_once_and_preserves_ambiguous_halt(self):
+		c = dc.Coordinator(Mock(), "wd-deploy[bot]", "pilot", 42)
+		with patch.object(c, "open_prs", return_value=[]), \
+				patch.object(c, "reconcile_release", side_effect=RuntimeError("read failed")), \
+				patch.object(c, "invalidate_release") as invalidate:
+			self.assertEqual(c.reconcile_component({12: []}), [f"{c.repo} #12: read failed"])
+			invalidate.assert_called_once_with(12, [])
+		with patch.object(c, "open_prs", return_value=[]), \
+				patch.object(c, "reconcile_release", side_effect=dc.scheduling.AmbiguousWrite("lost response")), \
+				patch.object(c, "invalidate_release") as invalidate:
+			with self.assertRaises(dc.scheduling.AmbiguousWrite):
+				c.reconcile_component({12: []})
+			invalidate.assert_not_called()
 
 	def test_renew_queue_appends_a_non_authorizing_marker_only_after_expiry(self):
 		from datetime import timedelta
@@ -643,7 +756,8 @@ class PolicyTests(unittest.TestCase):
 		entry = SimpleNamespace(source=core, current=farm, reserved_since=created)
 		valid = dict(dc.scheduling.reservation_status(farm), creator={"login": c.bot}, created_at=now.isoformat())
 		for result in ({"unexpected": 1}, dict(valid, creator={"login": "other"}), dict(valid, state="success"),
-				dict(valid, created_at=created.isoformat())):
+				dict(valid, created_at=created.isoformat()),
+				dict(valid, created_at=(now + timedelta(minutes=5)).isoformat())):
 			with self.subTest(result=result), patch.object(c, "pr", side_effect=lambda repo, number: core if repo == dc.CORE else farm), \
 					patch.object(c, "main", return_value=A), patch.object(c, "validate_candidate"), \
 					patch.object(c, "queue_reservation", return_value=None), patch.object(c, "gate") as gate, \

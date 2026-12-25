@@ -16,7 +16,6 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 
 import deploymentScheduling as scheduling
-import deploymentBatching as batching
 
 CORE = "wikidebates/wikidebates-core"
 FARM = "wikidebates/wikidebates-mediawiki-farm"
@@ -91,28 +90,23 @@ COMPONENTS = {
 		{**PUBLIC_CHECKS, **REVIEWED_HTTP_CHECKS, "integrated": "farm-cross-extension-checks.yml",
 			"interlanguage": "interlanguage-php-checks.yml", "php": "pageforms-integration-checks.yml"}),
 	"replacetext": Component("replacetext", "wikidebates/wikidebates-replacetext-custom", "extensions/ReplaceText", 27866809,
-		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+		{"component-baseline"}, dict(PUBLIC_CHECKS)),
 	"thanks": Component("thanks", "wikidebates/wikidebates-thanks", "extensions/Thanks", 27866808,
-		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+		{"component-baseline"}, dict(PUBLIC_CHECKS)),
 	"contactpage": Component("contactpage", "wikidebates/wikidebates-contactpage", "extensions/ContactPage", 27866810,
-		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+		{"component-baseline"}, dict(PUBLIC_CHECKS)),
 	"hitcounters": Component("hitcounters", "wikidebates/wikidebates-hitcounters", "extensions/HitCounters", 27866812,
-		{"component-baseline"}, {**PUBLIC_CHECKS, **{}}),
+		{"component-baseline"}, dict(PUBLIC_CHECKS)),
 }
 
 
 def component_modes(raw):
 	modes = json.loads(raw or "{}")
 	if not isinstance(modes, dict) or any(
-		(slug not in COMPONENTS and slug != "veforall") or slug == "core" or mode not in ("pilot", "active")
+		slug not in COMPONENTS or slug == "core" or mode not in ("pilot", "active")
 		for slug, mode in modes.items()
 	):
 		raise ValueError("Invalid DEPLOYMENT_COMPONENTS: use known non-Core slugs and pilot/active")
-	# Old repository variables may still mention the retired standalone editor.
-	# Accept only its previously valid modes, then exclude it from coordination.
-	if "veforall" in modes:
-		print("Ignoring retired veforall component; remove it from DEPLOYMENT_COMPONENTS", file=sys.stderr)
-		del modes["veforall"]
 	return modes
 
 
@@ -158,8 +152,7 @@ class ApiHalt(Exception):
 
 
 class Api:
-	def __init__(self, core_token, farm_token, additional=None, *, read_only=False):
-		self.read_only = read_only
+	def __init__(self, core_token, farm_token, additional=None):
 		self.tokens = {CORE: core_token, FARM: farm_token, **(additional or {})}
 		self.immutable = {}
 		self.requests = 0
@@ -182,8 +175,6 @@ class Api:
 			self.candidates_reused += 1
 
 	def request(self, repo, path, method="GET", data=None, missing=False):
-		if self.read_only and (method != "GET" or data is not None):
-			raise RuntimeError("Read-only batch preview prohibits API mutations")
 		# Git objects and comparisons of two full object IDs cannot change.
 		# Never cache PRs, branch heads, statuses, checks, rules or missing objects.
 		cacheable = method == "GET" and data is None and bool(re.fullmatch(
@@ -372,10 +363,10 @@ class Coordinator:
 		self.status(repo, pr["head"]["sha"], context, state, reason, target)
 		# GitHub can evaluate a synthetic merge commit rather than the PR head.
 		# Never put success on an unverified synthetic commit.
+		if (not merge or merge == pr["head"]["sha"]) and state != "success" and pr["state"] == "open":
+			merge = pr.get("merge_commit_sha")
 		if merge and merge != pr["head"]["sha"]:
 			self.status(repo, merge, context, state, reason, target)
-		elif state != "success" and pr["state"] == "open" and pr.get("merge_commit_sha"):
-			self.status(repo, pr["merge_commit_sha"], context, state, reason, target)
 
 	def expected_candidate_tree(self, base, head):
 		# Recompute the exact single-gitlink replacement from immutable Git
@@ -526,6 +517,17 @@ class Coordinator:
 		return scheduling.reservation_timestamp(pr,
 			self.api.pages(FARM, f"/commits/{pr['head']['sha']}/statuses"), self.bot)
 
+	def publish_reservation(self, pr, minimum):
+		# One receipt policy for ordinary and managed turns. Never replay a
+		# marker after a lost or unverifiable response.
+		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
+		try:
+			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
+			if mark is None or not minimum <= mark <= datetime.now(timezone.utc):
+				raise ValueError("Invalid reservation receipt")
+		except (ValueError, KeyError, TypeError, AttributeError):
+			raise scheduling.AmbiguousWrite("Unverified reservation receipt; reconcile before another write") from None
+
 	def renew_queue(self, entry, farm_base):
 		# An expired candidate has already passed the exact Farm checks during
 		# eligibility. A scheduling marker is not a gate or a CI attestation.
@@ -547,15 +549,21 @@ class Coordinator:
 		observed = self.queue_reservation(pr) or scheduling.timestamp(pr["created_at"])
 		if observed != entry.reserved_since or datetime.now(timezone.utc) < observed + scheduling.RESERVATION:
 			raise RuntimeError("Reservation changed or has not expired")
-		# Unlike a gate update, this deliberately appends a new timestamp only
-		# after a complete turn has expired. Never replay a lost response.
-		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
-		try:
-			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
-			if mark is None or mark < observed + scheduling.RESERVATION:
-				raise ValueError("Invalid renewed reservation")
-		except (ValueError, KeyError, TypeError, AttributeError):
-			raise scheduling.AmbiguousWrite("Unverified reservation response; reconcile before another write") from None
+		self.publish_reservation(pr, observed + scheduling.RESERVATION)
+
+	def verify_source_tree(self, source, core_main, farm_base):
+		# Planning and admission prove the same source independently. Do not
+		# reuse a planning result after the shared delivery slot is selected.
+		head = source["head"]["sha"]
+		merge = None
+		if source["state"] == "open":
+			merge = self.exact_pr_merge(self.repo, source, core_main)
+		else:
+			self.merged_core(source, head, core_main)
+		pin = self.pin(farm_base)
+		if pin != head and not self.ancestor(self.repo, pin, head):
+			raise Blocked("Candidate would discard the currently pinned Core history")
+		return merge, pin == head
 
 	def queue_eligible(self, entry, farm_base, expired):
 		# Planning never grants a gate. Admission repeats the original live
@@ -564,16 +572,9 @@ class Coordinator:
 		head = entry.source["head"]["sha"]
 		if not self.source_allowed(source) or source["head"]["sha"] != head:
 			raise Blocked("Source changed during queue selection")
-		core_main = self.main(self.repo)
-		if source["state"] == "open":
-			self.exact_pr_merge(self.repo, source, core_main)
-		else:
-			self.merged_core(source, head, core_main)
-		pin = self.pin(farm_base)
-		if pin == head:
+		_, already_pinned = self.verify_source_tree(source, self.main(self.repo), farm_base)
+		if already_pinned:
 			return
-		if not self.ancestor(self.repo, pin, head):
-			raise Blocked("Candidate would discard the currently pinned Core history")
 		if entry.current is None:
 			# A deliberately closed deterministic PR or malformed orphan ref
 			# must not monopolize the queue before any candidate is created.
@@ -621,13 +622,12 @@ class Coordinator:
 		try:
 			self.reconcile_release(number, old_prs, expected_head, expected_farm_base)
 		except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
-			if expected_head is not None:
-				# Preserve the previous best-effort invalidation for the queued
-				# owner; ambiguous mutation/permission halts are not caught.
-				try:
-					self.invalidate_release(number, old_prs)
-				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
-					raise RuntimeError(f"{error}; could not invalidate: {invalidation_error}") from None
+			# One best-effort invalidation path for queued and pilot releases.
+			# Ambiguous mutation/permission halts are not caught.
+			try:
+				self.invalidate_release(number, old_prs)
+			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
+				raise RuntimeError(f"{error}; could not invalidate: {invalidation_error}") from None
 			raise
 
 	def reconcile_release(self, number, old_prs, expected_head, expected_farm_base):
@@ -642,21 +642,14 @@ class Coordinator:
 		if expected_head is not None and (head != expected_head or farm_base != expected_farm_base):
 			self.invalidate_release(number, old_prs)
 			return
-		core_merge = None
 		try:
-			if core_pr["state"] == "open":
-				core_merge = self.exact_pr_merge(self.repo, core_pr, core_main)
-			else:
-				self.merged_core(core_pr, head, core_main)
-			pin = self.pin(farm_base)
-			if pin == head:
+			core_merge, already_pinned = self.verify_source_tree(core_pr, core_main, farm_base)
+			if already_pinned:
 				for pr in old_prs:
 					self.close(pr)
 				if core_pr["state"] == "open":
-					self.gate(self.repo, core_pr, CORE_GATE, "success", "Exact Core pin already deployed", merge=core_merge)
+					self.gate(self.repo, core_pr, CORE_GATE, "success", "Exact component pin already in Farm main", merge=core_merge)
 				return
-			if not self.ancestor(self.repo, pin, head):
-				raise Blocked("Candidate would discard the currently pinned Core history")
 			farm_pr = self.ensure_candidate(number, head, farm_base)
 		except Superseded as error:
 			for pr in old_prs:
@@ -682,10 +675,11 @@ class Coordinator:
 			live_core = self.pr(self.repo, number)
 			live_farm = self.pr(FARM, farm_pr["number"])
 			if (self.main(FARM) != farm_base or self.main(self.repo) != core_main
-					or live_core["head"]["sha"] != head or live_core["state"] != core_pr["state"]
-					or live_farm["head"]["sha"] != farm_pr["head"]["sha"]
-					or live_farm["state"] != "open" or live_farm.get("merge_commit_sha") != farm_merge
-					or not self.selected(live_core) or live_core.get("draft")):
+					or not self.same_pr_snapshot(core_pr, live_core) or live_core["state"] != core_pr["state"]
+					or not self.source_allowed(live_core)
+					or not self.same_pr_snapshot(farm_pr, live_farm) or live_farm["state"] != "open"
+					or live_farm.get("merge_commit_sha") != farm_merge
+					or live_farm["user"]["login"] != self.bot or live_farm.get("draft") != farm_pr.get("draft")):
 				raise Blocked("PR or main changed during verification")
 			if core_pr["state"] == "open":
 				if live_core.get("merge_commit_sha") != core_merge:
@@ -712,7 +706,7 @@ class Coordinator:
 			}, "PUT")
 			if not result.get("merged"):
 				raise RuntimeError("GitHub did not merge deployment PR")
-			print(f"Deployed Farm #{farm_pr['number']}: {result['sha']}")
+			print(f"Merged Farm PR #{farm_pr['number']}: {result['sha']}")
 		except Blocked as error:
 			self.gate(FARM, farm_pr, FARM_GATE, "pending", str(error), core_pr["html_url"])
 			if core_pr["state"] == "open":
@@ -734,7 +728,7 @@ class Coordinator:
 			and pr["base"]["sha"] == farm_base and bool(repo_name(pr["head"].get("repo")))
 			and not pr["head"]["ref"].startswith(RESERVED_PREFIX))
 
-	def same_ordinary_snapshot(self, snapshot, live):
+	def same_pr_snapshot(self, snapshot, live):
 		return (live["number"] == snapshot["number"] and live["head"]["sha"] == snapshot["head"]["sha"]
 			and live["head"]["ref"] == snapshot["head"]["ref"]
 			and repo_name(live["head"].get("repo")) == repo_name(snapshot["head"].get("repo"))
@@ -743,7 +737,7 @@ class Coordinator:
 
 	def ordinary_live(self, snapshot, farm_base):
 		pr = self.pr(FARM, snapshot["number"])
-		if (not self.ordinary_queue_allowed(pr, farm_base) or not self.same_ordinary_snapshot(snapshot, pr)
+		if (not self.ordinary_queue_allowed(pr, farm_base) or not self.same_pr_snapshot(snapshot, pr)
 				or self.main(FARM) != farm_base):
 			raise Blocked("Ordinary Farm PR or main changed during queue selection")
 		return pr
@@ -760,15 +754,20 @@ class Coordinator:
 				raise Blocked("Gitlink not reachable from main: " + coordinator.pin_path)
 		return merge
 
+	def verify_ordinary_tree(self, pr, base, peers, *, require_baseline):
+		merge = self.ordinary_tree(pr, base, peers)
+		patch_release = pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX)
+		if patch_release:
+			self.verify_patch_release(pr, base, merge)
+		elif require_baseline:
+			self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
+		return merge, patch_release
+
 	def ordinary_queue_eligible(self, entry, farm_base, peers, expired):
 		pr = self.ordinary_live(entry.source, farm_base)
-		merge = self.ordinary_tree(pr, farm_base, peers)
-		if pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX):
-			self.verify_patch_release(pr, farm_base, merge)
-		elif expired:
-			# A first bounded turn can protect an ongoing CI campaign. A new
-			# turn after expiry is available only with fresh exact baseline CI.
-			self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
+		# A first bounded turn can protect an ongoing CI campaign. A new
+		# turn after expiry requires fresh exact baseline CI.
+		self.verify_ordinary_tree(pr, farm_base, peers, require_baseline=expired)
 		return pr
 
 	def reserve_ordinary(self, entry, farm_base, peers):
@@ -783,13 +782,7 @@ class Coordinator:
 		minimum = scheduling.timestamp(pr["created_at"]) if observed is None else observed + scheduling.RESERVATION
 		if now < minimum or self.main(FARM) != farm_base:
 			raise RuntimeError("Ordinary reservation has not expired or Farm main changed")
-		result = self.write(FARM, "/statuses/" + pr["head"]["sha"], scheduling.reservation_status(pr))
-		try:
-			mark = scheduling.reservation_timestamp(pr, [result], self.bot)
-			if mark is None or mark < minimum or mark > datetime.now(timezone.utc):
-				raise ValueError("Invalid ordinary reservation receipt")
-		except (ValueError, KeyError, TypeError, AttributeError):
-			raise scheduling.AmbiguousWrite("Unverified ordinary reservation; reconcile before another write") from None
+		self.publish_reservation(pr, minimum)
 
 	def defer_ordinary(self, snapshot, farm_base, reason):
 		# Stale base refs cannot merge under the existing strict rules. A
@@ -799,10 +792,12 @@ class Coordinator:
 		pr = self.pr(FARM, snapshot["number"])
 		if pr["state"] != "open":
 			return
-		if not self.same_ordinary_snapshot(snapshot, pr):
+		if not self.same_pr_snapshot(snapshot, pr):
 			raise RuntimeError("Competing ordinary PR changed before withdrawal")
+		if pr.get("draft"):
+			reason = "Draft PR: not in the delivery queue"
 		print(f"Farm #{pr['number']} deferred: {reason}")
-		self.gate(FARM, pr, FARM_GATE, "pending", "Waiting for the shared delivery slot")
+		self.gate(FARM, pr, FARM_GATE, "pending", reason)
 
 	def reconcile_ordinary_slot(self, entry, farm_base, peers):
 		try:
@@ -811,24 +806,17 @@ class Coordinator:
 			raise RuntimeError("Ordinary Farm candidate changed before admission") from error
 		self.ordinary_farm(pr, peers, queued_base=farm_base)
 
-	def ordinary_farm(self, pr, peers=(), *, queued_base=None):
+	def ordinary_farm(self, pr, peers=(), *, queued_base):
 		# The gate is branch-wide. Ordinary PRs retain their original merge
 		# policy; only the automatic MediaWiki patch-release path may merge.
 		try:
 			base = self.main(FARM)
-			if queued_base is not None and (base != queued_base or not self.ordinary_queue_allowed(pr, base)):
+			if base != queued_base or not self.ordinary_queue_allowed(pr, base):
 				raise Blocked("Ordinary Farm PR or main changed after queue selection")
-			merge = self.ordinary_tree(pr, base, peers)
-			patch_release = pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX)
-			if patch_release:
-				self.verify_patch_release(pr, base, merge)
-			elif queued_base is not None:
-				self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
+			merge, patch_release = self.verify_ordinary_tree(pr, base, peers, require_baseline=True)
 			live = self.pr(FARM, pr["number"])
-			if (self.main(FARM) != base or live["state"] != "open" or live["head"]["sha"] != pr["head"]["sha"]
-					or live.get("merge_commit_sha") != merge or (patch_release and live.get("draft"))
-					or (queued_base is not None and (not self.ordinary_queue_allowed(live, base)
-						or not self.same_ordinary_snapshot(pr, live)))):
+			if (self.main(FARM) != base or live.get("merge_commit_sha") != merge
+					or not self.ordinary_queue_allowed(live, base) or not self.same_pr_snapshot(pr, live)):
 				raise Blocked("Farm PR or main changed")
 			self.gate(FARM, pr, FARM_GATE, "success",
 				"Exact automatic MediaWiki release passed all checks" if patch_release else "Ordinary Farm PR: coordinated pins are safe",
@@ -878,7 +866,9 @@ class Coordinator:
 
 	def reconcile_component(self, managed):
 		numbers = set(managed)
-		for pr in self.open_prs(self.repo):
+		sources = self.open_prs(self.repo)
+		scheduling.require_distinct_status_commits(sources, self.repo)
+		for pr in sources:
 			if self.selected(pr) and not pr.get("draft") and repo_name(pr["head"].get("repo")) == self.repo:
 				numbers.add(pr["number"])
 		errors = []
@@ -887,62 +877,10 @@ class Coordinator:
 				self.reconcile_core(number, managed.get(number, []))
 			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
 				errors.append(f"{self.repo} #{number}: {error}")
-				# Best-effort invalidation: never turn an API error into a green gate.
-				try:
-					self.invalidate_release(number, managed.get(number, []))
-				except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as invalidation_error:
-					errors.append(f"Could not invalidate {self.repo} #{number}: {invalidation_error}")
+
 		return errors
 
-	def reconcile_ordinary(self, ordinary, peers):
-		# The active Farm rules require up-to-date branches. The list response
-		# already supplies the base SHA. Do not spend API quota repeatedly
-		# evaluating drafts or stale branches that cannot currently merge.
-		# A fresh list on the next event/scheduled pass admits updated branches.
-		base = self.main(FARM)
-		skipped = 0
-		errors = []
-		for pr in ordinary:
-			if pr.get("draft") or pr["base"]["sha"] != base:
-				skipped += 1
-				continue
-			try:
-				self.ordinary_farm(self.pr(FARM, pr["number"]), peers)
-			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
-				errors.append(f"Farm #{pr['number']}: {error}")
-		print(f"Ordinary Farm PRs: considered={len(ordinary) - skipped}, draft/stale={skipped}")
-		return errors
-
-	def preview_batch_plan(self, entries, owner, now, eligible, base, peers):
-		"""Observe the real queue winner and a possible batch without mutations."""
-		if self.api.read_only is not True or self.main(FARM) != base:
-			raise RuntimeError("Batch preview requires read-only API and current Farm base")
-		def prospective(entry, expired):
-			return (entry.coordinator.pin(base) != entry.source["head"]["sha"]
-				and eligible(entry, expired))
-		if (owner is None or batching.new_member(owner) is None
-				or owner.coordinator.pin(base) == owner.source["head"]["sha"]):
-			selected = ()
-		else:
-			selected = batching.select_new_batch(entries, owner, now, prospective)
-		plan = None
-		if selected:
-			active = {c.component.slug for c in (self, *peers) if c.mode == "active"}
-			members = tuple(batching.new_member(e) for e in selected)
-			plan = batching.build_plan(base, self.commit(FARM, base)["tree"]["sha"], members,
-				COMPONENTS, active, lambda sha: self.get(FARM, "/git/trees/" + sha))
-		if self.main(FARM) != base:
-			raise RuntimeError("Farm base changed during batch preview")
-		if plan is None:
-			print("Batch preview: no compatible new batch at this observation")
-		else:
-			print("Batch preview: " + plan.canonical_manifest())
-			print("Batch preview identity: " + plan.digest())
-		return plan
-
-	def run(self, peers=(), *, preview_batch=False):
-		if preview_batch and (self.mode != "active" or self.api.read_only is not True):
-			raise RuntimeError("Batch preview requires active mode and read-only API")
+	def run(self, peers=()):
 		if self.mode == "active":
 			self.verify_rules()
 			rules = self.get(FARM, "/rulesets/27838844")
@@ -951,9 +889,10 @@ class Coordinator:
 		coordinators = (self, *peers)
 		managed = {c.component.slug: {} for c in coordinators}
 		ordinary = []
-		for pr in self.open_prs(FARM):
-			if preview_batch and pr["head"]["ref"].startswith(batching.BRANCH_PREFIX):
-				raise RuntimeError("Existing batch candidate requires explicit recovery review")
+		farm_prs = self.open_prs(FARM)
+		if self.mode != "active":
+			scheduling.require_distinct_status_commits(farm_prs, FARM)
+		for pr in farm_prs:
 			owner = None
 			if pr["user"]["login"] == self.bot:
 				for c in coordinators:
@@ -972,12 +911,9 @@ class Coordinator:
 					elif c.component.slug == "minerva":
 						c.verify_rules(require_gate=False)
 				base = self.main(FARM)
-				options = {"ordinary": ordinary, "farm_coordinator": self, "peers": peers}
-				if preview_batch:
-					options["preview"] = lambda entries, owner, now, eligible: self.preview_batch_plan(
-						entries, owner, now, eligible, base, peers)
 				scheduling.reconcile_active(coordinators, managed, base, candidate_identity,
-					datetime.now(timezone.utc), Blocked, Superseded, **options)
+					datetime.now(timezone.utc), Blocked, Superseded,
+					ordinary=ordinary, farm_coordinator=self, peers=peers)
 			except (RuntimeError, KeyError, ValueError, urllib.error.URLError, TimeoutError) as error:
 				print(f"Shared delivery queue: {error}", file=sys.stderr)
 				return 1
@@ -989,17 +925,15 @@ class Coordinator:
 				if c.component.slug == "minerva":
 					c.verify_rules(require_gate=False)
 				errors.extend(c.reconcile_component(managed[c.component.slug]))
-			except (RuntimeError, KeyError, urllib.error.URLError, TimeoutError) as error:
+			except (RuntimeError, KeyError, ValueError, urllib.error.URLError, TimeoutError) as error:
 				errors.append(f"{c.repo}: {error}")
 		for error in errors:
 			print(error, file=sys.stderr)
 		return 1 if errors else 0
 
 
-def main(*, preview_batch=False):
+def main():
 	mode = os.environ.get("DEPLOYMENT_MODE", "")
-	if preview_batch and mode != "active":
-		raise RuntimeError("Batch preview requires active mode")
 	if mode not in ("pilot", "active"):
 		print("Coordinator disabled")
 		return 0
@@ -1010,12 +944,12 @@ def main(*, preview_batch=False):
 	if modes and not token:
 		raise RuntimeError("Additional component installation token missing")
 	api = Api(os.environ["CORE_TOKEN"], os.environ["FARM_TOKEN"],
-		{COMPONENTS[slug].repo: token for slug in modes}, read_only=preview_batch)
+		{COMPONENTS[slug].repo: token for slug in modes})
 	bot = os.environ["APP_SLUG"] + "[bot]"
 	app_id = int(os.environ.get("DEPLOYMENT_APP_ID") or "0")
 	peers = tuple(Coordinator(api, bot, modes[slug], app_id, COMPONENTS[slug]) for slug in sorted(modes))
 	try:
-		return Coordinator(api, bot, mode, app_id).run(peers, preview_batch=preview_batch)
+		return Coordinator(api, bot, mode, app_id).run(peers)
 	except scheduling.AmbiguousWrite as error:
 		print(str(error), file=sys.stderr, flush=True)
 		return 1
@@ -1036,8 +970,6 @@ def main(*, preview_batch=False):
 if __name__ == "__main__":
 	if sys.argv[1:] == ["--additional-repositories"]:
 		print(additional_repositories(os.environ.get("DEPLOYMENT_COMPONENTS")))
-	elif sys.argv[1:] == ["--preview-batch"]:
-		sys.exit(main(preview_batch=True))
 	elif not sys.argv[1:]:
 		sys.exit(main())
 	else:

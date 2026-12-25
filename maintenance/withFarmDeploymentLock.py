@@ -14,6 +14,7 @@ import time
 CACHE = Path("/home/users/webmaster/.cache")
 LOCK_DIR = CACHE / "wikidebates-deploy-staging"
 LOCK_NAME = ".farm-git-deploy.lock"
+MAX_WAIT_SECONDS = 1800
 LOCK_FD_ENV = "WD_FARM_DEPLOY_LOCK_FD"
 LOCK_MODE_ENV = "WD_FARM_DEPLOY_LOCK_MODE"
 
@@ -26,15 +27,15 @@ def require_private_directory(path, mode=None):
 		raise PermissionError("Deployment lock directory must have mode 0700")
 
 
-def acquire_lock(directory, shared=False, wait_seconds=0):
+def open_private_lock(directory, name):
 	require_private_directory(directory, 0o700)
 	directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 	try:
 		info = os.fstat(directory_fd)
 		if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
 			raise PermissionError("Invalid private deployment lock directory")
-		fd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-					 0o600, dir_fd=directory_fd)
+		fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+				  0o600, dir_fd=directory_fd)
 	finally:
 		os.close(directory_fd)
 	try:
@@ -42,19 +43,37 @@ def acquire_lock(directory, shared=False, wait_seconds=0):
 		if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
 				or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
 			raise PermissionError("Invalid private deployment lock")
-		if type(wait_seconds) is not int or not 0 <= wait_seconds <= 60:
-			raise ValueError("Deployment lock wait must be 0–60 seconds")
-		deadline = time.monotonic() + wait_seconds
-		mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+		return fd
+	except BaseException:
+		os.close(fd)
+		raise
+
+
+def retry_before(deadline):
+	remaining = deadline - time.monotonic()
+	if remaining <= 0:
+		return False
+	time.sleep(min(remaining, 0.1))
+	return True
+
+
+def acquire_lock(directory, shared=False, wait_seconds=0):
+	if type(wait_seconds) is not int or not 0 <= wait_seconds <= MAX_WAIT_SECONDS:
+		raise ValueError("Deployment lock wait must be 0–1800 seconds")
+	deadline = time.monotonic() + wait_seconds
+	# A waiting writer must not block shared work that an existing reader
+	# needs to finish (for example a campaign waiting for its cache worker).
+	# The original Farm inode is the sole authority for mutual exclusion.
+	fd = open_private_lock(directory, LOCK_NAME)
+	mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+	try:
 		while True:
 			try:
 				fcntl.flock(fd, mode | fcntl.LOCK_NB)
 				return fd
 			except BlockingIOError:
-				remaining = deadline - time.monotonic()
-				if remaining <= 0:
+				if not retry_before(deadline):
 					raise
-				time.sleep(min(remaining, 0.1))
 	except BaseException:
 		os.close(fd)
 		raise
@@ -102,14 +121,14 @@ def run_locked(directory, command, shared=False, wait_seconds=0):
 def main():
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--shared", action="store_true", help="Shared maintenance lock, not for deployers")
-	parser.add_argument("--wait", type=int, default=0, help="Bounded wait for the lock (0–60 seconds)")
+	parser.add_argument("--wait", type=int, default=0, help="Bounded wait for the lock (0–1800 seconds)")
 	if "--" not in sys.argv[1:]:
 		parser.error("Expected -- COMMAND [ARG ...]")
 	separator = sys.argv.index("--")
 	options = parser.parse_args(sys.argv[1:separator])
 	command = sys.argv[separator + 1:]
-	if not command or not 0 <= options.wait <= 60:
-		parser.error("Expected a command and a wait between 0 and 60 seconds")
+	if not command or not 0 <= options.wait <= MAX_WAIT_SECONDS:
+		parser.error("Expected a command and a wait between 0 and 1800 seconds")
 	if pwd.getpwuid(os.geteuid()).pw_name != "webmaster":
 		print("Run as webmaster, never root.", file=sys.stderr)
 		return 2

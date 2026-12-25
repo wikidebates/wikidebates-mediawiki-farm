@@ -150,49 +150,38 @@ class GitTreeTests(unittest.TestCase):
 			with self.subTest(path=path), self.assertRaises(ValueError):
 				ds.expected_gitlink_tree(self.tree, self.base, path, B)
 
-
-	def test_combined_gitlinks_match_real_git_across_shared_and_distinct_directories(self):
-		self.git("update-index", "--add", "--cacheinfo", "160000," + A + ",skins/Vector")
+	def test_root_and_deep_gitlinks_match_real_git(self):
+		for path in ("RootPin", "extensions/deep/Other"):
+			self.git("update-index", "--add", "--cacheinfo", "160000," + A + "," + path)
 		base = self.git("write-tree")
-		changes = [("extensions/Wikidebates", B), ("extensions/Other", C), ("skins/Vector", B)]
-		predicted = ds.expected_gitlinks_tree(self.tree, base, changes)
-		self.assertEqual(len(self.reads), 3)
-		self.assertEqual(len(set(self.reads)), 3)
-		self.assertEqual(predicted, ds.expected_gitlinks_tree(self.tree, base, list(reversed(changes))))
-		for path, head in changes:
-			self.git("update-index", "--cacheinfo", "160000," + head + "," + path)
-		self.assertEqual(predicted, self.git("write-tree"))
-		self.git("update-index", "--chmod=-x", "executable")
-		self.assertNotEqual(predicted, self.git("write-tree"))
+		for path, depth in (("RootPin", 1), ("extensions/deep/Other", 3)):
+			self.reads.clear()
+			predicted = ds.expected_gitlink_tree(self.tree, base, path, B)
+			self.assertEqual(len(self.reads), depth)
+			self.git("update-index", "--cacheinfo", "160000," + B + "," + path)
+			self.assertEqual(predicted, self.git("write-tree"))
+			self.git("update-index", "--cacheinfo", "160000," + A + "," + path)
 
-	def test_combined_gitlinks_reject_duplicate_overlap_bad_shape_and_oversize(self):
-		for changes in ([], {"extensions/Wikidebates": B},
-				[("extensions/Wikidebates", B), ("extensions/Wikidebates", B)],
-				[("extensions", B), ("extensions/Wikidebates", C)],
-				[("extensions/Wikidebates", B), ("extensions", C)],
-				[("extensions/../executable", B)], [("extensions/Other", "invalid")],
-				[("extensions/Other", B, C)], [(None, B)],
-				[(str(i), B) for i in range(4)]):
-			with self.subTest(changes=changes), self.assertRaises(ValueError):
-				ds.expected_gitlinks_tree(self.tree, self.base, changes)
+	def test_invalid_single_pin_inputs_refused_before_read(self):
+		for base, path, head in ((None, "extensions/Other", B), ("invalid", "extensions/Other", B),
+				(self.base, None, B), (self.base, "extensions/Other", "invalid"),
+				(self.base, "", B), (self.base, "/extensions/Other", B),
+				(self.base, "extensions//Other", B), (self.base, "extensions/./Other", B),
+				(self.base, "extensions/Other/", B), (self.base, "extensions/Other\0", B)):
+			with self.subTest(base=base, path=path, head=head), self.assertRaises(ValueError):
+				ds.expected_gitlink_tree(self.tree, base, path, head)
 		self.assertEqual(self.reads, [])
 
-	def test_combined_gitlinks_reject_bad_second_path_or_substituted_tree(self):
-		for path in ("extensions/file", "extensions/absent", "extensions/Wikidebates/child"):
-			with self.subTest(path=path), self.assertRaises(ValueError):
-				ds.expected_gitlinks_tree(self.tree, self.base, [("extensions/Other", C), (path, B)])
-		def changed(sha):
-			row = self.tree(sha)
-			if sha != self.base:
-				row["tree"][0]["sha"] = C
-			return row
+	def test_non_directory_and_wrong_tree_identity_refused(self):
 		with self.assertRaises(ValueError):
-			ds.expected_gitlinks_tree(changed, self.base, [("extensions/Wikidebates", B), ("extensions/Other", C)])
+			ds.expected_gitlink_tree(self.tree, self.base, "extensions/Other/child", B)
+		def wrong_identity(sha):
+			return dict(self.tree(sha), sha=C)
+		with self.assertRaises(ValueError):
+			ds.expected_gitlink_tree(wrong_identity, self.base, "extensions/Other", B)
 
-	def test_single_pin_api_keeps_exact_tree_and_noop_semantics(self):
+	def test_single_pin_api_keeps_noop_semantics(self):
 		self.assertEqual(ds.expected_gitlink_tree(self.tree, self.base, "extensions/Other", A), self.base)
-		self.assertEqual(ds.expected_gitlinks_tree(self.tree, self.base, [("extensions/Other", B)]),
-			ds.expected_gitlink_tree(self.tree, self.base, "extensions/Other", B))
 
 
 class QueueTests(unittest.TestCase):
@@ -320,7 +309,8 @@ class ReconcileQueueTests(unittest.TestCase):
 
 	def candidate(self, source, number, minutes, base=A):
 		return {"number": number, "state": "open", "created_at": (NOW - timedelta(minutes=minutes)).isoformat(),
-			"identity": (source["number"], source["head"]["sha"], base)}
+			"identity": (source["number"], source["head"]["sha"], base),
+			"head": {"sha": f"{number:040x}"}}
 
 	def coordinator(self, slug, sources, old=()):
 		c = Mock()
@@ -334,10 +324,10 @@ class ReconcileQueueTests(unittest.TestCase):
 
 	def run_queue(self, coordinators, managed):
 		return ds.reconcile_active(coordinators, managed, A, lambda row, slug: row["identity"], NOW,
-			self.Blocked, self.Superseded)
+			self.Blocked, self.Superseded, ordinary=(), farm_coordinator=coordinators[0])
 
 	def test_one_owner_revocation_before_new_candidate_across_components(self):
-		a, b, d = self.source(456, 80), self.source(457, 75), self.source(4, 90)
+		a, b, d = self.source(456, 80), self.source(457, 75, head=C), self.source(4, 90)
 		ca, cb = self.candidate(a, 822, 5), self.candidate(b, 823, 4)
 		cd = self.candidate(d, 824, 10, C)
 		core, hit = self.coordinator("core", [a, b]), self.coordinator("hitcounters", [d])
@@ -352,6 +342,36 @@ class ReconcileQueueTests(unittest.TestCase):
 		core.close.assert_not_called()
 		hit.close.assert_not_called()
 
+	def test_waiting_source_without_candidate_gets_pending_reason_before_admission(self):
+		a, b = self.source(456, 80), self.source(457, 75, head=C)
+		core = self.coordinator("core", [a, b])
+		calls = []
+		core.defer_queue.side_effect = lambda entry, base, reason: calls.append((entry.source["number"], reason))
+		core.reconcile_core.side_effect = lambda *args, **kw: calls.append(("admit", args[0]))
+		self.assertTrue(self.run_queue((core,), {"core": {}}))
+		self.assertEqual(calls, [(457, "Waiting for the coordinated delivery slot"), ("admit", 456)])
+		calls.clear()
+		core.queue_eligible.side_effect = self.Blocked("Waiting for the current PR merge reference")
+		self.assertFalse(self.run_queue((core,), {"core": {}}))
+		self.assertEqual(calls, [(456, "Waiting for the current PR merge reference"),
+			(457, "Waiting for the current PR merge reference")])
+
+	def test_source_commit_alias_or_duplicate_stops_all_admission(self):
+		a = self.source(456, 80)
+		for b in (self.source(457, 75), dict(self.source(457, 75, head=C), merge_commit_sha=B),
+				dict(self.source(456, 75, head=C))):
+			with self.subTest(b=b):
+				core = self.coordinator("core", [a, b])
+				hit = self.coordinator("hitcounters", [self.source(4, 90)])
+				with self.assertRaises(ValueError):
+					self.run_queue((hit, core), {"core": {}, "hitcounters": {}})
+				for c in (core, hit):
+					c.queue_eligible.assert_not_called()
+					c.defer_queue.assert_not_called()
+					c.reconcile_core.assert_not_called()
+					c.close.assert_not_called()
+					c.open_prs.assert_called_once_with(c.repo)
+
 	def test_revocation_failure_prevents_all_admissions(self):
 		a, b = self.source(456, 80), self.source(4, 90)
 		core, hit = self.coordinator("core", [a]), self.coordinator("hitcounters", [b])
@@ -363,11 +383,11 @@ class ReconcileQueueTests(unittest.TestCase):
 		hit.reconcile_core.assert_not_called()
 
 	def test_expired_or_blocked_owner_yields_no_recreation_of_deferred_candidate(self):
-		a, b = self.source(456, 80), self.source(457, 75)
+		a, b = self.source(456, 80), self.source(457, 75, head=C)
 		ca = self.candidate(a, 822, 46)
 		core = self.coordinator("core", [a, b])
 		self.assertTrue(self.run_queue((core,), {"core": {456: [ca]}}))
-		core.reconcile_core.assert_called_once_with(457, (), expected_head=B, expected_farm_base=A)
+		core.reconcile_core.assert_called_once_with(457, (), expected_head=C, expected_farm_base=A)
 		core.defer_queue.assert_called_once()
 		core.close.assert_not_called()
 		core.reconcile_core.reset_mock()

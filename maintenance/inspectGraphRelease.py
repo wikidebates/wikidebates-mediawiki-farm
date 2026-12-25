@@ -192,6 +192,113 @@ def successive_samples(samples, now):
 	return None
 
 
+# This is a read-only health signal, deliberately not the three-pass cron
+# certification. A manually started ordinary pass also produces a receipt.
+HEALTH_MAX_AGE = 180
+HEALTH_SCAN_LIMIT = 48
+
+
+def existing_private_dir(path):
+	info = path.lstat()
+	require(path.is_absolute() and path.resolve(strict=True) == path and
+		stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and
+		stat.S_IMODE(info.st_mode) == 0o700, "Invalid private directory")
+	return path
+
+
+def preflight_flags(folder, reviews, paths, launcher):
+	result = {}
+	for lang in LANGUAGES:
+		try:
+			row = read_event(folder / (lang + "-preflight.jsonl"), "preflight")
+			review = reviews[lang]
+			result[lang] = {
+				"ready": row.get("ready") is True,
+				"database": row.get("database_sha256") == review["database_sha256"],
+				"installation": bool(launcher["reviewed_installation_matches"](review, row)),
+				"runtime": bool(launcher["reviewed_runtime_matches"](review, row)),
+				"shared_review": bool(launcher["shared_review_matches"](paths[lang], review, row)),
+			}
+		except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+			result[lang] = None
+	return result
+
+
+def cron_health(runs, load, reviews, paths, launcher, now):
+	"""Evaluate fresh ordinary bilingual lease receipts, never mutate state."""
+	existing_private_dir(runs)
+	result = {"status": "unavailable", "reason": "no_recent_renewal_evidence",
+		"max_age_seconds": HEALTH_MAX_AGE, "last_success_age_seconds": None,
+		"min_lease_remaining_seconds": None, "latest_attempt_age_seconds": None,
+		"latest_preflight": None}
+	# Lexical order of canonical UTC names is chronological. Bound private
+	# report reads even after a long outage; older reports cannot prove health.
+	folders = sorted((p for p in runs.iterdir() if STAMP.fullmatch(p.name)),
+		key=lambda p: p.name, reverse=True)[:HEALTH_SCAN_LIMIT]
+	for folder in folders:
+		try:
+			existing_private_dir(folder)
+			stamp = datetime.datetime.strptime(folder.name[:16], "%Y%m%dT%H%M%SZ").replace(
+				tzinfo=datetime.timezone.utc).timestamp()
+			if stamp > now:
+				continue
+			summary = T["private_read"](folder / "summary.json", load)
+			if not isinstance(summary, dict) or summary.get("mode") != "maintain-reviewed":
+				continue
+			if result["latest_attempt_age_seconds"] is None:
+				result["latest_attempt_age_seconds"] = int(now - stamp)
+				result["latest_preflight"] = preflight_flags(folder, reviews, paths, launcher)
+			sample = renewal_sample(folder, load, reviews, paths, launcher, 0)
+			if sample is None or any(flags is None or not all(flags.values())
+				for flags in preflight_flags(folder, reviews, paths, launcher).values()):
+				continue
+			age = now - sample["started"]
+			remaining = min(sample["expiry"].values()) - now
+			result.update(last_success_age_seconds=int(age), min_lease_remaining_seconds=int(remaining))
+			if remaining <= 0:
+				result.update(status="stale", reason="lease_expired")
+			elif age > HEALTH_MAX_AGE:
+				result.update(status="stale", reason="renewal_overdue")
+			else:
+				result.update(status="healthy", reason="recent_bilingual_renewal")
+			break
+		except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+			continue
+	return result
+
+
+def health_command(args):
+	# No private_dir() (which creates directories), no locks, no PHP, no SQL.
+	# Do not disclose raw review data, paths, hashes or exception messages.
+	try:
+		mw = D["PRODUCTION"].resolve(strict=True)
+		launcher = runpy.run_path(str(mw / D["CORE"] / LAUNCHER))
+		load = launcher["load"]
+		state = existing_private_dir(args.directory)
+		active = existing_private_dir(args.review_directory)
+		paths = {lang: active / (lang + "-review.json") for lang in LANGUAGES}
+		plan = T["private_read"](state / "campaign.json", load)
+		require(plan["binding"]["mediawiki"] == str(mw), "Campaign checkout differs")
+		reviews = {lang: T["private_read"](paths[lang], load, 16384) for lang in LANGUAGES}
+		for lang in LANGUAGES:
+			launcher["validate_review"](reviews[lang], lang, state, plan)
+		def transition_pending():
+			return launcher["pending_handoff"](state) is not None or any(
+				T["exists"](state / name) for name in (T["HOLD"], T["PROGRESS"]))
+		pending_before = transition_pending()
+		result = cron_health(state / "maintenance-runs", load, reviews, paths, launcher, time.time())
+		if pending_before or transition_pending():
+			result.update(status="unavailable", reason="deployment_transition_pending")
+		elif any(T["private_read"](paths[lang], load, 16384) != reviews[lang] for lang in LANGUAGES):
+			result.update(status="unavailable", reason="active_review_changed")
+	except Exception:
+		# At the diagnostic boundary, even a malformed installation or an
+		# unexpected observation error must return a sanitized unhealthy result.
+		result = {"status": "unavailable", "reason": "health_observation_failed"}
+	print(json.dumps(result, ensure_ascii=True), flush=True)
+	return 0 if result["status"] == "healthy" else 1
+
+
 def cron_runner(crontab, state):
 	"""Match one installed minute entry in the private campaign directory."""
 	matches = []
@@ -292,10 +399,13 @@ def main():
 	mode.add_argument("--audit-retirement", action="store_true",
 		help="Read-only inventory of retired storage, registry and directory residues on six wikis")
 	mode.add_argument("--verify-cron", action="store_true", help="Passively observe three new ordinary renewal reports")
+	mode.add_argument("--cron-health", action="store_true", help="Read-only recent bilingual renewal health (JSON, exit 1 if unhealthy)")
 	parser.add_argument("--wait", type=int, default=240, help="Cron evidence wait bound (120-300 seconds)")
 	parser.add_argument("--directory", type=Path, default=Path.home() / "wd-graph-experiment-7e7eba0/state")
 	parser.add_argument("--review-directory", type=Path, default=Path.home() / "files/wikidebates-graph-reviews")
 	args = parser.parse_args()
+	if args.cron_health:
+		return health_command(args)
 	mw = D["PRODUCTION"].resolve(strict=True)
 	core = mw / D["CORE"]
 	launcher = runpy.run_path(str(core / "maintenance/runArgumentGraphCampaign.py"))

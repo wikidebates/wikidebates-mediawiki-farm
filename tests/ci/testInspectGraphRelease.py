@@ -1,5 +1,7 @@
 """Actual Git archive and passive maintenance receipt fixtures."""
+import contextlib
 import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -194,6 +196,90 @@ class InspectionTests(unittest.TestCase):
 		(folder / "fr-preflight.jsonl").chmod(0o644)
 		with self.assertRaises(RuntimeError):
 			sample(folder, load, reviews, paths, launcher, stamp - 1)
+
+	def test_cron_health_actual_private_receipts_and_runtime_refusal(self):
+		runs = self.root / "maintenance-runs"
+		runs.mkdir(mode=0o700)
+		stamp = datetime.datetime(2026, 12, 8, 21, 51, 1, tzinfo=datetime.timezone.utc).timestamp()
+		reviews = {lang: {"database_sha256": lang} for lang in ("fr", "en")}
+		paths = {lang: self.root / (lang + "-review.json") for lang in reviews}
+		launcher = {
+			"reviewed_installation_matches": lambda review, row: row["installation_match"],
+			"reviewed_runtime_matches": lambda review, row: row["runtime_match"],
+			"shared_review_matches": lambda path, review, row: row["shared_match"],
+		}
+		def receipt(start, status, runtime=True, expiry=300):
+			name = datetime.datetime.fromtimestamp(start, datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+			folder = runs / (name + "-aabbcc")
+			folder.mkdir(mode=0o700)
+			def write(name, row):
+				path = folder / name
+				path.write_text(json.dumps(row) + "\n")
+				path.chmod(0o600)
+			write("summary.json", {"mode": "maintain-reviewed", "status": status,
+				"wikis": {lang: {"reviewed_maintenance_checkpoint_status": "checkpoint-written"}
+					for lang in reviews} if status == "complete" else {}})
+			for lang in reviews:
+				write(lang + "-preflight.jsonl", {"event": "preflight", "ready": True,
+					"database_sha256": lang, "installation_match": True,
+					"runtime_match": runtime, "shared_match": True})
+				if status == "complete":
+					write(lang + "-maintain-reviewed.jsonl", {"event": "maintained", "status": "idle",
+						"pending_count_after_observed": 0, "reviewed_maintenance_checkpoint": {
+							"status": "checkpoint-written", "checkpoint_written": True,
+							"potential_valid_until": int(start) + expiry}})
+			return folder
+		def observe(now):
+			return M["cron_health"](runs, lambda path: json.loads(path.read_text()),
+				reviews, paths, launcher, now)
+		self.assertEqual(observe(stamp)["reason"], "no_recent_renewal_evidence")
+		receipt(stamp, "complete")
+		self.assertEqual(observe(stamp + 60)["status"], "healthy")
+		receipt(stamp + 60, "stopped", runtime=False)
+		# A recent failed attempt does not erase the still-fresh evidence.
+		row = observe(stamp + 120)
+		self.assertEqual(row["status"], "healthy")
+		self.assertEqual(row["latest_preflight"]["fr"], {"ready": True, "database": True,
+			"installation": True, "runtime": False, "shared_review": True})
+		self.assertFalse(row["latest_preflight"]["en"]["runtime"])
+		self.assertEqual(row["last_success_age_seconds"], 120)
+		self.assertEqual(observe(stamp + 181)["reason"], "renewal_overdue")
+		self.assertEqual(observe(stamp + 300)["reason"], "lease_expired")
+		# A future-dated receipt must never prove current health.
+		receipt(stamp + 600, "complete")
+		self.assertEqual(observe(stamp + 301)["reason"], "lease_expired")
+		fresh = receipt(stamp + 360, "complete")
+		self.assertEqual(observe(stamp + 361)["reason"], "recent_bilingual_renewal")
+		preflight = fresh / "fr-preflight.jsonl"
+		original = preflight.read_text()
+		preflight.write_text(json.dumps(json.loads(original) | {"installation_match": False}))
+		self.assertEqual(observe(stamp + 361)["reason"], "lease_expired")
+		preflight.write_text(original)
+		malformed = receipt(stamp + 362, "complete")
+		(malformed / "summary.json").write_text("[]")
+		self.assertEqual(observe(stamp + 363)["reason"], "recent_bilingual_renewal")
+		(fresh / "fr-maintain-reviewed.jsonl").chmod(0o644)
+		self.assertEqual(observe(stamp + 361)["reason"], "lease_expired")
+		before = sorted(str(p) for p in runs.rglob("*"))
+		observe(stamp + 361)
+		self.assertEqual(sorted(str(p) for p in runs.rglob("*")), before)
+
+	def test_health_command_sanitizes_unexpected_installation_error(self):
+		with (patch.dict(M["D"], {"PRODUCTION": self.root}), patch.object(
+			runpy, "run_path", side_effect=SyntaxError("private path")),
+			contextlib.redirect_stdout(io.StringIO()) as output):
+			self.assertEqual(M["health_command"](None), 1)
+		self.assertEqual(json.loads(output.getvalue()),
+			{"status": "unavailable", "reason": "health_observation_failed"})
+
+	def test_health_never_creates_missing_private_dirs(self):
+		missing = self.root / "missing"
+		with self.assertRaises(FileNotFoundError):
+			M["existing_private_dir"](missing)
+		self.assertFalse(missing.exists())
+		missing.mkdir(mode=0o755)
+		with self.assertRaises(RuntimeError):
+			M["existing_private_dir"](missing)
 
 	def test_optional_wakeup_and_passive_proof_exclude_each_other(self):
 		acquire = M["acquire_wakeup_exclusion"]

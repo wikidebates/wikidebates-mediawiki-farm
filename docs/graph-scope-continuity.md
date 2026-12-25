@@ -399,3 +399,53 @@ prepared object. Neither preparation nor the pointer grants execution.
 The new tests exercise the real private updater record shapes and Git
 boundary with synthetic approval, staged derivation and acceptance.
 No production worker/transport integration is claimed.
+
+## Production incident: local runtime drift (25 December)
+
+`maintenance/inspectGraphRuntimeDrift.py` is a bounded, standalone,
+read-only diagnostic over existing private maintenance preflights. It
+compares the latest finalized ordinary attempt per language with an older
+preflight bound to the **same active descriptor and runtime policy**. Run
+only as the campaign owner, after independent review of the diagnostic:
+
+```sh
+python3 -B /path/to/reviewed/inspectGraphRuntimeDrift.py \
+  --runs "$HOME/wd-graph-experiment-7e7eba0/state/maintenance-runs" \
+  --reviews "$HOME/files/wikidebates-graph-reviews"
+````
+
+The report contains only status, age, binding flags and names of changed
+exact-runtime components; it never emits hashes, settings, private paths
+or raw events. It uses no PHP, SQL, write, lease renewal or deployment.
+Where no matching historical preflight exists within the bounded scan,
+changed components remain null. A matching component fingerprint is not
+a proof of semantic equivalence, and a settings fingerprint difference
+cannot identify an individual setting or exclude other drift. The V2
+compatibility profile normalizes some exact-runtime components; do not
+infer that all reported exact differences caused a compatibility mismatch.
+A fresh native observation and, if settings changed, independent review
+of exact previous/current effective settings and graph semantics are still
+necessary. This diagnostic is not an approval or readiness proof.
+
+The incident requires a distinct local same-pair global recertification
+operation, not an exception to ordinary Git transition validation. Reuse
+Core's existing native bootstrap and Farm hold/progress/receipt machinery;
+require separate approval of exact target configuration and reviewed
+runtime, independently verify FR/EN, release the hold only after durable
+acceptance, and retain fail-closed readers and ordinary native renewal.
+Scoped recovery is a separate operation: never derive historical opt-in
+from stale bytes or global recertification. The current legacy receipt
+name and Git-successor lineage cannot represent repeated same-pair
+rotations; any new receipt version must preserve old receipts and use an
+independently approved operation identity, exact descriptor succession,
+configuration hashes and durable claim. This is a remaining design and
+implementation task, not a new permission or a migration of live data.
+The FR redundant-title ledger must be reconciled with native recovery
+before resuming; never replay an already committed edit.
+
+Follow Core #552: use current main and exact CI, distinguish
+historical evidence, candidate evidence and production validation;
+retain a single authority/journal rather than a second transport.
+MCP #19 remains an obligatory later integration, not a blocker for the
+local adapter. Keep this PR draft until a real adapter and its recovery
+and authorization boundaries are validated; no deployment from this PR.

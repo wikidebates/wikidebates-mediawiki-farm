@@ -62,11 +62,29 @@ private graph review files; the original `-- COMMAND` syntax remains exclusive.
 An optional `--wait 10` waits up to ten seconds before returning 75 on
 contention. Do not retry a deployment by bypassing the lock.
 
+There is only one private Farm flock. A waiting exclusive request does not
+block shared work until it actually holds that lock. The former admission
+flock caused a production deadlock during Farm #1002: a displayed-title
+campaign held a shared lock while waiting for a separate cache worker;
+the waiting deployment prevented that worker from acquiring its own shared
+lock. Never unlink the old admission inode during migration, even though
+new callers no longer use it.
+
+`updateWikidebates.py` waits up to 1800 seconds for exclusive acquisition
+(the hourly cache envelope is 840 seconds); shared checks and preparation
+retain their 60-second bound. Scheduled maintenance can still use wait 0
+and its existing exit-75 skip handling. Direct legacy `flock` callers
+still exclude deployment on the original inode. No FIFO or strict writer
+priority is promised. Optional reviewed full cache reconstruction can yield
+cooperatively to a pending deployment at safe boundaries (Core #521);
+ordinary cache renewal and dependencies of admitted maintenance must remain
+eligible until the actual exclusive lock is acquired.
+
 The wrapper passes the real open lock descriptor and its mode to children.
 A coordinated post-deployment maintenance command can validate and reuse the
 inherited exclusive descriptor without dropping it or creating a second lock.
 A standalone maintenance command takes a shared lock; multiple independent
-campaigns still need their own database/campaign locks. The file is never
+campaigns still need their own database/campaign locks. The Farm lock file is never
 unlinked. This lock does not authorize graph projections or certificates,
 and cannot protect deployments that ignore it.
 

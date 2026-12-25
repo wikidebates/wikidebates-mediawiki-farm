@@ -34,6 +34,23 @@
 					"run": "git diff --name-only -z --diff-filter=ACMR 'HEAD^1' HEAD -- '*.json' |\n\twhile IFS= read -r -d '' file; do\n\t\tpython3 -m json.tool \"$file\" > /dev/null\n\tdone"
 				},
 				{
+					"name": "Detect changed npm lockfiles",
+					"id": "changed_npm",
+					"run": "if test -n \"$(git diff --name-only --diff-filter=ACMR 'HEAD^1' HEAD -- package-lock.json extensions/Flow/package-lock.json extensions/PageFormsWikidebates/package-lock.json)\"; then\n\techo 'npm=true' >> \"$GITHUB_OUTPUT\"\nfi"
+				},
+				{
+					"uses": "actions/setup-node@v4",
+					"if": "steps.changed_npm.outputs.npm == 'true'",
+					"with": {
+						"node-version": "22"
+					}
+				},
+				{
+					"name": "Verify changed npm lockfiles with npm ci",
+					"if": "steps.changed_npm.outputs.npm == 'true'",
+					"run": "set -euo pipefail\nfor dir in . extensions/Flow extensions/PageFormsWikidebates; do\n\tif ! git diff --quiet 'HEAD^1' HEAD -- \"$dir/package-lock.json\"; then\n\t\t(cd \"$dir\" && npm ci --ignore-scripts --no-audit --no-fund)\n\tfi\ndone\ngit diff --exit-code -- package-lock.json extensions/Flow/package-lock.json extensions/PageFormsWikidebates/package-lock.json"
+				},
+				{
 					"name": "Verify tracked submodule pins without network",
 					"run": "python3 tests/ci/auditPinnedDependencies.py --offline"
 				},
@@ -78,7 +95,7 @@
 				},
 				{
 					"name": "Verify reviewed graph deployment policy",
-					"run": "python3 tests/ci/testDeployCompatibleGraphRelease.py\npython3 tests/ci/testGraphReleaseTransition.py\npython3 tests/ci/testInspectGraphRelease.py\npython3 -B tests/ci/testDeploymentGraphScopeContinuity.py\npython3 -B tests/ci/testDeploymentGraphScopeEvidence.py\npython3 -B tests/ci/testDeploymentGraphScopeRecovery.py\npython3 -B tests/ci/testDeploymentGraphScopeHandoff.py\npython3 -B tests/ci/testDeploymentGraphScopeFiles.py\npython3 -B tests/ci/testDeploymentGraphScopeObservation.py"
+					"run": "python3 tests/ci/testDeployCompatibleGraphRelease.py\npython3 tests/ci/testGraphReleaseTransition.py\npython3 tests/ci/testInspectGraphRelease.py\npython3 -B tests/ci/testDeploymentGraphScopeContinuity.py\npython3 -B tests/ci/testDeploymentGraphScopeEvidence.py\npython3 -B tests/ci/testDeploymentGraphScopeRecovery.py\npython3 -B tests/ci/testDeploymentGraphScopeHandoff.py\npython3 -B tests/ci/testDeploymentGraphScopeFiles.py\npython3 -B tests/ci/testDeploymentGraphScopeObservation.py\npython3 -B tests/ci/testInspectGraphRuntimeDrift.py"
 				},
 				{
 					"name": "Verify reusable update and vendor recovery",
