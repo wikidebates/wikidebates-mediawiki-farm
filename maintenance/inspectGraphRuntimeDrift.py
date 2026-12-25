@@ -15,6 +15,7 @@ import stat
 import time
 
 LANGUAGES = ('fr', 'en')
+SCHEMA_TABLES = ('wk_argument_graph_change', 'wk_argument_graph_edge', 'wk_argument_graph_page')
 PARTS = ('settings_sha256', 'components_sha256', 'hook_descriptions_sha256',
          'wikidebates_source_sha256', 'versions_sha256', 'native_config_sha256')
 DIGEST = re.compile(r'[0-9a-f]{64}\Z')
@@ -82,6 +83,11 @@ def digest_ok(value):
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
 
 
+def schema_ok(value):
+    return (isinstance(value, dict) and set(value) == set(SCHEMA_TABLES) and
+            all(digest_ok(v) for v in value.values()))
+
+
 def classify(review, review_path, row):
     installed = row.get('reviewed_installation')
     install_matches = (isinstance(installed, dict) and
@@ -113,8 +119,9 @@ def report(runs, review_dir, now, max_reports=MAX_REPORTS):
     paths = {lang: review_dir / (lang + '-review.json') for lang in LANGUAGES}
     raw_reviews = {lang: read_private(paths[lang], 16384) for lang in LANGUAGES}
     reviews = {lang: parse(raw_reviews[lang]) for lang in LANGUAGES}
-    require(all(review.get('language') == lang and all(digest_ok(review.get(k)) for k in
-                ('database_sha256', 'schema_sha256', 'capture_sha256', 'maintenance_runtime_sha256'))
+    require(all(review.get('language') == lang and schema_ok(review.get('schema_sha256')) and
+                all(digest_ok(review.get(k)) for k in
+                ('database_sha256', 'capture_sha256', 'maintenance_runtime_sha256'))
                 for lang, review in reviews.items()))
     names = []
     with os.scandir(runs) as entries:

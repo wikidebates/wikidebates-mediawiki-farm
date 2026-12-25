@@ -25,7 +25,7 @@ class DriftTests(unittest.TestCase):
             path.mkdir(mode=0o700)
         self.review = {}
         for lang in drift.LANGUAGES:
-            self.review[lang] = {'language': lang, 'schema_sha256': D, 'capture_sha256': D,
+            self.review[lang] = {'language': lang, 'schema_sha256': {k: D for k in drift.SCHEMA_TABLES}, 'capture_sha256': D,
                 'database_sha256': D if lang == 'fr' else E, 'maintenance_runtime_sha256': D,
                 'maintenance_compatibility_sha256': D}
             self.write(self.reviews / (lang + '-review.json'), self.review[lang])
@@ -47,7 +47,7 @@ class DriftTests(unittest.TestCase):
                 parts['settings_sha256'] = E
             event = {'event': 'preflight', 'coverage_certified': False, 'readers_enabled': False,
                 'ready': True, 'database_sha256': review['database_sha256'],
-                'reviewed_installation': {'schema_sha256': D, 'capture_sha256': D, 'checkpoint_state': 'published'},
+                'reviewed_installation': {'schema_sha256': review['schema_sha256'], 'capture_sha256': D, 'checkpoint_state': 'published'},
                 'configured_review_descriptor_sha256': E if unbound else drift.fingerprint(review),
                 'configured_review_source_sha256': hashlib.sha256(str(self.reviews / (lang + '-review.json')).encode()).hexdigest(),
                 'runtime_sha256': E if change else D, 'maintenance_compatibility_sha256': E if change else D,
@@ -97,6 +97,25 @@ class DriftTests(unittest.TestCase):
         self.assertEqual(drift.report(self.runs, self.reviews, NOW)['wikis']['fr']['status'], 'unavailable')
         with self.assertRaises(ValueError):
             drift.parse(b'{"key":1,"key":2}')
+
+    def test_real_schema_map_requires_exact_table_set_and_digests(self):
+        for invalid in (D, {}, {k: D for k in drift.SCHEMA_TABLES[:-1]},
+                        {**{k: D for k in drift.SCHEMA_TABLES}, 'extra': E},
+                        {k: 'invalid' for k in drift.SCHEMA_TABLES}):
+            self.review['fr']['schema_sha256'] = invalid
+            self.write(self.reviews / 'fr-review.json', self.review['fr'])
+            with self.assertRaises(ValueError):
+                drift.report(self.runs, self.reviews, NOW)
+
+    def test_one_schema_table_mismatch_is_unbound(self):
+        folder = self.run_record('20261225T120000Z-000001')
+        path = folder / 'fr-preflight.jsonl'
+        event = json.loads(path.read_text())
+        event['reviewed_installation']['schema_sha256'][drift.SCHEMA_TABLES[0]] = E
+        self.write(path, event)
+        result = drift.report(self.runs, self.reviews, NOW)
+        self.assertEqual(result['wikis']['fr']['status'], 'unbound')
+        self.assertFalse(result['wikis']['fr']['binding']['installation'])
 
     def test_v1_uses_exact_runtime(self):
         self.review['fr'].pop('maintenance_compatibility_sha256')
