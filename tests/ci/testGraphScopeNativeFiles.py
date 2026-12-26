@@ -1,0 +1,170 @@
+"""Compose the finite file step with actual private CI CLI/FPM observations.
+
+No production entry point. The PHP lab holds the disposable SQL fixture.
+Handoff IDs, authority, peer seal and claim phase are explicitly synthetic.
+Do not infer an installed adapter or independently authorized rotation.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "maintenance"))
+import graphScopeContinuity as scope
+import graphScopeEvidence as evidence
+import graphScopeFiles as files
+import graphScopeHandoff as handoff
+import graphScopeObservation as observation
+import graphScopeRecovery as recovery
+
+
+def run(command, env):
+	result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
+		stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=True)
+	assert len(result.stdout) <= 8192
+	return result.stdout
+
+
+def exercise(state):
+	assert os.geteuid() != 0 and os.environ.get("CI") == os.environ.get("GITHUB_ACTIONS") == "true"
+	assert os.environ.get("WD_TEST_DISPOSABLE_MARIADB") == "1"
+	assert re.fullmatch(r"/tmp/wikidebates-[0-9a-f]{16}/scope-native", str(state))
+	assert state.resolve(strict=True) == state
+	for path in (state.parent, state, state / "farm", state / "receipts"):
+		info = path.lstat()
+		assert stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+		assert stat.S_IMODE(info.st_mode) == 0o700 and path.resolve(strict=True) == path
+	assert not (Path(__file__).resolve().parents[2] / "LocalSettings.php").exists()
+	probe = state / "probe.php"
+	assert probe.is_file() and not probe.is_symlink()
+	assert stat.S_ISSOCK((state / "fpm.sock").lstat().st_mode)
+	source = state / "rotation.json"
+	assert stat.S_IMODE(source.lstat().st_mode) == 0o600 and not source.is_symlink()
+	assert source.stat().st_size <= 8192
+	data = json.loads(source.read_text())
+	lang = data["language"]
+	rotation = data["rotation"]
+	assert lang in scope.LANGUAGES and rotation in (1, 2)
+	base = {"PATH": "/usr/bin:/bin", "CI": "true", "GITHUB_ACTIONS": "true",
+		"WD_TEST_DISPOSABLE_MARIADB": "1", "WD_SCOPE_NATIVE_LAB": str(state)}
+
+	def cli():
+		return json.loads(run(["/usr/bin/php", "-d", "opcache.enable_cli=0",
+			str(probe), "observe"], base))
+
+	def web(action="observe"):
+		raw = run(["/usr/bin/cgi-fcgi", "-bind", "-connect", str(state / "fpm.sock")],
+			base | {"SCRIPT_FILENAME": str(probe), "SCRIPT_NAME": "/probe.php",
+				"REQUEST_METHOD": "GET", "QUERY_STRING": action,
+				"REQUEST_URI": "/probe.php?" + action, "SERVER_PROTOCOL": "HTTP/1.1",
+				"SERVER_NAME": "example.test", "SERVER_PORT": "443", "HTTPS": "on",
+				"REMOTE_ADDR": "127.0.0.1", "REDIRECT_STATUS": "200"})
+		parts = re.split(br"\r?\n\r?\n", raw, maxsplit=1)
+		assert len(parts) == 2 and not re.search(br"^Status: [45]", parts[0], re.M | re.I)
+		return json.loads(parts[1])
+
+	before_cli, before_fpm = data["predecessor_cli"], data["predecessor_fpm"]
+	old = observation.compare_sapis(before_cli, before_fpm, lang=lang,
+		expected_descriptor=before_cli["descriptor_sha256"],
+		identity_review=before_cli["identity_review"], now=int(time.time()))
+	derived = data["next"]
+	next_descriptor = derived["descriptor_sha256"]
+	classification, new = observation.preserved_opt_in(old, derived, lang=lang,
+		previous_review=old.descriptor_sha256, next_review=next_descriptor, now=int(time.time()))
+	assert classification == "rotate"
+	farm, receipts = state / "farm", state / "receipts"
+	if rotation == 1:
+		run(["/usr/bin/git", "init", "-q", str(farm)], {"PATH": "/usr/bin:/bin", "HOME": str(state)})
+	assert evidence.git(farm, "rev-parse", "--show-toplevel").stdout == os.fsencode(farm) + b"\n"
+	target = farm / ("LocalSettings_" + lang + ".php")
+	originals = {name: (farm / name).read_bytes() for name in handoff.CONFIGS}
+	before = originals[target.name]
+	candidate = scope.replacement(before, old.contract, new)
+	# Synthetic release identities only; there is no real deployment or
+	# historical approval in this disposable lab. Use distinct receipts
+	# for both successive rotations on the same real configuration file.
+	a = (str(rotation) * 40, "a" * 40)
+	b = (str(rotation + 1) * 40, "b" * 40)
+	other = "en" if lang == "fr" else "fr"
+	accepted = handoff.CompletedHandoff(a, b, "a" * 64,
+		tuple(sorted({lang: old.descriptor_sha256, other: "b" * 64}.items())),
+		tuple(sorted({lang: next_descriptor, other: "c" * 64}.items())),
+		tuple(sorted((name, scope.digest(value)) for name, value in originals.items())))
+	plan = scope.Rotation(lang, a, b, old.contract, new, scope.digest(before),
+		scope.digest(candidate), rotation - 1, candidate)
+	payload = handoff.rotation_payload_digest(accepted, plan, old)
+	phase = "approved"
+	claims = 0
+
+	def observe():
+		current = observation.compare_sapis(cli(), web(), lang=lang,
+			expected_descriptor=next_descriptor, identity_review=old.identity_review,
+			now=int(time.time()))
+		assert current.contract == new
+		assert (current.physical_sha256, current.instance_sha256, current.epoch) == (
+			old.physical_sha256, old.instance_sha256, old.epoch)
+		# The PHP driver independently checks this wiki's native seal
+		# before and after the operation. The other wiki and common
+		# approval/journal are fixtures, not proof of actual authority.
+		live = recovery.Observation(b, "d" * 64, "d" * 64, True, True, True,
+			current.contract, current.contract, current.scope_value, current.scope_value,
+			target.read_bytes(), old)
+		return files.Binding(accepted, plan, phase, live, payload, payload)
+
+	def claim(binding):
+		nonlocal phase, claims
+		assert phase == binding.phase == "prepared" and claims == 0
+		claims += 1
+		phase = "attempted"
+		return observe()
+
+	def step():
+		return files.apply_file_step(farm=farm, state=receipts,
+			observe=observe, claim_attempt=claim)
+
+	def receipt():
+		return evidence.load_target_receipt(receipts, lang, b)
+
+	info = target.stat()
+	assert step().state == "receipt-prepared"
+	assert step().action == "acknowledge-prepared"
+	assert receipt().original == before and receipt().committed is None
+	phase = "prepared"
+	assert step().state == "replacement-written"
+	written = target.stat()
+	assert target.read_bytes() == candidate and written.st_ino != info.st_ino
+	assert (written.st_uid, written.st_gid, written.st_mode) == (info.st_uid, info.st_gid, info.st_mode)
+	assert receipt().committed is None and phase == "attempted" and claims == 1
+
+	# A real stale FPM worker refuses a completion attempt. Pretend that
+	# the replacement response was lost: the attempted phase is retained.
+	actual_cli, actual_fpm = cli(), web()
+	assert actual_cli["scope_enabled"] is True and actual_cli["scope_value"] == new
+	assert actual_fpm["scope_enabled"] is False and actual_fpm["scope_value"] == old.contract
+	try:
+		step()
+	except scope.Refused as error:
+		assert str(error) == "SCOPE_SAPI_DIVERGED"
+	else:
+		raise AssertionError("Divergent native SAPI accepted")
+	assert receipt().committed is None and target.stat().st_ino == written.st_ino
+	assert web("invalidate-scope") == {"invalidated": True, "sentinel_retained": True}
+	assert step().state == "receipt-committed"
+	assert step().action == "acknowledge-committed"
+	phase = "committed"
+	assert step().state == "complete"
+	assert receipt().committed == {"language": lang, "scope_enabled": True,
+		"cli_fpm": True, "both_seals_current": True}
+	assert claims == 1 and target.stat().st_ino == written.st_ino
+	assert target.read_bytes() == candidate
+	assert all((farm / name).read_bytes() == value for name, value in originals.items() if name != target.name)
+	print("WD_SCOPE_NATIVE_FILE_ROTATION=PASS %s rotation=%d" % (lang, rotation), flush=True)
+
+
+if __name__ == "__main__":
+	assert len(sys.argv) == 2
+	exercise(Path(sys.argv[1]))

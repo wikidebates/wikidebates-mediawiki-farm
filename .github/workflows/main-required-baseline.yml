@@ -55,16 +55,23 @@
 					"run": "python3 tests/ci/auditPinnedDependencies.py --offline"
 				},
 				{
+					"name": "Detect changed native scope runtime fixture",
+					"id": "scope_runtime",
+					"run": "if ! git diff --quiet 'HEAD^1' HEAD -- maintenance/GraphScopeContractEvidence.php maintenance/graphScopeContinuity.py maintenance/graphScopeEvidence.py maintenance/graphScopeFiles.py maintenance/graphScopeHandoff.py maintenance/graphScopeObservation.py maintenance/graphScopeRecovery.py tests/ci/testGraphScopeNativeFiles.py tests/ci/testGraphScopeNativeRuntime.php tests/ci/graphScopeNativeProbe.php tests/ci/graph-scope-native-runtime.sh; then\n\techo 'run=true' >> \"$GITHUB_OUTPUT\"\nfi"
+				},
+				{
 					"name": "Detect changed PHP",
 					"id": "changed_php",
 					"run": "if test -n \"$(git diff --name-only --diff-filter=ACMR 'HEAD^1' HEAD -- '*.php')\"; then\n\techo 'php=true' >> \"$GITHUB_OUTPUT\"\nfi"
 				},
 				{
 					"uses": "shivammathur/setup-php@v2",
-					"if": "steps.changed_php.outputs.php == 'true'",
+					"if": "steps.changed_php.outputs.php == 'true' || steps.scope_runtime.outputs.run == 'true'",
 					"with": {
 						"php-version": "8.4",
-						"coverage": "none"
+						"coverage": "none",
+						"extensions": "mbstring, intl, xml, dom, pdo_sqlite, sqlite3, mysqli, curl, posix, opcache",
+						"tools": "composer:v2"
 					}
 				},
 				{
@@ -73,12 +80,22 @@
 					"run": "git diff --name-only -z --diff-filter=ACMR 'HEAD^1' HEAD -- '*.php' |\n\twhile IFS= read -r -d '' file; do\n\t\tphp -l \"$file\"\n\tdone"
 				},
 				{
+					"name": "Exercise native scope observations against exact Core (when changed)",
+					"if": "steps.changed_php.outputs.php == 'true'",
+					"run": "set -euo pipefail\nif git diff --quiet 'HEAD^1' HEAD -- maintenance/GraphScopeContractEvidence.php tests/ci/testGraphScopeContractEvidence.php; then\n\texit 0\nfi\nexport GIT_TERMINAL_PROMPT=0\npin=$(git ls-tree HEAD -- extensions/Wikidebates | awk '{print $3}')\n[[ \"$pin\" =~ ^[0-9a-f]{40}$ ]]\nfixture=$(mktemp -d)\ntrap 'rm -rf -- \"$fixture\"' EXIT\ngit init --quiet \"$fixture\"\ngit -C \"$fixture\" fetch --no-tags --depth=1 https://github.com/wikidebates/wikidebates-core.git \"$pin\"\ngit -C \"$fixture\" checkout --quiet --detach FETCH_HEAD\ntest \"$(git -C \"$fixture\" rev-parse HEAD)\" = \"$pin\"\nphp -n tests/ci/testGraphScopeContractEvidence.php \"$fixture\""
+				},
+				{
+					"name": "Exercise actual private PHP-FPM and MariaDB scope transitions",
+					"if": "steps.scope_runtime.outputs.run == 'true'",
+					"run": "set -euo pipefail\nexport GIT_TERMINAL_PROMPT=0\npin=$(git ls-tree HEAD -- extensions/Wikidebates | awk '{print $3}')\n[[ \"$pin\" =~ ^[0-9a-f]{40}$ ]]\ngit init --quiet extensions/Wikidebates\ngit -C extensions/Wikidebates fetch --no-tags --depth=1 https://github.com/wikidebates/wikidebates-core.git \"$pin\"\ngit -C extensions/Wikidebates checkout --quiet --detach FETCH_HEAD\ntest \"$(git -C extensions/Wikidebates rev-parse HEAD)\" = \"$pin\"\ncomposer install --no-interaction --prefer-dist --no-progress\nif ! test -x /usr/sbin/php-fpm8.4 || ! test -x /usr/bin/cgi-fcgi; then\n\tsudo apt-get install -y --no-install-recommends php8.4-fpm libfcgi-bin\nfi\nbash tests/ci/graph-scope-native-runtime.sh"
+				},
+				{
 					"name": "Validate changed shell scripts",
 					"run": "git diff --name-only -z --diff-filter=ACMR 'HEAD^1' HEAD -- '*.sh' |\n\twhile IFS= read -r -d '' file; do\n\t\tbash -n \"$file\"\n\tdone"
 				},
 				{
 					"name": "Verify reviewed graph deployment policy",
-					"run": "python3 tests/ci/testDeployCompatibleGraphRelease.py\npython3 tests/ci/testGraphReleaseTransition.py\npython3 tests/ci/testInspectGraphRelease.py"
+					"run": "python3 tests/ci/testDeployCompatibleGraphRelease.py\npython3 tests/ci/testGraphReleaseTransition.py\npython3 tests/ci/testInspectGraphRelease.py\npython3 -B tests/ci/testDeploymentGraphScopeContinuity.py\npython3 -B tests/ci/testDeploymentGraphScopeEvidence.py\npython3 -B tests/ci/testDeploymentGraphScopeRecovery.py\npython3 -B tests/ci/testDeploymentGraphScopeHandoff.py\npython3 -B tests/ci/testDeploymentGraphScopeFiles.py\npython3 -B tests/ci/testDeploymentGraphScopeObservation.py\npython3 -B tests/ci/testInspectGraphRuntimeDrift.py"
 				},
 				{
 					"name": "Verify reusable update and vendor recovery",
