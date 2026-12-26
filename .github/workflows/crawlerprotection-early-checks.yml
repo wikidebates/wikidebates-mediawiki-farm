@@ -1,0 +1,29 @@
+name: CrawlerProtection early refusal checks
+on:
+  push:
+    branches:
+      - ops/early-recentchanges-denial-20261226
+  pull_request:
+    paths:
+      - 'extensions/CrawlerProtection/**'
+      - '.github/workflows/crawlerprotection-early-checks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+      - name: PHP syntax
+        run: find extensions/CrawlerProtection -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Early hook isolation tests
+        run: php tests/ci/crawlerProtectionEarlySmoke.php
