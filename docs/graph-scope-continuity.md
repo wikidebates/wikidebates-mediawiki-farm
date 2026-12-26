@@ -449,3 +449,25 @@ retain a single authority/journal rather than a second transport.
 MCP #19 remains an obligatory later integration, not a blocker for the
 local adapter. Keep this PR draft until a real adapter and its recovery
 and authorization boundaries are validated; no deployment from this PR.
+
+## Explicit same-pair global recertification boundary (manifest v3)
+
+The existing GraphReleaseTransition hold, progress, receipt and bootstrap
+sequence accepts a distinct V3 manifest only for identical Farm/Core endpoints.
+The operation digest includes a fresh explicit nonce, both prior and next
+review digests, the exact eight configuration file hashes, the exact target
+runtime fingerprints for FR/EN, and a disabled-only scope policy. V1/V2 Git
+transitions retain their different-endpoint rule. The coordinator skips checkout
+for V3, retains the same hold/receipt on interruption, refuses a completed
+operation replay, and requires a separately authenticated adapter callback before
+the hold, after recording the hold, before selection and before releasing the hold. That callback must
+check fresh SAPI/configuration/runtime evidence and approval; final acceptance
+requires both seals and disabled scopes. No callback implementation or authority
+is supplied by the coordinator. The existing deployCompatibleGraphRelease CLI
+explicitly refuses V3; an ordinary git maj or --yes cannot invoke it.
+
+This is the tested coordination boundary, not the finished local adapter.
+A disabled scope is not a historical opt-in witness. V3 cannot authorize
+scoped recovery, edit configuration, or reuse a previous operation receipt.
+The actual local adapter must authenticate the manifest and verify the evidence
+under the existing locks; no extra journal or transport is required.

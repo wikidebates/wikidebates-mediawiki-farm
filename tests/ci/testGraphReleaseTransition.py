@@ -118,7 +118,9 @@ class TransitionTests(unittest.TestCase):
 		T["validate_active"](self.manifest, self.active, record)
 		T["coordinate"](self.state, self.manifest, record, load, save, private,
 			{"stage": self.stage, "revoke": self.revoke, "checkout": self.checkout,
-				"select": self.select, "accept": self.accept, "verify_completed": self.verify})
+				"select": self.select, "accept": self.accept, "verify_completed": self.verify,
+				**({"verify_recertification": self.recertification_evidence}
+					if hasattr(self, "recertification_evidence") else {})})
 
 	def assert_complete(self):
 		self.assertIsNone(self.progress())
@@ -175,6 +177,70 @@ class TransitionTests(unittest.TestCase):
 			with self.assertRaises(RuntimeError):
 				check(launcher, review, review, self.paths["fr"], event | change, revocation_only=True)
 		self.assertEqual(check(launcher, review, review, self.paths["fr"], event | {"runtime": True}), "OK")
+
+	def recertification_manifest(self):
+		return self.manifest | {"version": 3, "to": self.manifest["from"].copy(),
+			"predecessor": "revocation-only", "nonce": "b" * 32,
+			"configuration": {name: "c" * 64 for name in T["RECERTIFICATION_CONFIGS"]},
+			"runtime": {lang: "d" * 64 for lang in LANGS}, "scope_policy": "disabled-only"}
+
+	def test_same_pair_requires_separate_exact_manifest(self):
+		manifest = self.recertification_manifest()
+		self.assertEqual(T["validate_manifest"](manifest), manifest)
+		self.assertTrue(T["revocation_only_predecessor"](manifest))
+		for bad in (manifest | {"to": self.manifest["to"]}, manifest | {"nonce": "bad"},
+				manifest | {"version": 2}, manifest | {"scope_policy": "restore"},
+				manifest | {"configuration": {}}, manifest | {"runtime": {"fr": "d" * 64}},
+				manifest | {"next": manifest["old"]}):
+			with self.assertRaises(RuntimeError):
+				T["validate_manifest"](bad)
+		self.assertNotEqual(T["digest"](manifest), T["digest"](manifest | {"nonce": "a" * 32}))
+		self.assertNotEqual(T["digest"](manifest), T["digest"](manifest | {"runtime": {"fr": "e" * 64, "en": "d" * 64}}))
+
+	def test_same_pair_requires_authenticated_adapter_and_no_checkout(self):
+		self.manifest = T["validate_manifest"](self.recertification_manifest())
+		with self.assertRaisesRegex(RuntimeError, "Authenticated recertification adapter required"):
+			self.coordinate()
+		self.assertEqual(self.calls, [])
+		self.assertIsNone(self.progress())
+		self.recertification_evidence = lambda manifest, record, checkpoint: None
+		with self.assertRaisesRegex(RuntimeError, "Exact recertification evidence refused"):
+			self.coordinate()
+		self.assertIsNone(self.progress())
+		evidence = []
+		def verify(manifest, record, checkpoint):
+			self.assertEqual(manifest, self.manifest)
+			self.assertEqual(self.pair, manifest["to"])
+			evidence.append((checkpoint, record["phase"] if record else None))
+			return True
+		self.recertification_evidence = verify
+		self.coordinate()
+		self.assert_complete()
+		self.assertNotIn("checkout", self.calls)
+		self.assertEqual(evidence, [("entry", None), ("held", "prepared"), ("select", "revoked"), ("acceptance", "accepted")])
+		# The same accepted operation cannot start again, even if a stale
+		# caller presents the earlier descriptors as current.
+		self.active = self.old.copy()
+		with self.assertRaisesRegex(RuntimeError, "already accepted"):
+			self.coordinate()
+		self.assertIsNone(self.progress())
+		self.assertFalse((self.state / T["HOLD"]).exists())
+
+	def test_same_pair_unavailable_final_evidence_retains_hold(self):
+		self.manifest = T["validate_manifest"](self.recertification_manifest())
+		def verify(manifest, record, checkpoint):
+			if checkpoint == "acceptance":
+				raise RuntimeError("fresh FPM proof unavailable")
+			return True
+		self.recertification_evidence = verify
+		with self.assertRaisesRegex(RuntimeError, "fresh FPM proof unavailable"):
+			self.coordinate()
+		self.verify_hold(self.progress()["hold_id"])
+		self.assertIsNone(T["load_completed"](self.state, self.manifest, load))
+		self.assertFalse(self.sealed)
+		self.recertification_evidence = lambda manifest, record, checkpoint: True
+		self.coordinate()
+		self.assert_complete()
 
 	def test_interrupted_checkout_reuses_hold_and_does_not_repeat_stage(self):
 		self.failed = "checkout"
