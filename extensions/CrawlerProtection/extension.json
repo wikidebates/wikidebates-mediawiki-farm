@@ -23,7 +23,8 @@
         "ApiCheckCanExecute": "main",
         "MediaWikiPerformAction": "main",
         "RestCheckCanExecute": "main",
-        "SpecialPageBeforeExecute": "main"
+        "SpecialPageBeforeExecute": "main",
+        "BeforeInitialize": "main"
     },
     "config": {
         "CrawlerProtectedActions": {
@@ -77,6 +78,9 @@
             "value": false
         },
         "CrawlerProtectionTrustXForwardedFor": {
+            "value": false
+        },
+        "CrawlerProtectionEarlyRecentChanges": {
             "value": false
         }
     },
