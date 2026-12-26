@@ -12,6 +12,9 @@
         "MediaWiki\\Extension\\CrawlerProtection\\": "includes/"
     },
     "HookHandlers": {
+        "early": {
+            "class": "MediaWiki\\Extension\\CrawlerProtection\\EarlyHooks"
+        },
         "main": {
             "class": "MediaWiki\\Extension\\CrawlerProtection\\Hooks",
             "services": [
@@ -24,7 +27,7 @@
         "MediaWikiPerformAction": "main",
         "RestCheckCanExecute": "main",
         "SpecialPageBeforeExecute": "main",
-        "BeforeInitialize": "main"
+        "BeforeInitialize": "early"
     },
     "config": {
         "CrawlerProtectedActions": {

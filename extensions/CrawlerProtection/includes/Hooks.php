@@ -48,7 +48,6 @@ if ( version_compare( MW_VERSION, '1.44', '<' ) ) {
 use MediaWiki\Actions\ActionEntryPoint;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\Hook\MediaWikiPerformActionHook;
-use MediaWiki\MediaWikiServices;
 use MediaWiki\Output\OutputPage;
 use MediaWiki\Page\Article;
 use MediaWiki\Request\WebRequest;
@@ -103,30 +102,6 @@ class Hooks implements MediaWikiPerformActionHook, SpecialPageBeforeExecuteHook 
 			$user,
 			$request
 		);
-	}
-
-	/**
-	 * Optional early refusal of direct Recentchanges requests.
-	 * Keep the original special-page hook for all other requests.
-	 */
-	public function onBeforeInitialize( $title, $unused, $output, $user, $request, $entryPoint ) {
-		if ( !$title || !$title->isSpecialPage() || $title->isExternal()
-			|| $request->getMethod() !== 'GET' || $user->isRegistered()
-		) {
-			return;
-		}
-		$services = MediaWikiServices::getInstance();
-		$config = $services->getMainConfig();
-		if ( !$config->get( 'CrawlerProtectionEarlyRecentChanges' )
-			|| !$config->get( 'CrawlerProtectionRawDenial' )
-			|| $services->getHookContainer()->isRegistered( 'CrawlerProtectionShouldDeny' )
-		) {
-			return;
-		}
-		[ $name ] = $services->getSpecialPageFactory()->resolveAlias( $title->getDBkey() );
-		if ( $name === 'Recentchanges' ) {
-			$this->crawlerProtectionService->checkSpecialPage( $name, $output, $user, $request );
-		}
 	}
 
 	/**

@@ -12,6 +12,13 @@ namespace MediaWiki {
 		public function getSpecialPageFactory() { return $this; }
 		public array $config = [];
 		public bool $custom = false;
+		public $service;
+		public int $serviceLoads = 0;
+		public function getService( $name ) {
+			if ( $name !== 'CrawlerProtection.CrawlerProtectionService' ) { throw new \RuntimeException( 'Unexpected service' ); }
+			$this->serviceLoads++;
+			return $this->service;
+		}
 		public string $canonical = 'Recentchanges';
 		public function get( $key ) { return $this->config[$key]; }
 		public function isRegistered( $hook ) { return $this->custom; }
@@ -26,13 +33,14 @@ namespace MediaWiki\Extension\CrawlerProtection {
 }
 namespace {
 	use MediaWiki\MediaWikiServices;
-	use MediaWiki\Extension\CrawlerProtection\Hooks;
+	use MediaWiki\Extension\CrawlerProtection\EarlyHooks;
 	use MediaWiki\Extension\CrawlerProtection\CrawlerProtectionService;
 	define( 'MW_VERSION', '1.44.0' ); // Avoid unrelated legacy class aliases in this isolated harness.
-	require __DIR__ . '/../../extensions/CrawlerProtection/includes/Hooks.php';
+	require __DIR__ . '/../../extensions/CrawlerProtection/includes/EarlyHooks.php';
 	$manifest = json_decode( file_get_contents( __DIR__ . '/../../extensions/CrawlerProtection/extension.json' ), true, 512, JSON_THROW_ON_ERROR );
 	if ( $manifest['config']['CrawlerProtectionEarlyRecentChanges']['value'] !== false
-		|| $manifest['Hooks']['BeforeInitialize'] !== 'main'
+		|| $manifest['Hooks']['BeforeInitialize'] !== 'early'
+		|| isset( $manifest['HookHandlers']['early']['services'] )
 		|| $manifest['Hooks']['SpecialPageBeforeExecute'] !== 'main' ) {
 		throw new \RuntimeException( 'Manifest regression' );
 	}
@@ -68,10 +76,11 @@ namespace {
 			public function getMethod() { return $this->method; }
 		};
 		$service = new CrawlerProtectionService();
-		$hooks = new Hooks( $service );
+		$mw->service = $service;
+		$hooks = new EarlyHooks();
 		$output = new \stdClass();
 		$hooks->onBeforeInitialize( $title, null, $output, $user, $request, null );
-		if ( count( $service->calls ) !== $expected
+		if ( $mw->serviceLoads !== $expected || count( $service->calls ) !== $expected
 			|| ( $expected && $service->calls[0] !== [ 'Recentchanges', $output, $user, $request ] ) ) {
 			throw new \RuntimeException( "Failed: $label" );
 		}
