@@ -123,6 +123,58 @@ def expected_gitlink_tree(get_tree, base_tree, path, head):
 	return replace(base_tree, 0)
 
 
+def npm_tree_blobs(get_tree, base_tree, head_tree, directory):
+	"""Prove exactly a regular npm lockfile and optionally manifest changed."""
+	def entries(tree):
+		data = get_tree(tree)
+		if (not isinstance(data, dict) or data.get("sha") != tree or data.get("truncated") is not False
+				or type(data.get("tree")) is not list or git_tree_sha(data["tree"]) != tree):
+			raise ValueError("Incomplete npm Git tree")
+		return {row["path"]: (row["mode"], row["type"], row["sha"]) for row in data["tree"]}
+
+	for part in directory.split("/") if directory else ():
+		old, new = entries(base_tree), entries(head_tree)
+		a, b = old.pop(part, None), new.pop(part, None)
+		if old != new or not a or not b or a[:2] != ("040000", "tree") or b[:2] != a[:2]:
+			raise ValueError("Npm update changes another path")
+		base_tree, head_tree = a[2], b[2]
+	old, new = entries(base_tree), entries(head_tree)
+	pairs = []
+	for path in ("package.json", "package-lock.json"):
+		a, b = old.pop(path, None), new.pop(path, None)
+		if not a or not b or a[:2] != ("100644", "blob") or b[:2] != a[:2]:
+			raise ValueError("Npm update requires regular tracked files")
+		pairs.append((a[2], b[2]))
+	if old != new or pairs[1][0] == pairs[1][1]:
+		raise ValueError("Npm update changes another path or has no changed lockfile")
+	return pairs[0]
+
+
+def safe_dev_manifest(before, after):
+	"""Only existing dev dependencies may receive non-breaking version bumps."""
+	if (not isinstance(before, dict) or not isinstance(after, dict)
+			or before.get("private") is not True or after.get("private") is not True
+			or any(before.get(key) or after.get(key) for key in
+				("dependencies", "optionalDependencies", "peerDependencies", "workspaces"))):
+		return False
+	old, new = dict(before), dict(after)
+	a, b = old.pop("devDependencies", None), new.pop("devDependencies", None)
+	if old != new or not isinstance(a, dict) or not isinstance(b, dict) or a.keys() != b.keys():
+		return False
+	def version(value):
+		return re.fullmatch(r"([~^]?)(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value) if isinstance(value, str) else None
+	for name in a:
+		if a[name] == b[name]:
+			continue
+		left, right = version(a[name]), version(b[name])
+		if not left or not right or left[1] != right[1]:
+			return False
+		x, y = tuple(map(int, left.groups()[1:])), tuple(map(int, right.groups()[1:]))
+		if x[0] != y[0] or (x[0] == 0 and x[1] != y[1]) or y <= x:
+			return False
+	return True
+
+
 def timestamp(value):
 	if type(value) is not str:
 		raise ValueError("Missing queue timestamp")
@@ -279,7 +331,7 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 	The queue is reconstructed from durable GitHub PRs. Before admitting the
 	owner, withdraw competing known candidate grants. A transport/permission
 	failure during planning or withdrawal stops admission, never fails open.
-	Ordinary PRs share admission but keep their existing merge policy.
+	Ordinary PRs share admission, including explicitly authorized automatic paths.
 	"""
 	entries, obsolete = [], []
 	require_distinct_status_commits([*ordinary, *(pr for groups in managed.values()
@@ -358,8 +410,7 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 			owner_url if key not in reasons else None)
 	if owner is not None:
 		if owner.ordinary:
-			# An ordinary PR is never automatically merged except through the
-			# existing explicitly identified MediaWiki patch-release path.
+			# The trusted coordinator alone decides the automatic merge policy.
 			if owner.reserved_since is None or renew_ordinary:
 				farm_coordinator.reserve_ordinary(owner, farm_base, peers)
 			farm_coordinator.reconcile_ordinary_slot(owner, farm_base, peers)

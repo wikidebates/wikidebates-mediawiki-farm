@@ -277,10 +277,9 @@ open. No claim of universal starvation freedom or cross-tree CI reuse.
 In active mode the same admission planner now includes ordinary Farm PRs
 and the configured pilot peers, rather than running a separate ordinary and
 pilot reconciliation after the coordinated slot. Standalone pilot mode
-retains its previous behavior. The obsolete independent ordinary admission path is removed; every ordinary admission requires the shared queue base and exact baseline evidence. No new automatic merge permission is added:
-ordinary PRs remain manually merged through the normal protected path;
-only the existing explicitly identified automatic MediaWiki patch-release
-path may merge automatically, with its original full check inventory.
+retains its previous behavior. The obsolete independent ordinary admission path is removed; every ordinary admission requires the shared queue base and exact baseline evidence. No new GitHub permission is added: ordinary PRs use the normal protected
+path, with automatic merge restricted to the existing MediaWiki patch
+release and the verified Dependabot npm development-tooling scope below.
 
 An ordinary PR must be open, non-draft, have the current base and pass the
 existing exact merge-tree, registered gitlink and fresh exact baseline checks
@@ -306,7 +305,7 @@ alone (51 API requests, one write). Run 51963156445 held #1073 despite
 successful baseline (46 requests, two writes); manual run 51965969730
 still held #1073 (48 requests, zero writes). #1072 merged at 15:15:16;
 #1073 passed fresh baseline at 15:15:57, was authorized at 15:16:33 and
-merged at 15:16:36. The existing native opt-in auto-merge policy remains:
+merged at 15:16:36. The existing native opt-in auto-merge policy remains for exceptional changes:
 do not silently authorize every Dependabot PR merely because its author is
 a bot, especially since specialized workflows are not all mandatory.
 Tests reproduce the previously idle renewal and later arrival, competing
@@ -314,6 +313,34 @@ expired ready turns, pending first-turn CI, and ambiguous withdrawal.
 The ten-minute interval limits preferential scheduling, not GitHub Actions
 dispatch latency or an atomic expiration of a GitHub status. At the next
 successful reconciliation competing gates are withdrawn before a new grant.
+
+### Automatic Dependabot development tooling (26 December)
+
+In the same trusted active coordinator and same serialized ordinary slot,
+automatically merge authenticated Dependabot npm updates in the Farm root,
+Flow or PageForms. Require the exact signed bot commit (bot account ID
+49699333; GitHub web-flow signer), a direct single parent equal to current
+main, the verified exact merge tree, and small authenticated private
+development manifests. Only existing dev dependency non-breaking version
+increases and regular package-lock.json changes are allowed; no code, scripts,
+production dependency, workflow, gitlink, symlink, rename, or other path
+changes. A Git tree walk proves all siblings and modes unchanged. Baseline
+still performs npm ci with scripts disabled; in Flow and PageForms every
+currently triggered integration, PHP and JS/browser check is additionally
+required with the existing exact workflow provenance. These check inventories
+were observed on historical #1040/#1041/#1072; the exact manifests for all
+three pass the scope policy. No automated approval for Composer, other
+ecosystems, major direct changes, unfamiliar scopes, unsigned/multi-commit
+or edited candidates. Such bot PRs do not reserve a slot until a human
+explicitly enables native auto-merge after review. Explicit native requests
+are not raced by a second merge request. All ordinary CI and gitlink
+protections remain; a qualified update uses the existing normal protected
+merge API with exact head and verifies the resulting merge tree and parents.
+The existing workflow wakes on the four specialized npm CI completions
+only for same-repository Dependabot npm branches, with the periodic fallback.
+No new services, credentials, recurring comments, or automatic production
+server update. CI is not a guarantee against malicious upstream dependencies;
+the automatic scope deliberately concerns private development tooling only.
 
 The planner compares all observed Farm head and merge commit identities
 before admission: commit statuses are not PR-scoped, so two open PRs sharing

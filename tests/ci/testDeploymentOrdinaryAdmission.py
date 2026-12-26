@@ -1,4 +1,7 @@
 import copy
+import base64
+import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
@@ -20,6 +23,116 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 			'base': {'sha': A, 'ref': 'main'}, 'merge_commit_sha': M,
 			'html_url': 'https://github.com/'+dc.FARM+'/pull/885'}
 		self.entry = SimpleNamespace(source=self.pr, reserved_since=None)
+
+	def bot_pr(self):
+		pr = copy.deepcopy(self.pr)
+		pr["user"] = {"login": "dependabot[bot]", "id": dc.DEPENDABOT_ID, "type": "Bot"}
+		pr["head"]["ref"] = "dependabot/npm_and_yarn/extensions/PageFormsWikidebates/multi-434f83c3dd"
+		return pr
+
+	def test_verified_dependabot_requires_all_specialized_checks_and_merges_exact_head(self):
+		c, pr = self.c, self.bot_pr()
+		checks = {**BASELINE, **dc.NPM_CHECKS["extensions/PageFormsWikidebates"]}
+		with patch.object(c, 'main', return_value=A), patch.object(c, 'ordinary_tree', return_value=M), \
+				patch.object(c, 'pr', return_value=pr), patch.object(c, 'dependabot_checks', return_value=checks), \
+				patch.object(c, 'farm_tests') as tests, patch.object(c, 'gate') as gate, \
+				patch.object(c, 'write', return_value={"merged": True, "sha": F}) as write, \
+				patch.object(c, 'commit', side_effect=lambda repo, sha: {"parents": [{"sha": A}, {"sha": H}] if sha == F else [{"sha": A}], "tree": {"sha": M}}):
+			tests.side_effect = dc.Blocked("Waiting for browser regression")
+			with self.assertRaises(dc.Blocked):
+				c.ordinary_queue_eligible(SimpleNamespace(source=pr), A, (), False)
+			c.ordinary_farm(pr, queued_base=A)
+			write.assert_not_called()
+			self.assertEqual(gate.call_args.args[3], "pending")
+			tests.side_effect = None
+			c.ordinary_farm(pr, queued_base=A)
+			tests.assert_called_with(pr, M, checks, ordinary=True)
+			self.assertEqual(gate.call_args.args[3], "success")
+			write.assert_called_once_with(dc.FARM, "/pulls/885/merge", {"sha": H, "merge_method": "merge"}, "PUT")
+			# Native auto-merge already requested; do not race it.
+			write.reset_mock()
+			pr["auto_merge"] = {"enabled_by": {"type": "User"}}
+			c.ordinary_farm(pr, queued_base=A)
+			write.assert_not_called()
+
+	def test_unreviewed_exception_does_not_reserve_or_grant(self):
+		c, pr = self.c, self.bot_pr()
+		with patch.object(c, 'main', return_value=A), patch.object(c, 'pr', return_value=pr), \
+				patch.object(c, 'ordinary_tree', return_value=M), patch.object(c, 'dependabot_checks', return_value=None), \
+				patch.object(c, 'farm_tests') as tests, patch.object(c, 'gate') as gate, patch.object(c, 'write') as write:
+			with self.assertRaisesRegex(dc.Blocked, "explicit review"):
+				c.ordinary_queue_eligible(SimpleNamespace(source=pr), A, (), False)
+			c.ordinary_farm(pr, queued_base=A)
+			self.assertEqual(gate.call_args.args[3], "pending")
+			tests.assert_not_called()
+			write.assert_not_called()
+			pr["auto_merge"] = {"enabled_by": {"type": "User"}}
+			c.ordinary_farm(pr, queued_base=A)
+			self.assertEqual(gate.call_args.args[3], "success")
+			write.assert_not_called()
+
+	def test_signed_npm_scope_and_manifest_identity(self):
+		c, pr = self.c, self.bot_pr()
+		author = pr["user"]
+		signed = {"sha": H, "parents": [{"sha": A}], "author": author,
+			"committer": {"id": 19864447, "login": "web-flow"},
+			"commit": {"verification": {"verified": True, "reason": "valid"}}}
+		def blob(version):
+			raw = json.dumps({"private": True, "devDependencies": {"grunt": version}}).encode()
+			sha = hashlib.sha1(f"blob {len(raw)}\0".encode()+raw, usedforsecurity=False).hexdigest()
+			return sha, {"sha": sha, "size": len(raw), "encoding": "base64", "content": base64.b64encode(raw).decode()}
+		x, xb = blob("1.6.1")
+		y, yb = blob("1.6.3")
+		def get(repo, path):
+			return {"/commits/"+H: signed, "/git/blobs/"+x: xb, "/git/blobs/"+y: yb}[path]
+		with patch.object(c, 'get', side_effect=get), patch.object(c, 'commit', return_value={"tree": {"sha": F}}), \
+				patch.object(dc.scheduling, "npm_tree_blobs", return_value=(x,y)):
+			self.assertEqual(c.dependabot_checks(pr, A), {**BASELINE, **dc.NPM_CHECKS["extensions/PageFormsWikidebates"]})
+			for key, bad in (("author", {"login": "human"}), ("committer", {"id": 1}),
+					("parents", [{"sha": F}]), ("commit", {"verification": {"verified": False}})):
+				old = signed[key]
+				signed[key] = bad
+				self.assertIsNone(c.dependabot_checks(pr, A))
+				signed[key] = old
+			yb["sha"] = x
+			self.assertIsNone(c.dependabot_checks(pr, A))
+
+	def test_npm_dev_manifest_policy(self):
+		base = {"private": True, "scripts": {"test": "grunt test"}, "devDependencies": {"grunt": "1.6.1"}}
+		for version, expected in (("1.6.3", True), ("1.7.0", True), ("2.0.0", False), ("1.6.0", False),
+				("file:bad", False), ("^1.6.3", False)):
+			new = copy.deepcopy(base)
+			new["devDependencies"]["grunt"] = version
+			self.assertEqual(dc.scheduling.safe_dev_manifest(base, new), expected)
+		for field, changed in (("scripts", {"test": "other"}), ("dependencies", {"runtime": "1.0.0"}),
+				("devDependencies", {"grunt": "1.6.3", "new": "1.0.0"}), ("private", False)):
+			new = {**base, field: changed}
+			self.assertFalse(dc.scheduling.safe_dev_manifest(base, new))
+		self.assertTrue(dc.scheduling.safe_dev_manifest(base, base))
+
+	def test_npm_tree_proof_rejects_unrelated_or_mode_changes(self):
+		ds = dc.scheduling
+		trees = {}
+		def tree(rows):
+			entries = [{"path": name, "mode": mode, "type": kind, "sha": sha} for name, mode, kind, sha in rows]
+			oid = ds.git_tree_sha(entries)
+			trees[oid] = {"sha": oid, "tree": entries, "truncated": False}
+			return oid
+		leaf = [("package.json", "100644", "blob", A), ("package-lock.json", "100644", "blob", H)]
+		old = tree(leaf)
+		new = tree([leaf[0], ("package-lock.json", "100644", "blob", M)])
+		self.assertEqual(ds.npm_tree_blobs(trees.__getitem__, old, new, ""), (A, A))
+		oldroot = tree([("Flow", "040000", "tree", old), ("other", "160000", "commit", H)])
+		newroot = tree([("Flow", "040000", "tree", new), ("other", "160000", "commit", H)])
+		self.assertEqual(ds.npm_tree_blobs(trees.__getitem__, oldroot, newroot, "Flow"), (A, A))
+		for bad in (tree([leaf[0], ("package-lock.json", "100755", "blob", M)]),
+				tree([leaf[0], ("package-lock.json", "100644", "blob", M), ("extra", "100644", "blob", F)]), old):
+			with self.assertRaises(ValueError):
+				ds.npm_tree_blobs(trees.__getitem__, old, bad, "")
+		badroot = tree([("Flow", "040000", "tree", new), ("other", "160000", "commit", F)])
+		with self.assertRaises(ValueError):
+			ds.npm_tree_blobs(trees.__getitem__, oldroot, badroot, "Flow")
+
 
 	def test_first_turn_requires_completed_ci_and_cannot_grant_success(self):
 		c = self.c

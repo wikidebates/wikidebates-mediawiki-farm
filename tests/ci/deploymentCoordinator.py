@@ -4,6 +4,8 @@
 No candidate checkout, subprocess, artifact download, or secret in candidate CI.
 All writes are through installation tokens; never bypass branch protections.
 """
+import base64
+import hashlib
 import json
 import os
 import re
@@ -51,6 +53,62 @@ PATCH_RELEASE_CHECKS = {
 	"native-only-retirement (fr)": "smw-retirement-rehearsal.yml",
 	"native-only-retirement (en)": "smw-retirement-rehearsal.yml",
 }
+
+# Deliberate first scope: verified Dependabot npm development tooling only.
+NPM_PREFIX = "dependabot/npm_and_yarn/"
+DEPENDABOT_ID = 49699333
+NPM_CHECKS = {
+	"": {},
+	"extensions/Flow": {
+		"integrated": "farm-cross-extension-checks.yml",
+		"flow (8.1)": "flow-checks.yml", "flow (8.4)": "flow-checks.yml",
+	},
+	"extensions/PageFormsWikidebates": {
+		"integrated": "farm-cross-extension-checks.yml",
+		"jest": "pageforms-js-checks.yml", "php": "pageforms-integration-checks.yml",
+		"browser (chromium)": "pageforms-integration-checks.yml",
+		"browser (firefox)": "pageforms-integration-checks.yml",
+		"rendered_form (chromium, internal)": "pageforms-integration-checks.yml",
+		"rendered_form (firefox, internal)": "pageforms-integration-checks.yml",
+	},
+}
+
+
+def dependabot_pr(pr):
+	user = pr.get("user") or {}
+	return user.get("login") == "dependabot[bot]" and user.get("id") == DEPENDABOT_ID and user.get("type") == "Bot"
+
+
+def dependabot_review_requested(pr):
+	return ((pr.get("auto_merge") or {}).get("enabled_by") or {}).get("type") == "User"
+
+
+def npm_directory(pr):
+	ref = pr["head"]["ref"]
+	if not ref.startswith(NPM_PREFIX) or repo_name(pr["head"].get("repo")) != FARM:
+		return None
+	relative = ref[len(NPM_PREFIX):]
+	for directory in NPM_CHECKS:
+		if directory and relative.startswith(directory + "/"):
+			return directory
+	return "" if "/" not in relative else None
+
+
+def npm_manifest_blob(data, expected):
+	"""Authenticate the exact small Git JSON blob, not a mutable path."""
+	if (not isinstance(data, dict) or data.get("sha") != expected or data.get("encoding") != "base64"
+			or type(data.get("size")) is not int or not 0 < data["size"] <= 65536):
+		raise ValueError("Invalid npm manifest blob")
+	raw = base64.b64decode("".join(data["content"].split()), validate=True)
+	if len(raw) != data["size"] or hashlib.sha1(f"blob {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest() != expected:
+		raise ValueError("Invalid npm manifest identity")
+	def unique(items):
+		result = dict(items)
+		if len(result) != len(items):
+			raise ValueError("Duplicate manifest field")
+		return result
+	return json.loads(raw, object_pairs_hook=unique)
+
 
 
 def patch_release_identity(ref):
@@ -178,7 +236,7 @@ class Api:
 		# Git objects and comparisons of two full object IDs cannot change.
 		# Never cache PRs, branch heads, statuses, checks, rules or missing objects.
 		cacheable = method == "GET" and data is None and bool(re.fullmatch(
-			r"/(?:git/(?:commits|trees)/" + SHA + r"|compare/" + SHA + r"\.\.\." + SHA + r"(?:\?per_page=1)?)", path))
+			r"/(?:git/(?:commits|trees|blobs)/" + SHA + r"|compare/" + SHA + r"\.\.\." + SHA + r"(?:\?per_page=1)?)", path))
 		cache_key = (repo, path)
 		if cacheable and cache_key in self.immutable:
 			self.cache_hits += 1
@@ -754,14 +812,54 @@ class Coordinator:
 				raise Blocked("Gitlink not reachable from main: " + coordinator.pin_path)
 		return merge
 
+	def dependabot_checks(self, pr, base):
+		"""Return a checked automatic scope or None for a separately reviewed PR."""
+		directory = npm_directory(pr)
+		if directory is None or not dependabot_pr(pr):
+			return None
+		head = pr["head"]["sha"]
+		# A PR author alone does not establish the author of its current commit.
+		commit = self.get(FARM, "/commits/" + head)
+		author, signer = commit.get("author") or {}, commit.get("committer") or {}
+		verification = (commit.get("commit") or {}).get("verification") or {}
+		if (commit.get("sha") != head or parent_shas(commit) != [base]
+				or not dependabot_pr({"user": author}) or signer.get("id") != 19864447
+				or signer.get("login") != "web-flow" or verification.get("verified") is not True
+				or verification.get("reason") != "valid"):
+			return None
+		try:
+			old, new = scheduling.npm_tree_blobs(
+				lambda sha: self.get(FARM, "/git/trees/" + sha),
+				self.commit(FARM, base)["tree"]["sha"], self.commit(FARM, head)["tree"]["sha"], directory)
+			before = npm_manifest_blob(self.get(FARM, "/git/blobs/" + old), old)
+			after = before if old == new else npm_manifest_blob(self.get(FARM, "/git/blobs/" + new), new)
+		except (ValueError, KeyError, TypeError, AttributeError):
+			return None
+		if not scheduling.safe_dev_manifest(before, after):
+			return None
+		return {"farm-baseline": "main-required-baseline.yml", **NPM_CHECKS[directory]}
+
+
 	def verify_ordinary_tree(self, pr, base, peers, *, require_baseline):
 		merge = self.ordinary_tree(pr, base, peers)
-		patch_release = pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX)
-		if patch_release:
+		automatic = None
+		if pr["head"]["ref"].startswith(PATCH_RELEASE_PREFIX):
 			self.verify_patch_release(pr, base, merge)
+			automatic = "MediaWiki patch release"
+		elif dependabot_pr(pr):
+			checks = self.dependabot_checks(pr, base)
+			if checks is not None:
+				self.farm_tests(pr, merge, checks, ordinary=True)
+				automatic = "Dependabot npm update"
+			else:
+				# Exceptional changes cannot reserve a slot until an operator
+				# explicitly requests the normal protected native auto-merge.
+				if not dependabot_review_requested(pr):
+					raise Blocked("Dependabot update outside automatic policy; explicit review required")
+				self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
 		elif require_baseline:
 			self.farm_tests(pr, merge, {"farm-baseline": "main-required-baseline.yml"}, ordinary=True)
-		return merge, patch_release
+		return merge, automatic
 
 	def ordinary_queue_eligible(self, entry, farm_base, peers, expired):
 		pr = self.ordinary_live(entry.source, farm_base)
@@ -810,29 +908,35 @@ class Coordinator:
 		self.ordinary_farm(pr, peers, queued_base=farm_base)
 
 	def ordinary_farm(self, pr, peers=(), *, queued_base):
-		# The gate is branch-wide. Ordinary PRs retain their original merge
-		# policy; only the automatic MediaWiki patch-release path may merge.
+		# The gate is branch-wide; only exact reviewed automatic paths merge.
 		try:
 			base = self.main(FARM)
 			if base != queued_base or not self.ordinary_queue_allowed(pr, base):
 				raise Blocked("Ordinary Farm PR or main changed after queue selection")
-			merge, patch_release = self.verify_ordinary_tree(pr, base, peers, require_baseline=True)
+			merge, automatic = self.verify_ordinary_tree(pr, base, peers, require_baseline=True)
 			live = self.pr(FARM, pr["number"])
 			if (self.main(FARM) != base or live.get("merge_commit_sha") != merge
-					or not self.ordinary_queue_allowed(live, base) or not self.same_pr_snapshot(pr, live)):
+					or not self.ordinary_queue_allowed(live, base) or not self.same_pr_snapshot(pr, live)
+					or dependabot_pr(live) != dependabot_pr(pr)
+					or (dependabot_pr(pr) and automatic is None and not dependabot_review_requested(live))):
 				raise Blocked("Farm PR or main changed")
 			self.gate(FARM, pr, FARM_GATE, "success",
-				"Exact automatic MediaWiki release passed all checks" if patch_release else "Ordinary Farm PR: coordinated pins are safe",
+				"Exact automatic " + automatic + " passed all checks" if automatic else "Ordinary Farm PR: coordinated pins are safe",
 				merge=merge)
-			if patch_release and self.mode == "active":
+			if automatic and self.mode == "active" and not (automatic == "Dependabot npm update" and live.get("auto_merge")):
 				if self.main(FARM) != base:
-					raise Blocked("Farm main changed before patch release merge")
+					raise Blocked("Farm main changed before automatic merge")
 				result = self.write(FARM, f"/pulls/{pr['number']}/merge", {
 					"sha": pr["head"]["sha"], "merge_method": "merge",
 				}, "PUT")
 				if not result.get("merged"):
-					raise RuntimeError("GitHub did not merge automatic MediaWiki patch release")
-				print(f"Merged MediaWiki patch release Farm #{pr['number']}: {result['sha']}")
+					raise RuntimeError("GitHub did not merge automatic release")
+				if automatic == "Dependabot npm update":
+					merged = self.commit(FARM, result["sha"])
+					if (parent_shas(merged) != [base, pr["head"]["sha"]]
+							or not merged_tree_matches(self.commit(FARM, pr["head"]["sha"]), merged, pr["head"]["sha"])):
+						raise RuntimeError("Merged Dependabot receipt differs from exact reviewed tree")
+				print(f"Merged {automatic} Farm #{pr['number']}: {result['sha']}")
 		except Blocked as error:
 			self.gate(FARM, pr, FARM_GATE, "pending", str(error))
 
