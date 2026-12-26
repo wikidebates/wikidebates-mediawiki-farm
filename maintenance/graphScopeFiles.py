@@ -2,24 +2,28 @@
 
 Only the existing trusted delivery adapter may call this module, as the
 non-root campaign owner, under the exclusive Farm and campaign locks.
-No CLI, discovery, authority, journal implementation, or automatic rollback.
-The adapter supplies fresh authenticated observations and a durable exclusive
-replacement claim. A lost or ambiguous claim must never be replayed.
+No CLI, discovery, independent authority, or automatic rollback.
+The local journal reuses the frozen updater folder; the adapter still supplies
+fresh authenticated observations and consent under the existing locks.
+A lost or ambiguous claim must never be replayed.
 """
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 import json
 import os
 import stat
 import subprocess
+import time
 
-from graphScopeContinuity import MAX_CONFIG, Refused, Rotation, digest, plan_rotation, require
-from graphScopeEvidence import (MAX_JSON, GitHistory, canonical, identity, unchanged, git,
-	load_history, load_target_receipt)
-from graphScopeHandoff import (CONFIGS, CompletedHandoff, bound_recovery,
-	load_prepared_handoff, prepared_rotation_payload_digest)
-from graphScopeObservation import preserved_opt_in
-from graphScopeRecovery import Observation, RecoveryDecision
+from graphScopeContinuity import (MAX_CONFIG, LANGUAGES, Refused, Rotation, digest,
+	pair, plan_rotation, replacement, require, valid_hex)
+from graphScopeEvidence import (MAX_JSON, MAX_STATE_ENTRIES, GitHistory, canonical, identity,
+	unchanged, git, json_record, names, load_history, load_target_receipt)
+from graphScopeHandoff import (CONFIGS, PreparedHandoff, CompletedHandoff, bound_recovery,
+	load_prepared_handoff, prepared_rotation_payload_digest, rotation_payload_digest,
+	checked_pending, validate_manifest, endpoints, MAX_EVIDENCE)
+from graphScopeObservation import ScopeWitness, preserved_opt_in
+from graphScopeRecovery import PHASES, Observation, RecoveryDecision, checked_plan
 
 MODES = (0o600, 0o640, 0o644)
 PHP_CHECK = r"""
@@ -414,3 +418,206 @@ def apply_file_step(*, farm, state, observe, claim_attempt):
 		raise
 	except (OSError, RuntimeError):
 		raise Refused("SCOPE_FILE_OPERATION_UNCERTAIN") from None
+
+
+# Local scope phase journal: append-only records INSIDE the exact frozen
+# updater release folder. Never a replacement for independently authenticated
+# owner consent, nor a second transport. A partial record is a refusal.
+def local_phase_name(lang, phase):
+	require(lang in LANGUAGES and phase in PHASES, "SCOPE_LOCAL_PHASE")
+	return "scope-" + lang + "-" + phase + ".json"
+
+
+@contextmanager
+def local_release_folder(updates, farm, handoff):
+	require(os.geteuid() != 0, "SCOPE_NONROOT_REQUIRED")
+	updates, farm = canonical(updates), canonical(farm)
+	require(not updates.is_relative_to(farm) and not farm.is_relative_to(updates),
+		"SCOPE_PRIVATE_STAGE")
+	require(type(handoff) in (PreparedHandoff, CompletedHandoff), "SCOPE_LOCAL_HANDOFF")
+	name = pair(handoff.predecessor)[0] + "-" + pair(handoff.successor)[0]
+	with owned_directory(updates, private=True) as root, owned_directory(name, root, private=True) as folder:
+		manifest = validate_manifest(json_record(folder, "release.json"), handoff.approval)
+		require(endpoints(manifest, "from") == handoff.predecessor and
+			endpoints(manifest, "to") == handoff.successor and
+			dict(handoff.previous_reviews) == manifest["old"] and
+			dict(handoff.reviewed_reviews) == manifest["next"] and
+			dict(handoff.configuration) == json_record(folder, "evidence.json", MAX_EVIDENCE).get("configuration"),
+			"SCOPE_LOCAL_HANDOFF")
+		if type(handoff) is PreparedHandoff:
+			checked_pending(root, folder, name, handoff.approval)
+		else:
+			require("pending.json" not in names(root, MAX_STATE_ENTRIES), "HANDOFF_PENDING")
+		yield folder
+
+
+def local_approval_record(handoff, plan, witness, operation, payload):
+	require(valid_hex(operation) and valid_hex(payload), "SCOPE_LOCAL_APPROVAL")
+	checked_plan(plan)
+	return {
+		"version": 1, "phase": "approved", "handoff": handoff.approval,
+		"operation": operation, "payload": payload, "witness": asdict(witness),
+		"plan": {key: value for key, value in asdict(plan).items() if key != "candidate"},
+	}
+
+
+def authorize_local(authorize, operation, payload):
+	require(callable(authorize) and authorize(operation, payload) is True,
+		"SCOPE_LOCAL_AUTHORIZATION")
+
+
+def record_local_scope_approval(*, updates, farm, state, prepared, plan, witness,
+		next_derivation, operation, approved_payload, authorize, clock=time.time):
+	"""Persist consent already authenticated by the owner adapter, before handoff.
+
+	Caller owns the existing Farm, updater and campaign locks throughout.
+	No permission follows from a recorded digest or file ownership.
+	"""
+	require(type(prepared) is PreparedHandoff, "SCOPE_LOCAL_HANDOFF")
+	expected = prepared_rotation_payload_digest(prepared, plan, witness, next_derivation, now=int(clock()))
+	require(expected == approved_payload, "SCOPE_LOCAL_APPROVAL")
+	row = local_approval_record(prepared, plan, witness, operation, expected)
+	require(load_target_receipt(state, plan.language, plan.successor) is None,
+		"SCOPE_LOCAL_RECEIPT_EXISTS")
+	with local_release_folder(updates, farm, prepared) as folder:
+		require(not any(name.startswith("scope-" + plan.language + "-")
+			for name in names(folder, MAX_STATE_ENTRIES)), "SCOPE_LOCAL_ALREADY_RECORDED")
+		authorize_local(authorize, operation, expected)
+		require(prepared_rotation_payload_digest(prepared, plan, witness, next_derivation,
+			now=int(clock())) == expected, "SCOPE_LOCAL_APPROVAL")
+		create_file(folder, local_phase_name(plan.language, "approved"), json_bytes(row))
+		authorize_local(authorize, operation, expected)
+
+
+def local_marker(approved, phase):
+	return {"version": 1, "phase": phase, "approval_sha256": digest(json_bytes(approved))}
+
+
+def read_local_records(folder, lang):
+	# A gap, unknown phase name or partial record is never an invitation
+	# to recreate the missing marker. Re-fsync before returning a phase
+	# after a previous process may have lost its fsync response.
+	valid = tuple(local_phase_name(lang, phase) for phase in PHASES)
+	inventory = names(folder, MAX_STATE_ENTRIES)
+	found = tuple(name for name in valid if name in inventory)
+	require(found and found == valid[:len(found)] and
+		{n for n in inventory if n.startswith("scope-" + lang + "-")} == set(found),
+		"SCOPE_LOCAL_HISTORY")
+	approved = json_record(folder, found[0])
+	records = [approved] + [local_marker(approved, phase) for phase in PHASES[1:len(found)]]
+	for name, row in zip(found, records):
+		require(json_bytes(json_record(folder, name)) == json_bytes(row), "SCOPE_LOCAL_HISTORY")
+		sync_file(folder, name, MAX_JSON, private=True)
+	os.fsync(folder)
+	require(names(folder, MAX_STATE_ENTRIES) == inventory and
+		all(json_bytes(json_record(folder, name)) == json_bytes(row) for name, row in zip(found, records)),
+		"SCOPE_LOCAL_HISTORY")
+	return approved, PHASES[len(found) - 1]
+
+
+def recover_local_scope_plan(*, updates, farm, state, completed, lang, operation,
+		approved_payload, authorize):
+	"""Reconstruct the original immutable plan from the approved witness
+	and exact original bytes, including after process/rename interruption.
+	No search for a convenient receipt, no reliance on a current opt-in.
+	"""
+	require(type(completed) is CompletedHandoff and lang in LANGUAGES and
+		valid_hex(operation) and valid_hex(approved_payload), "SCOPE_LOCAL_APPROVAL")
+	with local_release_folder(updates, farm, completed) as folder:
+		row, phase = read_local_records(folder, lang)
+		require(row.get("operation") == operation and row.get("payload") == approved_payload and
+			row.get("handoff") == completed.approval, "SCOPE_LOCAL_APPROVAL")
+		authorize_local(authorize, operation, approved_payload)
+		try:
+			require(type(row["witness"]) is dict and type(row["plan"]) is dict, "SCOPE_LOCAL_PLAN")
+			witness = ScopeWitness(**row["witness"])
+			data = row["plan"].copy()
+			require(set(data) == {f.name for f in fields(Rotation)} - {"candidate"} and
+				data["language"] == lang and tuple(data["predecessor"]) == completed.predecessor and
+				tuple(data["successor"]) == completed.successor, "SCOPE_LOCAL_PLAN")
+			data["predecessor"], data["successor"] = completed.predecessor, completed.successor
+			receipt = load_target_receipt(state, lang, completed.successor)
+			if receipt is None:
+				with owned_directory(canonical(farm), private=False) as root:
+					original = snapshot(root, "LocalSettings_" + lang + ".php").data
+			else:
+				original = receipt.original
+			candidate = replacement(original, data["previous_contract"], data["reviewed_contract"])
+			plan = Rotation(**data, candidate=candidate)
+			# JSON decodes tuples as lists; canonical bytes avoid a type-only
+			# mismatch while still comparing the entire private record.
+			require(json_bytes(row) == json_bytes(local_approval_record(completed, plan, witness,
+				operation, approved_payload)) and rotation_payload_digest(completed, plan, witness) ==
+				approved_payload, "SCOPE_LOCAL_PLAN")
+		except Refused:
+			raise
+		except (KeyError, TypeError, ValueError):
+			raise Refused("SCOPE_LOCAL_PLAN") from None
+		return plan, witness, phase
+
+
+def apply_local_scope_step(*, updates, farm, state, completed, lang, operation,
+		approved_payload, authorize, observe):
+	"""Use the real durable local journal with the existing finite writer.
+
+	observe(plan, witness, phase) supplies a freshly authenticated Binding
+	(including actual current handoff, peer, CLI/FPM/seals and authorization).
+	The caller serializes consent/revocation with all existing delivery locks.
+	This function never invalidates OPcache, approves consent or starts a handoff.
+	"""
+	def recovered():
+		return recover_local_scope_plan(updates=updates, farm=farm, state=state,
+			completed=completed, lang=lang, operation=operation,
+			approved_payload=approved_payload, authorize=authorize)
+
+	def current():
+		plan, witness, phase = recovered()
+		binding = observe(plan, witness, phase)
+		require(isinstance(binding, Binding) and binding.handoff == completed and
+			binding.plan == plan and binding.phase == phase and
+			binding.observation.predecessor_witness == witness and
+			binding.observation.operation_digest == operation ==
+				binding.observation.journal_operation_digest and
+			binding.approved_payload_sha256 == approved_payload ==
+				binding.journal_payload_sha256 and binding.observation.authorized is True,
+			"SCOPE_LOCAL_BINDING")
+		return binding
+
+	def advance(binding, phase):
+		fresh = current()
+		require(same_operation(binding, fresh) and binding.phase == fresh.phase and
+			PHASES.index(phase) == PHASES.index(fresh.phase) + 1, "SCOPE_LOCAL_CLAIM")
+		with owned_directory(canonical(farm), private=False) as root:
+			decision, _, _ = inspect(fresh, farm, state, root)
+		action = {"prepared": "acknowledge-prepared", "attempted": "begin-replacement",
+			"committed": "acknowledge-committed"}[phase]
+		require(decision == RecoveryDecision("ready", action), "SCOPE_LOCAL_CLAIM")
+		with local_release_folder(updates, farm, completed) as folder:
+			row, actual = read_local_records(folder, lang)
+			require(actual == fresh.phase and json_bytes(row) == json_bytes(local_approval_record(
+				completed, fresh.plan, fresh.observation.predecessor_witness, operation, approved_payload)),
+				"SCOPE_LOCAL_CLAIM")
+			authorize_local(authorize, operation, approved_payload)
+			create_file(folder, local_phase_name(lang, phase), json_bytes(local_marker(row, phase)))
+		return current()
+
+	try:
+		binding = current()
+		result = apply_file_step(farm=farm, state=state, observe=current,
+			claim_attempt=lambda b: advance(b, "attempted"))
+		if result.action in ("acknowledge-prepared", "acknowledge-committed"):
+			# apply_file_step has just rechecked and fsynced the actual receipt.
+			# Repeat fresh evidence under the same locks before acknowledgement.
+			fresh = current()
+			with owned_directory(canonical(farm), private=False) as root:
+				decision, _, _ = inspect(fresh, farm, state, root)
+			require(same_operation(binding, fresh) and binding.phase == fresh.phase and
+				decision == result, "SCOPE_LOCAL_ACKNOWLEDGEMENT")
+			phase = "prepared" if result.action == "acknowledge-prepared" else "committed"
+			advance(fresh, phase)
+			return RecoveryDecision("journal-" + phase)
+		return result
+	except Refused:
+		raise
+	except (OSError, RuntimeError):
+		raise Refused("SCOPE_LOCAL_OPERATION_UNCERTAIN") from None

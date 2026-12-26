@@ -471,3 +471,44 @@ A disabled scope is not a historical opt-in witness. V3 cannot authorize
 scoped recovery, edit configuration, or reuse a previous operation receipt.
 The actual local adapter must authenticate the manifest and verify the evidence
 under the existing locks; no extra journal or transport is required.
+
+## Local scope claim and resume in the frozen updater folder
+
+The local adapter now has a finite durable journal implementation in
+graphScopeFiles.py, inside the existing exact updater release directory,
+not a new service, parallel authorization database or transport.
+record_local_scope_approval consumes the prepared V1 updater handoff,
+the actual pre-handoff witness and staged derivation, exact payload and
+independently authenticated operation. It verifies the frozen pointer
+and runner and checks witness freshness again after authorization.
+The approved record retains the full witness and scalar plan (no
+duplicate candidate configuration bytes). It cannot be overwritten.
+
+The next three append-only, exclusively created private phase records
+bind the digest of that approved record. Each phase is fsynced, including
+the directory; restart rechecks the exact manifest, all records and
+their durability, refusing gaps, changed metadata, incomplete records
+or a changed witness/payload. recover_local_scope_plan reconstructs
+the candidate from the unchanged live original or the existing exact
+file receipt's original, using the authenticated historical witness
+rather than the current scope literal.
+
+apply_local_scope_step reuses apply_file_step and its existing
+inspection, PHP validation, atomic file replacement and receipt logic.
+A fresh binding and independent authorization are required for each
+advance. The attempted phase is durably claimed before the single
+rename; a lost claim response never permits another claim. Prepared
+and committed phases are acknowledged only after actual durable
+receipt readback and renewed observation. A lost rename response
+resumes from attempted with the exact installed bytes and never
+replaces a second time. No automatic rollback or OPcache operation.
+
+The local adapter must still authenticate the operation and consent
+(including expiry/revocation), serialize them under the existing
+exclusive Farm, updater and campaign locks, and obtain actual fresh
+CLI/FPM and both-seal observation for every binding. The functions
+have no CLI, do not create an approval, and are not called from
+production entry points until the complete adapter is validated.
+The new tests use actual temporary Git handoff, journal files and
+config rename, but fixture authentication/SAPI/seals and PHP checking.
+They do not certify enabled same-pair recovery or a live deployment.

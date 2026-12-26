@@ -6,9 +6,11 @@ No production command, journal mutation or configuration replacement.
 from dataclasses import replace
 import json
 from pathlib import Path
+import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "maintenance"))
 import GraphReleaseTransition as transition
@@ -143,6 +145,151 @@ class HandoffTests(unittest.TestCase):
 			record(self.active / (lang + "-review.json"), self.new[lang])
 		write_private(self.completed, self.accepted_bytes)
 		(self.updates / "pending.json").unlink()
+
+
+	def local_approve(self):
+		self.before_handoff()
+		prepared = self.prepared()
+		self.payload = handoff.prepared_rotation_payload_digest(prepared, self.plan, self.witness,
+			self.derivation, now=1000)
+		self.operation = "7" * 64
+		self.authorized = True
+		self.sapi = self.plan.previous_contract
+		files.record_local_scope_approval(updates=self.updates, farm=self.farm, state=self.state,
+			prepared=prepared, plan=self.plan, witness=self.witness, next_derivation=self.derivation,
+			operation=self.operation, approved_payload=self.payload, authorize=self.authorize_local,
+			clock=lambda: 1000)
+		self.after_handoff()
+
+	def authorize_local(self, operation, payload):
+		return self.authorized and operation == self.operation and payload == self.payload
+
+	def local_recover(self):
+		return files.recover_local_scope_plan(updates=self.updates, farm=self.farm, state=self.state,
+			completed=self.observed(), lang="fr", operation=self.operation,
+			approved_payload=self.payload, authorize=self.authorize_local)
+
+	def local_step(self):
+		completed = self.observed()
+		def observe(plan, witness, phase):
+			# Actual Git/receipt/config I/O; independent authority/SAPI and
+			# seals are fixture observations, not live permissions.
+			self.assertEqual(plan, self.plan)
+			self.assertEqual(witness, self.witness)
+			observation = recovery.Observation(self.b, self.operation, self.operation,
+				self.authorized, True, True, plan.reviewed_contract, plan.reviewed_contract,
+				self.sapi, self.sapi, (self.farm / "LocalSettings_fr.php").read_bytes(), witness)
+			return files.Binding(self.observed(), plan, phase, observation, self.payload, self.payload)
+		with patch.object(files, "validate_php"):
+			return files.apply_local_scope_step(updates=self.updates, farm=self.farm, state=self.state,
+				completed=completed, lang="fr", operation=self.operation, approved_payload=self.payload,
+				authorize=self.authorize_local, observe=observe)
+
+
+	def test_local_approval_is_exact_fresh_and_not_recreated(self):
+		self.before_handoff()
+		prepared = self.prepared()
+		payload = handoff.prepared_rotation_payload_digest(prepared, self.plan, self.witness,
+			self.derivation, now=1000)
+		args = dict(updates=self.updates, farm=self.farm, state=self.state,
+			prepared=prepared, plan=self.plan, witness=self.witness, next_derivation=self.derivation,
+			operation="7" * 64, approved_payload=payload, authorize=lambda o, p: True, clock=lambda: 1000)
+		path = self.folder / files.local_phase_name("fr", "approved")
+		for change in ({"approved_payload": "8" * 64}, {"authorize": lambda o, p: False},
+				{"clock": lambda: 1021}):
+			with self.assertRaises(scope.Refused):
+				files.record_local_scope_approval(**(args | change))
+			self.assertFalse(path.exists())
+		ticks = iter((1000, 1021))
+		with self.assertRaises(scope.Refused):
+			files.record_local_scope_approval(**(args | {"clock": lambda: next(ticks)}))
+		self.assertFalse(path.exists())
+		files.record_local_scope_approval(**args)
+		before = path.read_bytes()
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_ALREADY_RECORDED$"):
+			files.record_local_scope_approval(**args)
+		self.assertEqual(path.read_bytes(), before)
+
+	def test_local_journal_recovers_plan_and_durable_file_steps(self):
+		self.local_approve()
+		self.assertEqual(self.local_recover(), (self.plan, self.witness, "approved"))
+		self.assertEqual(self.local_step().state, "receipt-prepared")
+		self.assertEqual(self.local_step().state, "journal-prepared")
+		self.assertEqual(self.local_recover()[2], "prepared")
+		self.assertEqual(self.local_step().state, "replacement-written")
+		self.assertEqual(self.local_recover()[2], "attempted")
+		target = self.farm / "LocalSettings_fr.php"
+		inode = target.stat().st_ino
+		self.assertEqual(self.local_step().state, "sapi-mismatch")
+		self.sapi = self.plan.reviewed_contract
+		self.assertEqual(self.local_step().state, "receipt-committed")
+		self.assertEqual(self.local_step().state, "journal-committed")
+		self.assertEqual(self.local_recover(), (self.plan, self.witness, "committed"))
+		self.assertEqual(self.local_step().state, "complete")
+		self.assertEqual(target.read_bytes(), self.after)
+		self.assertEqual(target.stat().st_ino, inode)
+		for phase in recovery.PHASES:
+			path = self.folder / files.local_phase_name("fr", phase)
+			self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+		for name in handoff.CONFIGS:
+			if name != target.name:
+				self.assertEqual((self.farm / name).read_bytes(), self.config_bytes[name])
+
+	def test_local_lost_claim_refuses_replacement_after_restart(self):
+		self.local_approve()
+		self.local_step()
+		self.local_step()
+		create = files.create_file
+		def lose(fd, name, data, **kwargs):
+			result = create(fd, name, data, **kwargs)
+			if name == files.local_phase_name("fr", "attempted"):
+				raise OSError("lost durable claim response")
+			return result
+		with patch.object(files, "create_file", side_effect=lose):
+			with self.assertRaises(scope.Refused):
+				self.local_step()
+		self.assertEqual(self.local_recover()[2], "attempted")
+		self.assertEqual(self.local_step().state, "reconciliation-required")
+		self.assertEqual((self.farm / "LocalSettings_fr.php").read_bytes(), self.before)
+
+	def test_local_revoked_approval_and_corrupt_markers_refuse(self):
+		self.local_approve()
+		self.authorized = False
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_AUTHORIZATION$"):
+			self.local_step()
+		self.authorized = True
+		path = self.folder / files.local_phase_name("fr", "attempted")
+		record(path, {"version": 1})
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_HISTORY$"):
+			self.local_step()
+		path.unlink()
+		approved = self.folder / files.local_phase_name("fr", "approved")
+		row = read(approved)
+		record(approved, row | {"witness": row["witness"] | {"epoch": 43}})
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_PLAN$"):
+			self.local_step()
+		self.assertEqual((self.farm / "LocalSettings_fr.php").read_bytes(), self.before)
+
+	def test_local_lost_response_after_rename_does_not_repeat_write(self):
+		self.local_approve()
+		self.local_step()
+		self.local_step()
+		rename = os.replace
+		def lost(*args, **kwargs):
+			rename(*args, **kwargs)
+			raise OSError("lost replacement response")
+		with patch.object(files.os, "replace", side_effect=lost):
+			with self.assertRaises(scope.Refused):
+				self.local_step()
+		target = self.farm / "LocalSettings_fr.php"
+		inode = target.stat().st_ino
+		self.assertEqual(self.local_recover()[2], "attempted")
+		self.sapi = self.plan.reviewed_contract
+		self.assertEqual(self.local_step().state, "receipt-committed")
+		self.assertEqual(self.local_step().state, "journal-committed")
+		self.assertEqual(self.local_step().state, "complete")
+		self.assertEqual(target.stat().st_ino, inode)
+		self.assertEqual(target.read_bytes(), self.after)
 
 	def test_prepared_payload_matches_actual_accepted_handoff(self):
 		self.before_handoff()
