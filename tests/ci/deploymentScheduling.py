@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 SHA = re.compile(r"[0-9a-f]{40}")
 # Long enough for the normal integration campaign, but not an unbounded lease.
 RESERVATION = timedelta(minutes=45)
+# Ordinary PRs enter with exact CI already complete; they need only a merge window.
+ORDINARY_RESERVATION = timedelta(minutes=10)
 RESERVATION_CONTEXT = "coordinated-delivery-slot"
 RESERVATION_DESCRIPTION = "Scheduling reservation only; not a validation"
 TRANSIENT_HTTP = {408, 500, 502, 503, 504}
@@ -169,6 +171,10 @@ class QueueEntry:
 		# Every expired candidate competes by its last admitted turn, whether
 		# its source has merged or not. A renewed turn moves it to the tail.
 		phase = 0 if self.reserved_since is not None and not self.expired(now) else 1
+		# An ordinary PR already had its validated merge window. Give other
+		# ready work a turn before renewing it, even if it arrived later.
+		if self.ordinary and self.expired(now):
+			phase = 2
 		age = self.reserved_since if phase == 0 else self.waiting_since
 		return phase, age, *self.key()
 
@@ -229,7 +235,7 @@ def ordinary_entry(coordinator, pr, now, reservation):
 			mark < created or mark > now):
 		raise ValueError("Invalid ordinary reservation timestamp")
 	return QueueEntry(coordinator, pr, (), pr, mark or created, mark,
-		mark + RESERVATION if mark is not None else None, True)
+		mark + ORDINARY_RESERVATION if mark is not None else None, True)
 
 
 def require_distinct_status_commits(prs, repo):
@@ -297,15 +303,18 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 		if farm_coordinator.ordinary_queue_allowed(pr, farm_base):
 			entries.append(ordinary_entry(farm_coordinator, pr, now, farm_coordinator.queue_reservation))
 
-	reasons, discarded = {}, set()
+	reasons, discarded, decisions = {}, set(), {}
 
 	def eligible(entry, expired):
 		key = entry.key()
+		if key in decisions:
+			return decisions[key]
 		try:
 			if entry.ordinary:
 				farm_coordinator.ordinary_queue_eligible(entry, farm_base, peers, expired)
 			else:
 				entry.coordinator.queue_eligible(entry, farm_base, expired)
+			decisions[key] = True
 			return True
 		except superseded as error:
 			discarded.add(key)
@@ -313,9 +322,24 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 			print(f"{key[0]} #{key[1]}: {error}")
 		except blocked as error:
 			reasons[key] = str(error)
+		decisions[key] = False
 		return False
 
 	owner = choose_entry(entries, now, eligible)
+	# Do not renew a sole expired ordinary owner merely to keep its gate.
+	# Let a later ready arrival take the slot on the next reconciliation.
+	# If multiple expired ordinary PRs are ready, renew to rotate them.
+	renew_ordinary = (owner is not None and owner.ordinary and owner.expired(now)
+		and any(eligible(entry, entry.expired(now)) for entry in entries if entry is not owner))
+	wait_reason = "No eligible shared delivery owner"
+	owner_url = None
+	if owner is not None:
+		label = f"{owner.key()[0]} #{owner.key()[1]}"
+		wait_reason = f"Waiting for the shared delivery slot: {label}"
+		if owner.expires_at is not None and not owner.expired(now):
+			wait_reason += " (until " + owner.expires_at.strftime("%H:%M UTC") + ")"
+		owner_url = owner.source.get("html_url")
+		print(f"Selected delivery owner {label}; observed reservation expires={owner.expires_at}")
 	# A single failed revocation must prevent issuing a competing success.
 	for coordinator, candidate in obsolete:
 		coordinator.close(candidate)
@@ -325,17 +349,18 @@ def reconcile_active(coordinators, managed, farm_base, identity, now, blocked, s
 		key = entry.key()
 		if key not in discarded:
 			# Report a pending source even before its first Farm candidate exists.
-			entry.coordinator.defer_queue(entry, farm_base, reasons.get(key, "Waiting for the coordinated delivery slot"))
+			entry.coordinator.defer_queue(entry, farm_base, reasons.get(key, wait_reason))
 	for pr in ordinary:
 		if owner is not None and owner.ordinary and owner.source["number"] == pr["number"]:
 			continue
-		farm_coordinator.defer_ordinary(pr, farm_base,
-			reasons.get(("farm", pr["number"]), "Waiting for the shared delivery slot"))
+		key = ("farm", pr["number"])
+		farm_coordinator.defer_ordinary(pr, farm_base, reasons.get(key, wait_reason),
+			owner_url if key not in reasons else None)
 	if owner is not None:
 		if owner.ordinary:
 			# An ordinary PR is never automatically merged except through the
 			# existing explicitly identified MediaWiki patch-release path.
-			if owner.reserved_since is None or owner.expired(now):
+			if owner.reserved_since is None or renew_ordinary:
 				farm_coordinator.reserve_ordinary(owner, farm_base, peers)
 			farm_coordinator.reconcile_ordinary_slot(owner, farm_base, peers)
 		else:

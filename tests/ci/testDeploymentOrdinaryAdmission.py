@@ -21,17 +21,28 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 			'html_url': 'https://github.com/'+dc.FARM+'/pull/885'}
 		self.entry = SimpleNamespace(source=self.pr, reserved_since=None)
 
-	def test_first_turn_can_protect_pending_ci_but_cannot_grant_success(self):
+	def test_first_turn_requires_completed_ci_and_cannot_grant_success(self):
 		c = self.c
 		with patch.object(c, 'pr', return_value=self.pr), patch.object(c, 'main', return_value=A), \
 				patch.object(c, 'ordinary_tree', return_value=M), patch.object(c, 'farm_tests', side_effect=dc.Blocked('Waiting for Farm')) as tests, \
 				patch.object(c, 'gate') as gate, patch.object(c, 'write') as write:
-			self.assertEqual(c.ordinary_queue_eligible(self.entry, A, (), False), self.pr)
-			tests.assert_not_called()
+			with self.assertRaises(dc.Blocked):
+				c.ordinary_queue_eligible(self.entry, A, (), False)
+			tests.assert_called_once_with(self.pr, M, BASELINE, ordinary=True)
+			tests.reset_mock()
 			c.reconcile_ordinary_slot(self.entry, A, ())
 			tests.assert_called_once_with(self.pr, M, BASELINE, ordinary=True)
 			self.assertEqual(gate.call_args.args[3], 'pending')
 			write.assert_not_called()
+
+	def test_conflicting_pr_cannot_reserve_even_with_a_previous_marker(self):
+		pr = dict(self.pr, mergeable=False)
+		with patch.object(self.c, 'pr', return_value=pr), patch.object(self.c, 'main', return_value=A), \
+				patch.object(self.c, 'verify_ordinary_tree') as verify:
+			for expired in (False, True):
+				with self.assertRaisesRegex(dc.Blocked, 'not mergeable'):
+					self.c.ordinary_queue_eligible(self.entry, A, (), expired)
+			verify.assert_not_called()
 
 	def test_no_unqueued_ordinary_admission(self):
 		with self.assertRaises(TypeError):
@@ -105,7 +116,7 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 		draft = dict(self.pr, draft=True)
 		with patch.object(c, 'pr', return_value=draft), patch.object(c, 'gate') as gate:
 			c.defer_ordinary(draft, A, 'waiting')
-			gate.assert_called_once_with(dc.FARM, draft, dc.FARM_GATE, 'pending', 'Draft PR: not in the delivery queue')
+			gate.assert_called_once_with(dc.FARM, draft, dc.FARM_GATE, 'pending', 'Draft PR: not in the delivery queue', None)
 			gate.reset_mock()
 			c.defer_ordinary(draft, F, 'stale')
 			gate.assert_not_called()
@@ -121,7 +132,14 @@ class OrdinaryAdmissionTests(unittest.TestCase):
 				'Waiting for the shared delivery slot'):
 			with self.subTest(reason=reason), patch.object(c, 'pr', return_value=self.pr), patch.object(c, 'gate') as gate:
 				c.defer_ordinary(self.pr, A, reason)
-				gate.assert_called_once_with(dc.FARM, self.pr, dc.FARM_GATE, 'pending', reason)
+				gate.assert_called_once_with(dc.FARM, self.pr, dc.FARM_GATE, 'pending', reason, None)
+
+	def test_wait_status_links_to_actual_owner(self):
+		target = 'https://github.com/'+dc.FARM+'/pull/1072'
+		reason = 'Waiting for the shared delivery slot: farm #1072'
+		with patch.object(self.c, 'pr', return_value=self.pr), patch.object(self.c, 'gate') as gate:
+			self.c.defer_ordinary(self.pr, A, reason, target)
+			gate.assert_called_once_with(dc.FARM, self.pr, dc.FARM_GATE, 'pending', reason, target)
 
 	def test_fork_baseline_requires_exact_head_repository_and_original_farm_workflow(self):
 		c = self.c
