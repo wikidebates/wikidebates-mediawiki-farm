@@ -200,3 +200,7 @@ $wgHooks['CrawlerProtectionShouldDeny'][] = static function (
 };
 ```
 
+
+### Experimental early RecentChanges denial (Wikidébats)
+
+`$wgCrawlerProtectionEarlyRecentChanges = true;` opts in to an early raw denial for direct anonymous GET requests to the canonical Recentchanges special page, including aliases. Default false. The normal policy and IP exceptions remain in force. If a custom CrawlerProtectionShouldDeny handler is registered, the original hook remains the sole decision point. No API changes. Validate on a test wiki before enabling; measure CPU and verify authenticated access and redirect behavior. Disabling the option restores the previous path.
