@@ -349,7 +349,7 @@ class ReconcileQueueTests(unittest.TestCase):
 		core.defer_queue.side_effect = lambda entry, base, reason: calls.append((entry.source["number"], reason))
 		core.reconcile_core.side_effect = lambda *args, **kw: calls.append(("admit", args[0]))
 		self.assertTrue(self.run_queue((core,), {"core": {}}))
-		self.assertEqual(calls, [(457, "Waiting for the coordinated delivery slot"), ("admit", 456)])
+		self.assertEqual(calls, [(457, "Waiting for the shared delivery slot: core #456"), ("admit", 456)])
 		calls.clear()
 		core.queue_eligible.side_effect = self.Blocked("Waiting for the current PR merge reference")
 		self.assertFalse(self.run_queue((core,), {"core": {}}))

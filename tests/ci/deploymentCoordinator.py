@@ -765,9 +765,11 @@ class Coordinator:
 
 	def ordinary_queue_eligible(self, entry, farm_base, peers, expired):
 		pr = self.ordinary_live(entry.source, farm_base)
-		# A first bounded turn can protect an ongoing CI campaign. A new
-		# turn after expiry requires fresh exact baseline CI.
-		self.verify_ordinary_tree(pr, farm_base, peers, require_baseline=expired)
+		if pr.get("mergeable") is False:
+			raise Blocked("Farm PR is not mergeable")
+		# Ordinary Farm PRs reserve a merge window, not a CI window.
+		# Planning and admission both independently verify exact baseline.
+		self.verify_ordinary_tree(pr, farm_base, peers, require_baseline=True)
 		return pr
 
 	def reserve_ordinary(self, entry, farm_base, peers):
@@ -779,12 +781,12 @@ class Coordinator:
 		if observed != entry.reserved_since:
 			raise RuntimeError("Ordinary reservation changed")
 		now = datetime.now(timezone.utc)
-		minimum = scheduling.timestamp(pr["created_at"]) if observed is None else observed + scheduling.RESERVATION
+		minimum = scheduling.timestamp(pr["created_at"]) if observed is None else observed + scheduling.ORDINARY_RESERVATION
 		if now < minimum or self.main(FARM) != farm_base:
 			raise RuntimeError("Ordinary reservation has not expired or Farm main changed")
 		self.publish_reservation(pr, minimum)
 
-	def defer_ordinary(self, snapshot, farm_base, reason):
+	def defer_ordinary(self, snapshot, farm_base, reason, target=None):
 		# Stale base refs cannot merge under the existing strict rules. A
 		# current draft can become ready: hold its old grants too.
 		if snapshot["base"]["ref"] != "main" or snapshot["base"]["sha"] != farm_base:
@@ -796,8 +798,9 @@ class Coordinator:
 			raise RuntimeError("Competing ordinary PR changed before withdrawal")
 		if pr.get("draft"):
 			reason = "Draft PR: not in the delivery queue"
+			target = None
 		print(f"Farm #{pr['number']} deferred: {reason}")
-		self.gate(FARM, pr, FARM_GATE, "pending", reason)
+		self.gate(FARM, pr, FARM_GATE, "pending", reason, target)
 
 	def reconcile_ordinary_slot(self, entry, farm_base, peers):
 		try:

@@ -283,16 +283,37 @@ only the existing explicitly identified automatic MediaWiki patch-release
 path may merge automatically, with its original full check inventory.
 
 An ordinary PR must be open, non-draft, have the current base and pass the
-existing exact merge-tree and registered gitlink checks to obtain its first
-bounded turn. Its first turn may protect an ongoing CI campaign, but a
-successful deployment-ready status requires fresh exact Farm baseline CI.
-After expiry it cannot reserve another turn without that CI proof. The
-existing 45-minute duration remains provisional. The scheduler records a
-turn using the same bot-owned non-required pending scheduling marker on the
-exact PR head, with the original PR creation time used before its first
-turn. An updated ordinary head is a new validation input and must obtain its
-own marker; a PR-level history across changed ordinary heads is not yet
-implemented. No old CI result is transferred to a different tree.
+existing exact merge-tree, registered gitlink and fresh exact baseline checks
+before it takes a turn. Planning, reservation and admission still verify
+independently. The ordinary merge window is ten minutes; coordinated
+component integration retains its provisional 45-minute window.
+After expiry an ordinary PR yields to other eligible work, including PRs
+created after its last reservation. If nobody else is eligible, its gate can
+remain available without renewing the marker. With multiple expired ready
+ordinary PRs, renew the oldest turn only after withdrawing competing grants
+so that they rotate. Previously admitted PRs can wait behind new eligible
+deliveries under sustained arrivals; no unconditional latency guarantee.
+A new ordinary head is a new validation input; no old CI result is transferred.
+The marker is still a non-required pending status, not a merge authorization.
+A pending ordinary gate identifies the occupying PR and links to it; observed
+active expiration is UTC. A new turn's timestamp is authoritative only after
+the marker write is verified; the coordinator logs the observed expiration.
+
+Incident 2026-12-26 (UTC): Farm #1072 was authorized at 12:36:22, with
+reservation markers 12:36:19, 13:42:41 and 14:39:12. No native auto-merge
+request was observed on #1072. Run 51962408459 recorded owner farm:1072
+alone (51 API requests, one write). Run 51963156445 held #1073 despite
+successful baseline (46 requests, two writes); manual run 51965969730
+still held #1073 (48 requests, zero writes). #1072 merged at 15:15:16;
+#1073 passed fresh baseline at 15:15:57, was authorized at 15:16:33 and
+merged at 15:16:36. The existing native opt-in auto-merge policy remains:
+do not silently authorize every Dependabot PR merely because its author is
+a bot, especially since specialized workflows are not all mandatory.
+Tests reproduce the previously idle renewal and later arrival, competing
+expired ready turns, pending first-turn CI, and ambiguous withdrawal.
+The ten-minute interval limits preferential scheduling, not GitHub Actions
+dispatch latency or an atomic expiration of a GitHub status. At the next
+successful reconciliation competing gates are withdrawn before a new grant.
 
 The planner compares all observed Farm head and merge commit identities
 before admission: commit statuses are not PR-scoped, so two open PRs sharing
