@@ -94,14 +94,14 @@ function wikidebatesRegisterNoindexHook(): void {
 
 		# Pages spéciales : pas d’indexation
 		if ( $title->isSpecialPage() ) {
-			$out->addMeta( 'robots', 'noindex,follow' );
+			$out->getMetadata()->setIndexPolicy( 'noindex' );
 			return true;
 		}
 
 		# URLs techniques / dupliquées : pas d’indexation
 		foreach ( [ 'oldid', 'diff', 'action', 'printable' ] as $param ) {
 			if ( $request->getVal( $param ) !== null ) {
-				$out->addMeta( 'robots', 'noindex,follow' );
+				$out->getMetadata()->setIndexPolicy( 'noindex' );
 				return true;
 			}
 		}
