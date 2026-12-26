@@ -45,6 +45,12 @@ locaux de configuration sont référencés sans les publier. Les deux
 preflights par langue vérifient la base, le schéma, la capture, la revue
 partagée et la stabilité du runtime cible. Le probe refuse les closures dont
 l'identité dépendrait du chemin temporaire. Les fichiers de configuration et le contrat natif doivent rester inchangés.
+Seule exception de régularisation Git : `LocalSettingsHooks.php` déjà installé
+à l'identique (octets exacts et fichier ordinaire non exécutable) dans la cible
+fusionnée. La recette ne modifie pas le fichier ; le checkout sous verrou
+exclusif indexe uniquement le blob revu, puis effectue le fast-forward normal.
+Les observations, empreintes de configuration et contrôles HTTP restent requis.
+En cas d'interruption, la reprise admet uniquement cet index exact.
 Les changements du profil de paramètres provenant du code sont affichés et
 soumis à la même revue explicite ; les valeurs sensibles restent privées. Le preflight charge le code fusionné :
 ce n'est pas une sandbox pour du PHP non fiable.
