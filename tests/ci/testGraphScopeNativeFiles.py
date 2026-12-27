@@ -1,7 +1,8 @@
 """Compose the finite file step with actual private CI CLI/FPM observations.
 
 No production entry point. The PHP lab holds the disposable SQL fixture.
-Handoff IDs, authority, peer seal and claim phase are explicitly synthetic.
+Handoff IDs, authority and peer seal are explicitly synthetic.
+The local approval journal, claim, receipt and configuration are real.
 Do not infer an installed adapter or independently authorized rotation.
 """
 import json
@@ -14,6 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "maintenance"))
+import GraphReleaseTransition as transition
 import graphScopeContinuity as scope
 import graphScopeEvidence as evidence
 import graphScopeFiles as files
@@ -21,6 +23,8 @@ import graphScopeHandoff as handoff
 import graphScopeObservation as observation
 import graphScopeRecovery as recovery
 from testDeploymentGraphScopeObservation import local_https_probe
+from testDeploymentGraphScopeEvidence import write_private
+from testGraphReleaseTransition import private
 
 
 def run(command, env):
@@ -112,17 +116,53 @@ def exercise_rotation(state, data, cli, web):
 	a = (str(rotation) * 40, "a" * 40)
 	b = (str(rotation + 1) * 40, "b" * 40)
 	other = "en" if lang == "fr" else "fr"
-	accepted = handoff.CompletedHandoff(a, b, "a" * 64,
-		tuple(sorted({lang: old.descriptor_sha256, other: "b" * 64}.items())),
-		tuple(sorted({lang: next_descriptor, other: "c" * 64}.items())),
-		tuple(sorted((name, scope.digest(value)) for name, value in originals.items())))
+	manifest = {"version": 1, "from": dict(zip(("farm", "core"), a)),
+		"to": dict(zip(("farm", "core"), b)),
+		"old": {lang: old.descriptor_sha256, other: "b" * 64},
+		"next": {lang: next_descriptor, other: "c" * 64}}
+	configuration = {name: scope.digest(value) for name, value in originals.items()}
+	approval = transition.digest(manifest)
+	binding_fields = (a, b, approval, tuple(sorted(manifest["old"].items())),
+		tuple(sorted(manifest["next"].items())), tuple(sorted(configuration.items())))
+	prepared = handoff.PreparedHandoff(*binding_fields)
+	accepted = handoff.CompletedHandoff(*binding_fields)
 	plan = scope.Rotation(lang, a, b, old.contract, new, scope.digest(before),
 		scope.digest(candidate), rotation - 1, candidate)
-	payload = handoff.rotation_payload_digest(accepted, plan, old)
-	phase = "approved"
-	claims = 0
+	payload = handoff.prepared_rotation_payload_digest(prepared, plan, old, derived,
+		now=int(time.time()))
+	operation = scope.digest(("fixture-" + lang + str(rotation)).encode())
 
-	def observe():
+	# Exercise the exact existing local journal protocol. The frozen
+	# handoff and independent consent are modeled, as in the other tests;
+	# PHP observations and the subsequent file/journal writes are real.
+	updates = private(state / ("updates-" + lang))
+	folder = private(updates / (a[0] + "-" + b[0]))
+	def record(path, value):
+		write_private(path, json.dumps(value).encode())
+	record(folder / "release.json", manifest)
+	record(folder / "evidence.json", {"configuration": configuration})
+	runner = private(folder / "runner")
+	hashes = {}
+	for name in handoff.RUNNER_FILES:
+		raw = ("Fixture " + name).encode()
+		write_private(runner / name, raw)
+		hashes[name] = scope.digest(raw)
+	record(updates / "pending.json", {"kind": "reviewed", "folder": folder.name,
+		"runner": hashes, "approval": approval})
+	def authorize(op, digest):
+		return op == operation and digest == payload
+	files.record_local_scope_approval(updates=updates, farm=farm, state=receipts,
+		prepared=prepared, plan=plan, witness=old, next_derivation=derived,
+		operation=operation, approved_payload=payload, authorize=authorize)
+	(updates / "pending.json").unlink()  # model completed handoff
+
+	def recover():
+		return files.recover_local_scope_plan(updates=updates, farm=farm, state=receipts,
+			completed=accepted, lang=lang, operation=operation,
+			approved_payload=payload, authorize=authorize)
+
+	def observe(recovered_plan, witness, phase):
+		assert (recovered_plan, witness) == (plan, old)
 		current = observation.compare_sapis(cli(), web(), lang=lang,
 			expected_descriptor=next_descriptor, identity_review=old.identity_review,
 			now=int(time.time()))
@@ -131,36 +171,31 @@ def exercise_rotation(state, data, cli, web):
 			old.physical_sha256, old.instance_sha256, old.epoch)
 		# The PHP driver independently checks this wiki's native seal
 		# before and after the operation. The other wiki and common
-		# approval/journal are fixtures, not proof of actual authority.
-		live = recovery.Observation(b, "d" * 64, "d" * 64, True, True, True,
+		# approval is a fixture, not proof of actual authority.
+		live = recovery.Observation(b, operation, operation, True, True, True,
 			current.contract, current.contract, current.scope_value, current.scope_value,
 			target.read_bytes(), old)
 		return files.Binding(accepted, plan, phase, live, payload, payload)
 
-	def claim(binding):
-		nonlocal phase, claims
-		assert phase == binding.phase == "prepared" and claims == 0
-		claims += 1
-		phase = "attempted"
-		return observe()
-
 	def step():
-		return files.apply_file_step(farm=farm, state=receipts,
-			observe=observe, claim_attempt=claim)
+		return files.apply_local_scope_step(updates=updates, farm=farm, state=receipts,
+			completed=accepted, lang=lang, operation=operation, approved_payload=payload,
+			authorize=authorize, observe=observe)
 
 	def receipt():
 		return evidence.load_target_receipt(receipts, lang, b)
 
 	info = target.stat()
+	assert recover() == (plan, old, "approved")
 	assert step().state == "receipt-prepared"
-	assert step().action == "acknowledge-prepared"
+	assert step().state == "journal-prepared"
 	assert receipt().original == before and receipt().committed is None
-	phase = "prepared"
+	assert recover()[2] == "prepared"
 	assert step().state == "replacement-written"
 	written = target.stat()
 	assert target.read_bytes() == candidate and written.st_ino != info.st_ino
 	assert (written.st_uid, written.st_gid, written.st_mode) == (info.st_uid, info.st_gid, info.st_mode)
-	assert receipt().committed is None and phase == "attempted" and claims == 1
+	assert receipt().committed is None and recover()[2] == "attempted"
 
 	# A real stale FPM worker refuses a completion attempt. Pretend that
 	# the replacement response was lost: the attempted phase is retained.
@@ -176,12 +211,14 @@ def exercise_rotation(state, data, cli, web):
 	assert receipt().committed is None and target.stat().st_ino == written.st_ino
 	assert web("invalidate-scope") == {"invalidated": True, "sentinel_retained": True}
 	assert step().state == "receipt-committed"
-	assert step().action == "acknowledge-committed"
-	phase = "committed"
+	assert step().state == "journal-committed"
+	assert recover() == (plan, old, "committed")
 	assert step().state == "complete"
 	assert receipt().committed == {"language": lang, "scope_enabled": True,
 		"cli_fpm": True, "both_seals_current": True}
-	assert claims == 1 and target.stat().st_ino == written.st_ino
+	assert target.stat().st_ino == written.st_ino
+	for phase in recovery.PHASES:
+		assert stat.S_IMODE((folder / files.local_phase_name(lang, phase)).stat().st_mode) == 0o600
 	assert target.read_bytes() == candidate
 	assert all((farm / name).read_bytes() == value for name, value in originals.items() if name != target.name)
 	print("WD_SCOPE_NATIVE_FILE_ROTATION=PASS %s rotation=%d" % (lang, rotation), flush=True)
