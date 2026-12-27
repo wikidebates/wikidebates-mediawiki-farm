@@ -568,3 +568,16 @@ it replaces the synthetic authorization callback in the disposable native test.
 The real operator's choice, the production locks and the complete native binding
 still require integration; the CI root fixture grants consent only to its own
 synthetic operation. No permission is installed on a deployed host.
+
+The common coordinator can call `apply_observed_scope_step` instead of
+constructing a Binding itself: it re-reads the exact completed handoff before
+and after both bracketed native seals, snapshots the existing configuration,
+reuses the authenticated journal and finite writer, and constructs any FR peer
+binding from its exact authorized committed record. Without a recorded FR
+rotation it only accepts a literally disabled FR or an enabled FR with an
+unchanged review descriptor and unchanged config bytes. A different descriptor
+with an otherwise identical contract still requires explicit historical proof;
+no inference from the missing receipt. Consent and the three locks remain
+owned by the existing independent coordinator, not this function. The tests
+use actual temporary Git/handoff files, real journal/rename/recovery and fixture
+SAPI/status/consent. No entry point, deployment or new signer is added.

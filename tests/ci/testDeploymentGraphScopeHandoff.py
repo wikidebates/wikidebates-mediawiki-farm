@@ -20,6 +20,7 @@ import graphScopeFiles as files
 from graphScopeObservation import ScopeWitness
 import graphScopeRecovery as recovery
 from testDeploymentGraphScopeContinuity import BASE, CONTRACTS, receipt
+from testDeploymentGraphScopeObservation import sapi, native_status
 from testDeploymentGraphScopeEvidence import git, write_private
 from testGraphReleaseTransition import load, private, save
 
@@ -187,6 +188,55 @@ class HandoffTests(unittest.TestCase):
 				authorize=self.authorize_local, observe=observe)
 
 
+
+	def observed_step(self, **overrides):
+		def cli(lang):
+			contract = CONTRACTS[1] if lang == "fr" else CONTRACTS[3]
+			value = self.sapi if lang == "fr" else CONTRACTS[2]
+			return sapi(lang, descriptor=self.manifest["next"][lang],
+				contract=contract, value=value) | {"identity_review": self.witness.identity_review,
+				"physical_sha256": self.witness.physical_sha256,
+				"instance_sha256": self.witness.instance_sha256}
+		args = dict(updates=self.updates, farm=self.farm, state=self.state, active=self.active,
+			predecessor=self.a, successor=self.b, expected_approval=self.approval,
+			lang="fr", operation=self.operation, approved_payload=self.payload,
+			authorize=self.authorize_local, cli=cli, fpm=lambda lang: cli(lang) | {"sapi": "fpm-fcgi"},
+			native_status=lambda lang: native_status(), identities={l: self.witness.identity_review
+				for l in scope.LANGUAGES}, clock=lambda: 1000)
+		with patch.object(files, "validate_php"):
+			return files.apply_observed_scope_step(**(args | overrides))
+
+	def test_observed_step_reuses_actual_handoff_and_both_seals(self):
+		self.local_approve()
+		for expected in ("receipt-prepared", "journal-prepared", "replacement-written"):
+			self.assertEqual(self.observed_step().state, expected)
+		target = self.farm / "LocalSettings_fr.php"
+		inode = target.stat().st_ino
+		self.assertEqual(self.observed_step().state, "sapi-mismatch")
+		self.sapi = CONTRACTS[1]
+		for expected in ("receipt-committed", "journal-committed", "complete"):
+			self.assertEqual(self.observed_step().state, expected)
+		self.assertEqual(target.stat().st_ino, inode)
+		self.assertEqual(target.read_bytes(), self.after)
+
+	def test_observed_step_refuses_peer_seal_and_handoff_drift(self):
+		self.local_approve()
+		def stale_en(lang):
+			status = native_status()
+			if lang == "en":
+				status["seal"]["planner_current"] = False
+			return status
+		self.assertEqual(self.observed_step(native_status=stale_en).state, "pending-seals")
+		self.assertIsNone(files.load_target_receipt(self.state, "fr", self.b))
+		def changed_review(lang):
+			if lang == "en":
+				record(self.active / "fr-review.json", self.old["fr"])
+			return native_status()
+		with self.assertRaises(scope.Refused):
+			self.observed_step(native_status=changed_review)
+		self.assertIsNone(files.load_target_receipt(self.state, "fr", self.b))
+
+
 	def test_local_approval_is_exact_fresh_and_not_recreated(self):
 		self.before_handoff()
 		prepared = self.prepared()
@@ -277,8 +327,26 @@ class HandoffTests(unittest.TestCase):
 				return files.apply_local_scope_step(updates=self.updates, farm=self.farm, state=self.state,
 					completed=self.observed(), lang="en", operation=en_operation,
 					approved_payload=en_payload, authorize=authorize, observe=observe)
+		def observed_en():
+			def cli(lang):
+				w = self.witness if lang == "fr" else en_witness
+				contract = CONTRACTS[1] if lang == "fr" else CONTRACTS[3]
+				value = self.sapi if lang == "fr" else en_sapi
+				return sapi(lang, descriptor=self.manifest["next"][lang],
+					contract=contract, value=value) | {"identity_review": w.identity_review,
+					"physical_sha256": w.physical_sha256, "instance_sha256": w.instance_sha256}
+			with patch.object(files, "validate_php"):
+				return files.apply_observed_scope_step(updates=self.updates, farm=self.farm,
+					state=self.state, active=self.active, predecessor=self.a, successor=self.b,
+					expected_approval=self.approval, lang="en", operation=en_operation,
+					approved_payload=en_payload, authorize=authorize, cli=cli,
+					fpm=lambda lang: cli(lang) | {"sapi": "fpm-fcgi"},
+					native_status=lambda lang: native_status(), identities={"fr": self.witness.identity_review,
+						"en": en_witness.identity_review}, clock=lambda: 1000)
 		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_PEER_PENDING$"):
 			en_step()
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_PEER_PENDING$"):
+			observed_en()
 		self.assertIsNone(files.load_target_receipt(self.state, "en", self.b))
 		for expected in ("receipt-prepared", "journal-prepared", "replacement-written"):
 			self.assertEqual(self.local_step().state, expected)
@@ -302,9 +370,13 @@ class HandoffTests(unittest.TestCase):
 		en_sapi = CONTRACTS[3]
 		for expected in ("receipt-committed", "journal-committed", "complete"):
 			self.assertEqual(en_step().state, expected)
+		self.assertEqual(observed_en().state, "complete")
 		self.assertEqual(fr_target.stat().st_ino, fr_inode)
 		self.assertEqual(fr_target.read_bytes(), self.after)
 		self.assertEqual(en_target.read_bytes(), en_after)
+		self.authorized = False
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_AUTHORIZATION$"):
+			observed_en()
 
 	def test_local_lost_claim_refuses_replacement_after_restart(self):
 		self.local_approve()

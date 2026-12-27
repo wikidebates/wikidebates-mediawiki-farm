@@ -22,10 +22,10 @@ from graphScopeEvidence import (MAX_JSON, MAX_STATE_ENTRIES, GitHistory, canonic
 	unchanged, git, json_record, names, load_history, load_target_receipt,
 	unique_object, invalid_constant)
 from graphScopeHandoff import (CONFIGS, PreparedHandoff, CompletedHandoff, bound_recovery,
-	load_prepared_handoff, prepared_rotation_payload_digest, rotation_payload_digest,
+	load_prepared_handoff, load_completed_handoff, prepared_rotation_payload_digest, rotation_payload_digest,
 	checked_pending, validate_manifest, endpoints, MAX_EVIDENCE)
 from graphScopeObservation import (ScopeWitness, preserved_opt_in, guarded_probe_source,
-	observe_fpm_https)
+	observe_fpm_https, capture_seals, recovery_observation)
 from graphScopeRecovery import PHASES, Observation, RecoveryDecision, checked_plan
 
 MODES = (0o600, 0o640, 0o644)
@@ -746,3 +746,64 @@ def apply_local_scope_step(*, updates, farm, state, completed, lang, operation,
 		raise
 	except (OSError, RuntimeError):
 		raise Refused("SCOPE_LOCAL_OPERATION_UNCERTAIN") from None
+
+
+def apply_observed_scope_step(*, updates, farm, state, active, predecessor, successor,
+		expected_approval, lang, operation, approved_payload, authorize,
+		cli, fpm, native_status, identities, clock=time.time):
+	"""Connect the existing delivery adapter to the finite writer.
+
+	The authenticated owner/coordinator supplies exact pins and consent,
+	holds all three existing locks and owns the fixed runtime callbacks.
+	No permission, lock, service, probe invalidation or handoff starts here.
+	"""
+	def accepted():
+		return load_completed_handoff(updates=updates, farm=farm, state=state,
+			active=active, predecessor=predecessor, successor=successor,
+			expected_approval=expected_approval)
+
+	completed = accepted()
+	reviews = dict(completed.reviewed_reviews)
+
+	def observe(plan, historical, phase):
+		require(accepted() == completed, "SCOPE_LOCAL_HANDOFF")
+		seals = capture_seals(cli=cli, fpm=fpm, native_status=native_status,
+			expected_reviews=reviews, identities=identities, clock=clock)
+		require(accepted() == completed, "SCOPE_LOCAL_HANDOFF")
+		with owned_directory(canonical(farm), private=False) as root:
+			actual = configuration_set(root)
+
+		def binding(p, witness, current_phase, op, payload, peer=None):
+			authorize_local(authorize, op, payload)
+			live = recovery_observation(plan=p, installed=completed.successor,
+				operation_digest=op, journal_operation_digest=op,
+				authorized=True, review_matches=True, witness=seals[p.language].witness,
+				expected_reviews=reviews, predecessor_witness=witness, seals=seals,
+				live_configuration=actual[config_name(p)].data, now=int(clock()))
+			return Binding(completed, p, current_phase, live, payload, payload, peer)
+
+		peer = None
+		if plan.language == "en":
+			with local_release_folder(updates, farm, completed) as folder:
+				fr_recorded = any(n.startswith("scope-fr-") for n in names(folder, MAX_STATE_ENTRIES))
+				if fr_recorded:
+					row, _ = read_local_records(folder, "fr")
+			if fr_recorded:
+				p, w, ph = recover_local_scope_plan(updates=updates, farm=farm, state=state,
+					completed=completed, lang="fr", operation=row["operation"],
+					approved_payload=row["payload"], authorize=authorize)
+				require(ph == "committed", "SCOPE_LOCAL_PEER_PENDING")
+				peer = binding(p, w, ph, row["operation"], row["payload"])
+			else:
+				# Missing receipt is not evidence that FR needs no rotation.
+				fr = seals["fr"].witness
+				require(digest(actual["LocalSettings_fr.php"].data) ==
+					dict(completed.configuration)["LocalSettings_fr.php"] and
+					(fr.scope_value is False or (fr.scope_enabled is True and
+					 dict(completed.previous_reviews)["fr"] == reviews["fr"])),
+					"SCOPE_LOCAL_PEER_PENDING")
+		return binding(plan, historical, phase, operation, approved_payload, peer)
+
+	return apply_local_scope_step(updates=updates, farm=farm, state=state,
+		completed=completed, lang=lang, operation=operation,
+		approved_payload=approved_payload, authorize=authorize, observe=observe)
