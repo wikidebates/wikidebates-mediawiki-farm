@@ -50,6 +50,15 @@ def predecessor_matches(plan, witness):
 		 (witness.scope_enabled is True and witness.contract == witness.scope_value)))
 
 
+def revalidated_predecessor(historical, current, now):
+	"""A new clean bracket may advance epoch, never contract or identity."""
+	require(type(historical) is ScopeWitness and fresh(current, now) and
+		type(historical.observed_at) is int and 0 < historical.observed_at <= current.observed_at and
+		type(historical.epoch) is int and 0 < historical.epoch <= current.epoch and
+		replace(historical, epoch=current.epoch, observed_at=current.observed_at) == current,
+		"SCOPE_PREDECESSOR_CHANGED")
+
+
 def predecessor_witness_digest(plan, witness, expected_previous_review):
 	"""Canonical commitment to the exact authenticated pre-handoff witness.
 

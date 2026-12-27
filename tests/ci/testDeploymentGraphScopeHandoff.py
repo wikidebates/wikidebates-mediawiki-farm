@@ -665,11 +665,14 @@ class HandoffTests(unittest.TestCase):
 		helper["LOCK_DIR"] = lockdir
 		farm_fd = helper["acquire_lock"](lockdir)
 		self.addCleanup(os.close, farm_fd)
+		wall = int(time.time())
+		epoch = 42
 		def cli(l):
 			value = CONTRACTS[0] if l == "fr" else CONTRACTS[2]
 			return sapi(l, descriptor=self.manifest["old"][l],
 				contract=CONTRACTS[2] if l == "fr" else CONTRACTS[3],
 				value=value, at=int(time.time())) | {
+				"epoch": epoch,
 				"identity_review": self.witness.identity_review,
 				"physical_sha256": self.witness.physical_sha256,
 				"instance_sha256": self.witness.instance_sha256}
@@ -693,10 +696,10 @@ class HandoffTests(unittest.TestCase):
 			self.assertEqual(kwargs["cwd"], stage)
 			self.assertEqual(json.loads(kwargs["input"]), {"language": "fr", "review": self.new["fr"]})
 			return SimpleNamespace(returncode=0, stdout=json.dumps(self.derivation).encode())
-		calls = []
+		calls, approved_payload = [], None
 		def consent(op, payload):
 			calls.append((op, payload))
-			return self.authorized and op == "7" * 64 and scope.valid_hex(payload)
+			return self.authorized and op == "7" * 64 and payload == approved_payload
 		args = dict(updates=self.updates, farm=self.farm, state=self.state, active=self.active,
 			predecessor=self.a, successor=self.b, expected_approval=self.approval, lang="fr",
 			activation_pair=self.activation_pair, operation="7" * 64, authorize=consent,
@@ -709,22 +712,34 @@ class HandoffTests(unittest.TestCase):
 					"WD_FARM_DEPLOY_LOCK_FD": str(farm_fd)}), \
 				patch.object(files, "native_scope_callbacks", side_effect=callbacks), \
 				patch.object(files, "guarded_fpm_observation", side_effect=web), \
-				patch.object(files.subprocess, "run", side_effect=run):
+				patch.object(files.subprocess, "run", side_effect=run), \
+				patch.object(files.time, "time", side_effect=lambda: wall):
 			self.authorized = False
 			with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_AUTHORIZATION$"):
 				files.prepare_locked_scope_step(**args)
 			self.assertFalse((self.folder / "scope-fr-approved.json").exists())
+			proposal = files.prepare_locked_scope_step(**(args | {"authorize": None}))
+			self.assertTrue(proposal["plan"]["recover_stale"])
+			self.assertFalse((self.folder / "scope-fr-approved.json").exists())
+			approved_payload = proposal["payload"]
+			# Actual owner consent can arrive later. The same historical
+			# exact proposal is committed only after a new clean bracket.
+			wall += 90
+			epoch += 2
 			self.authorized = True
 			source = stage / files.SCOPE_HELPER
 			source.write_bytes(source.read_bytes() + b"// tampered\n")
 			with self.assertRaisesRegex(scope.Refused, "^SCOPE_STAGED_SOURCE$"):
-				files.prepare_locked_scope_step(**args)
+				files.prepare_locked_scope_step(**args, proposal=proposal)
 			source.write_bytes(self.staged_sources[files.SCOPE_HELPER])
-			self.assertEqual(files.prepare_locked_scope_step(**args), "approved")
+			with self.assertRaises(scope.Refused):
+				files.prepare_locked_scope_step(**args, proposal=proposal | {"payload": "9" * 64})
+			self.assertEqual(files.prepare_locked_scope_step(**args, proposal=proposal), "approved")
 			approved = read(self.folder / "scope-fr-approved.json")
 			self.assertTrue(approved["plan"]["recover_stale"])
 			self.assertTrue(all(op == "7" * 64 for op, _ in calls))
 			self.assertEqual(approved["payload"], calls[-1][1])
+			self.assertEqual(files.json_bytes(approved), files.json_bytes(proposal))
 			self.assertEqual(target.read_bytes(), self.before)
 
 	def test_stale_recovery_full_handoff_reuses_one_writer_and_exact_independent_payload(self):

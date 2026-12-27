@@ -30,7 +30,7 @@ from graphScopeHandoff import (CONFIGS, PreparedHandoff, CompletedHandoff, bound
 	checked_pending, validate_manifest, endpoints, MAX_EVIDENCE)
 from graphScopeObservation import (ScopeWitness, preserved_opt_in, guarded_probe_source,
 	observe_fpm_https, capture_seals, recovery_observation, native_scope_callbacks,
-	compare_sapis, OBSERVATION_FIELDS, derived_contract)
+	compare_sapis, OBSERVATION_FIELDS, derived_contract, revalidated_predecessor)
 from graphScopeRecovery import PHASES, Observation, RecoveryDecision, checked_plan, checked_target
 
 MODES = (0o600, 0o640, 0o644)
@@ -579,14 +579,24 @@ def authorize_local(authorize, operation, payload):
 
 
 def record_local_scope_approval(*, updates, farm, state, prepared, plan, witness,
-		next_derivation, operation, approved_payload, authorize, clock=time.time):
+		next_derivation, operation, approved_payload, authorize, clock=time.time, current_witness=None):
 	"""Persist consent already authenticated by the owner adapter, before handoff.
 
 	Caller owns the existing Farm, updater and campaign locks throughout.
 	No permission follows from a recorded digest or file ownership.
 	"""
 	require(type(prepared) is PreparedHandoff, "SCOPE_LOCAL_HANDOFF")
-	expected = prepared_rotation_payload_digest(prepared, plan, witness, next_derivation, now=int(clock()))
+	def checked_payload():
+		now = int(clock())
+		if current_witness is not None:
+			# The original exact proposal is the approval subject. Recheck
+			# a newly observed clean predecessor, never substitute its digest.
+			revalidated_predecessor(witness, current_witness, now)
+			prepared_rotation_payload_digest(prepared, plan, current_witness, next_derivation, now=now)
+			return prepared_rotation_payload_digest(prepared, plan, witness, next_derivation,
+				now=witness.observed_at)
+		return prepared_rotation_payload_digest(prepared, plan, witness, next_derivation, now=now)
+	expected = checked_payload()
 	require(expected == approved_payload, "SCOPE_LOCAL_APPROVAL")
 	row = local_approval_record(prepared, plan, witness, operation, expected)
 	require(load_target_receipt(state, plan.language, plan.successor) is None,
@@ -595,8 +605,7 @@ def record_local_scope_approval(*, updates, farm, state, prepared, plan, witness
 		require(not any(name.startswith("scope-" + plan.language + "-")
 			for name in names(folder, MAX_STATE_ENTRIES)), "SCOPE_LOCAL_ALREADY_RECORDED")
 		authorize_local(authorize, operation, expected)
-		require(prepared_rotation_payload_digest(prepared, plan, witness, next_derivation,
-			now=int(clock())) == expected, "SCOPE_LOCAL_APPROVAL")
+		require(checked_payload() == expected, "SCOPE_LOCAL_APPROVAL")
 		create_file(folder, local_phase_name(plan.language, "approved"), json_bytes(row))
 		authorize_local(authorize, operation, expected)
 
@@ -981,7 +990,7 @@ def derive_staged_scope(farm, updates, prepared, lang):
 
 def prepare_locked_scope_step(*, updates, farm, state, active, predecessor, successor,
 		expected_approval, lang, activation_pair, operation, authorize,
-		transport_folder, transport, selected_ips, identities, recover_stale=False):
+		transport_folder, transport, selected_ips, identities, recover_stale=False, proposal=None):
 	"""Existing owner adapter entry before immutable updater handoff.
 
 	Only the independently authenticated owner supplies the exact operation,
@@ -1016,7 +1025,7 @@ def prepare_locked_scope_step(*, updates, farm, state, active, predecessor, succ
 				identity_review=identities[l], staged_evidence=helper)
 		derivation = derive_staged_scope(farm, updates, prepared, lang)
 		seals = capture_seals(cli=cli, fpm=web, native_status=native_status,
-			expected_reviews=reviews, identities=identities)
+			expected_reviews=reviews, identities=identities, clock=time.time)
 		require(all(seals[l].current is True for l in LANGUAGES), "SCOPE_NATIVE_STATUS")
 		witness = seals[lang].witness
 		now = int(time.time())
@@ -1030,14 +1039,31 @@ def prepare_locked_scope_step(*, updates, farm, state, active, predecessor, succ
 			require(all(digest(s.data) == dict(prepared.configuration)[name]
 				for name, s in actual.items()), "SCOPE_CONFIG_CHANGED")
 		if classification in ("disabled", "unchanged"):
+			require(proposal is None, "SCOPE_PREDECESSOR_CHANGED")
 			return classification
 		plan, payload = prepare_rotation(**args, lang=lang, activation_pair=activation_pair,
 			witness=witness, next_derivation=derivation, now=now, recover_stale=recover_stale)
-		# Consent is external and binds the exact freshly observed payload;
-		# a normal --yes or receipt cannot supply it.
+		# Proposal is a private value for the existing independent owner
+		# review, not a local journal marker or permission. No write when
+		# asking for a proposal.
+		if authorize is None:
+			require(proposal is None, "SCOPE_LOCAL_APPROVAL")
+			return local_approval_record(prepared, plan, witness, operation, payload)
+		historical = witness
+		if proposal is not None:
+			try:
+				historical = ScopeWitness(**proposal["witness"])
+				revalidated_predecessor(historical, witness, int(time.time()))
+				payload = prepared_rotation_payload_digest(prepared, plan, historical, derivation,
+					now=historical.observed_at)
+				require(json_bytes(proposal) == json_bytes(local_approval_record(
+					prepared, plan, historical, operation, payload)), "SCOPE_LOCAL_APPROVAL")
+			except (KeyError, TypeError):
+				raise Refused("SCOPE_LOCAL_APPROVAL") from None
+		# No ordinary --yes or old receipt grants this independent consent.
 		record_local_scope_approval(updates=updates, farm=farm, state=state, prepared=prepared,
-			plan=plan, witness=witness, next_derivation=derivation, operation=operation,
-			approved_payload=payload, authorize=authorize)
+			plan=plan, witness=historical, next_derivation=derivation, operation=operation,
+			approved_payload=payload, authorize=authorize, current_witness=witness, clock=time.time)
 		return "approved"
 
 def apply_locked_scope_step(*, updates, farm, state, active, predecessor, successor,

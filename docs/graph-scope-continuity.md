@@ -642,3 +642,17 @@ a writable checkout, new service, independent signer or automatic grant is
 introduced. In particular this source does not install or commission the
 external authority, and does not make the legacy ordinary --yes invocation
 an authorized scope recovery.
+
+
+The pre-handoff entry can be called without an authorization callback to
+return the exact private proposal for the existing owner review. It does
+not create a journal marker. After consent, pass that same proposal and the
+independent authority callback; the worker recomputes the plan, re-derives
+the candidate and obtains new clean CLI/FPM seal brackets. Only the clock
+and a monotonically advancing edit epoch may differ; all review, scope,
+configuration, identity and release bindings must still match. The approved
+historical payload is retained exactly (not replaced by a newly generated
+digest after consent). The fresh observation is independently validated,
+so a human approval delay is not mistaken for fresh evidence. The owner
+adapter can use its existing expiring root-owned approval reader without
+a new signer or journal.

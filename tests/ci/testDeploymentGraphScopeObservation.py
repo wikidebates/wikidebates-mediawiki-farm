@@ -269,6 +269,16 @@ class ObservationTests(unittest.TestCase):
 			observation.predecessor_witness_digest(plan, self.old, OLD_REVIEW)
 		self.assertTrue(self.recover(plan=plan, predecessor_witness=old).authorized)
 
+	def test_delayed_owner_approval_revalidates_exact_semantics_not_old_freshness(self):
+		current = replace(self.old, epoch=self.old.epoch + 2, observed_at=NOW + 90)
+		observation.revalidated_predecessor(self.old, current, NOW + 90)
+		for bad in (replace(current, epoch=self.old.epoch - 1),
+				replace(current, contract=CONTRACTS[3]), replace(current, scope_value=False),
+				replace(current, descriptor_sha256=REVIEWS["fr"]),
+				replace(current, identity_review="f" * 64), replace(current, observed_at=NOW - 30)):
+			with self.assertRaisesRegex(scope.Refused, "^SCOPE_PREDECESSOR_CHANGED$"):
+				observation.revalidated_predecessor(self.old, bad, NOW + 90)
+
 	def test_cli_fpm_actual_scope_pair(self):
 		self.assertEqual(self.witness.scope_value, CONTRACTS[0])
 		self.assertFalse(self.witness.scope_enabled)
