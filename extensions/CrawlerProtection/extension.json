@@ -12,6 +12,9 @@
         "MediaWiki\\Extension\\CrawlerProtection\\": "includes/"
     },
     "HookHandlers": {
+        "early": {
+            "class": "MediaWiki\\Extension\\CrawlerProtection\\EarlyHooks"
+        },
         "main": {
             "class": "MediaWiki\\Extension\\CrawlerProtection\\Hooks",
             "services": [
@@ -23,7 +26,8 @@
         "ApiCheckCanExecute": "main",
         "MediaWikiPerformAction": "main",
         "RestCheckCanExecute": "main",
-        "SpecialPageBeforeExecute": "main"
+        "SpecialPageBeforeExecute": "main",
+        "BeforeInitialize": "early"
     },
     "config": {
         "CrawlerProtectedActions": {
@@ -77,6 +81,9 @@
             "value": false
         },
         "CrawlerProtectionTrustXForwardedFor": {
+            "value": false
+        },
+        "CrawlerProtectionEarlyRecentChanges": {
             "value": false
         }
     },

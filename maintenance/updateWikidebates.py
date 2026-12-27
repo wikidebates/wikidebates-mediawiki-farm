@@ -368,10 +368,40 @@ def checkout_identity(git, repo):
 	return revision.decode()
 
 
-def verify_checkout(git, mw, old_ref, target, old_pins, new_pins, mixed=False):
+def reconciled_hook_status(git, mw, old_ref, target, installed, mixed=False):
+	"""Only adopt an existing tracked hook whose bytes already match the merged target."""
+	name = "LocalSettingsHooks.php"
+	entries = []
+	for ref in (old_ref, target):
+		entry = git(mw, "ls-tree", ref, "--", name)
+		match = re.fullmatch(rb"100644 blob ([0-9a-f]{40})\tLocalSettingsHooks\.php\n", entry)
+		require(match is not None, "Hook must remain a regular tracked file")
+		entries.append(match[1])
+	old_blob, target_blob = entries
+	require(old_blob != target_blob, "Expected changed hook")
+	path = mw / name
+	require(regular(path) == git(mw, "show", target + ":" + name)
+		and not path.stat().st_mode & 0o111, "Local hook differs from merged target")
+	require(git(mw, "ls-files", "-v", "--", name) == b"H LocalSettingsHooks.php\n",
+		"Unexpected hook index flags")
+	index = git(mw, "ls-files", "--stage", "--", name)
+	def entry(blob):
+		return b"100644 " + blob + b" 0\tLocalSettingsHooks.php\n"
+	if installed == target:
+		require(index == entry(target_blob), "Unexpected installed hook index")
+		return b""
+	if index == entry(old_blob):
+		return b" M LocalSettingsHooks.php\n"
+	# Only a recorded revoked transition may resume after staging the exact blob.
+	require(mixed and index == entry(target_blob), "Unexpected hook index")
+	return b"M  LocalSettingsHooks.php\n"
+
+
+def verify_checkout(git, mw, old_ref, target, old_pins, new_pins, mixed=False, reconcile_hook=False):
 	installed = checkout_identity(git, mw)
 	require(installed in (old_ref, target), "Unexpected Farm checkout")
-	require(not git(mw, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"),
+	expected = reconciled_hook_status(git, mw, old_ref, target, installed, mixed) if reconcile_hook else b""
+	require(git(mw, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all") == expected,
 		"Tracked Farm changes")
 	for path, pin in old_pins.items():
 		sub = mw / path
@@ -562,9 +592,13 @@ def main():
 		print("UPDATE=" + ("PENDING" if resume else "UP_TO_DATE" if old_ref == target else "AVAILABLE"))
 		return 0
 
+	config_changes = [p for p, _, _ in farm_delta if p in CONFIGS]
+	reconcile_hook = config_changes == ["LocalSettingsHooks.php"]
+	require(not config_changes or reconcile_hook, "Local hook/config changes require separate review")
+
 	def clean(mixed=False):
 		with timings.measure("checkout-verification"):
-			verify_checkout(git, mw, old_ref, target, old_pins, new_pins, mixed)
+			verify_checkout(git, mw, old_ref, target, old_pins, new_pins, mixed, reconcile_hook)
 
 	def new_folder():
 		path = root / (old_ref + "-" + target)
@@ -605,6 +639,8 @@ def main():
 		return changes
 
 	def is_static():
+		if reconcile_hook:
+			return False
 		if changed_pins == {CORE} and not D["unreviewed"](farm_delta, farm=True, raw=farm_raw):
 			return static_release(farm_delta, admit_component(CORE), changed_pins, farm_raw=farm_raw)
 		return static_release(farm_delta, None, changed_pins, farm_raw=farm_raw)
@@ -645,7 +681,6 @@ def main():
 		"maintenance/inspectGraphRelease.py"):
 		require(old_tree.get(name) == new_tree.get(name), "Deploy coordinator changes separately: " + name)
 	require(not migration_paths(farm_delta), "Schema, vendor tree, symlink or gitmodule change requires separate release")
-	require(not any(p in CONFIGS for p, _, _ in farm_delta), "Local hook/config changes require separate review")
 	for path in sorted(changed_pins):
 		admit_component(path)
 	require(tree(core, old_core).get("maintenance/runArgumentGraphCampaign.py") ==
@@ -968,6 +1003,13 @@ def main():
 		clean(mixed=True)
 		collisions()
 		if head() == old_ref:
+			if reconcile_hook:
+				# Git refuses an unstaged edit even when it equals the incoming
+				# blob. Stage only the exact reviewed object, never rewrite PHP.
+				reconciled_hook_status(git, mw, old_ref, target, old_ref, mixed=True)
+				mode, oid = new_tree["LocalSettingsHooks.php"]
+				git(mw, "update-index", "--cacheinfo", mode + "," + oid + ",LocalSettingsHooks.php")
+				clean(mixed=True)
 			run("checkout-farm", ["git", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-overwrite-ignore", target])
 		for path in sorted(changed_pins):
 			if head(mw / path) == old_pins[path]:

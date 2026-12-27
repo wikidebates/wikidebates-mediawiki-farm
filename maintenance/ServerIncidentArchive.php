@@ -101,7 +101,34 @@ final class ServerIncidentArchive {
 				}
 			}
 		}
+		// Optional evidence from the existing probe; never infer origin from it.
+		$warnings = null;
+		$rawWarnings = $data['max_children_events_utc'] ?? null;
+		if ( is_array( $rawWarnings ) && array_is_list( $rawWarnings ) && count( $rawWarnings ) <= 5
+			&& in_array( $sources['fpm_error'], [ 'ok', 'truncated' ], true )
+		) {
+			$warnings = [];
+			foreach ( $rawWarnings as $value ) {
+				if ( !is_string( $value ) || !preg_match( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/D', $value ) ) {
+					$warnings = null;
+					break;
+				}
+				$event = strtotime( $value );
+				if ( $event === false || gmdate( DATE_ATOM, $event ) !== $value
+					|| $event < $stamp - 900 || $event > $stamp
+				) {
+					$warnings = null;
+					break;
+				}
+				$warnings[] = $event;
+			}
+			if ( $warnings !== null ) {
+				$warnings = array_values( array_unique( $warnings ) );
+				sort( $warnings, SORT_NUMERIC );
+			}
+		}
 		return [
+			'max_children_events_at' => $warnings,
 			'completed' => max( 0, (int)( $fpm['completed'] ?? 0 ) ),
 			'access_diagnostic' => $accessDiagnostic,
 			'p50_ms' => isset( $fpm['p50_ms'] ) && is_numeric( $fpm['p50_ms'] ) ? (float)$fpm['p50_ms'] : null,

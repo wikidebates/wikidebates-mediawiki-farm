@@ -270,6 +270,53 @@ class Admission(unittest.TestCase):
 
 
 
+class HookReconciliation(unittest.TestCase):
+	def test_exact_hook_adoption_and_resume(self):
+		with tempfile.TemporaryDirectory() as temp:
+			root = Path(temp).resolve()
+			name = "LocalSettingsHooks.php"
+			path = root / name
+			def git(where, *cmd):
+				return subprocess.check_output(["git", "-C", str(where), *cmd], stderr=subprocess.DEVNULL)
+			git(root, "init", "-q")
+			git(root, "config", "user.name", "Test")
+			git(root, "config", "user.email", "test@example.invalid")
+			path.write_bytes(b"old")
+			git(root, "add", name)
+			git(root, "commit", "-qm", "old")
+			old = git(root, "rev-parse", "HEAD").decode().strip()
+			path.write_bytes(b"new")
+			git(root, "commit", "-qam", "new")
+			target = git(root, "rev-parse", "HEAD").decode().strip()
+			git(root, "checkout", "-q", old)
+			check = M["reconciled_hook_status"]
+			with self.assertRaises(RuntimeError):
+				check(git, root, old, target, old)
+			path.write_bytes(b"new")
+			self.assertEqual(check(git, root, old, target, old), b" M LocalSettingsHooks.php\n")
+			path.chmod(0o755)
+			with self.assertRaises(RuntimeError):
+				check(git, root, old, target, old)
+			path.chmod(0o644)
+			path.write_bytes(b"unreviewed")
+			with self.assertRaises(RuntimeError):
+				check(git, root, old, target, old)
+			git(root, "add", name)
+			path.write_bytes(b"new")
+			with self.assertRaises(RuntimeError):
+				check(git, root, old, target, old, True)
+			git(root, "reset", "-q", "HEAD", "--", name)
+			blob = git(root, "rev-parse", target + ":" + name).decode().strip()
+			git(root, "update-index", "--cacheinfo", "100644," + blob + "," + name)
+			with self.assertRaises(RuntimeError):
+				check(git, root, old, target, old)
+			self.assertEqual(check(git, root, old, target, old, True), b"M  LocalSettingsHooks.php\n")
+			git(root, "merge", "--ff-only", target)
+			self.assertEqual(check(git, root, old, target, target), b"")
+			self.assertEqual(path.read_bytes(), b"new")
+			self.assertEqual(git(root, "status", "--porcelain"), b"")
+
+
 class CommandPolicy(unittest.TestCase):
 	def test_ordinary_approval_never_opens_tty(self):
 		target = "a" * 40

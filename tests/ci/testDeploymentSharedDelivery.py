@@ -66,12 +66,52 @@ class SharedQueueTests(unittest.TestCase):
 	def test_expired_ordinary_requires_checks_and_yields_if_blocked(self):
 		self.core.queue_reservation.return_value = NOW-timedelta(minutes=60)
 		self.core.ordinary_queue_eligible.side_effect = self.Blocked('Waiting for exact Farm CI')
-		self.assertTrue(self.run_queue())
+		self.core.queue_eligible.side_effect = self.Blocked('Waiting for managed CI')
+		self.assertFalse(self.run_queue())
 		self.assertTrue(self.core.ordinary_queue_eligible.call_args.args[-1])
 		self.core.defer_ordinary.assert_called_once()
-		self.core.reconcile_core.assert_called_once()
+		self.core.reconcile_core.assert_not_called()
 		self.core.reserve_ordinary.assert_not_called()
 		self.core.reconcile_ordinary_slot.assert_not_called()
+
+	def test_expired_ordinary_does_not_renew_when_alone_then_yields_to_new_ready_pr(self):
+		self.core.open_prs.return_value = []
+		old = self.ordinary(1072, 180, D)
+		new = self.ordinary(1073, 1, E)
+		new['html_url'] = 'https://github.com/wikidebates/wikidebates-mediawiki-farm/pull/1073'
+		self.core.queue_reservation.side_effect = lambda pr: NOW-timedelta(minutes=60) if pr['number'] == 1072 else None
+		for _ in range(3):
+			self.assertTrue(self.run_queue([old]))
+		self.core.reserve_ordinary.assert_not_called()
+		self.assertEqual(self.core.reconcile_ordinary_slot.call_args.args[0].key(), ('farm', 1072))
+		self.assertTrue(self.run_queue([old, new]))
+		self.assertEqual(self.core.reserve_ordinary.call_args.args[0].key(), ('farm', 1073))
+		self.assertEqual(self.core.reconcile_ordinary_slot.call_args.args[0].key(), ('farm', 1073))
+		self.core.defer_ordinary.assert_called_once_with(old, A,
+			'Waiting for the shared delivery slot: farm #1073', new['html_url'])
+
+	def test_two_expired_ready_ordinary_prs_rotate(self):
+		self.core.open_prs.return_value = []
+		old = self.ordinary(1072, 180, D)
+		new = self.ordinary(1073, 120, E)
+		marks = {1072: NOW-timedelta(minutes=60), 1073: NOW-timedelta(minutes=30)}
+		self.core.queue_reservation.side_effect = lambda pr: marks[pr['number']]
+		self.assertTrue(self.run_queue([old, new]))
+		self.assertEqual(self.core.reserve_ordinary.call_args.args[0].key(), ('farm', 1072))
+		marks[1072] = NOW-timedelta(minutes=11)
+		self.assertTrue(self.run_queue([old, new]))
+		self.assertEqual(self.core.reserve_ordinary.call_args.args[0].key(), ('farm', 1073))
+
+	def test_waiting_ordinary_ci_does_not_take_first_turn(self):
+		self.core.open_prs.return_value = []
+		other = self.ordinary(1073, 1, E)
+		def eligible(entry, *args):
+			if entry.source['number'] == self.pr['number']:
+				raise self.Blocked('Waiting for Farm: farm-baseline')
+		self.core.ordinary_queue_eligible.side_effect = eligible
+		self.assertTrue(self.run_queue([self.pr, other]))
+		self.core.defer_ordinary.assert_called_once_with(self.pr, A, 'Waiting for Farm: farm-baseline', None)
+		self.assertEqual(self.core.reserve_ordinary.call_args.args[0].key(), ('farm', 1073))
 
 	def test_draft_or_stale_ordinary_never_admitted(self):
 		self.assertTrue(self.run_queue([self.ordinary(885, 90, D, draft=True), self.ordinary(886, 120, E, base=C)]))
@@ -108,7 +148,7 @@ class SharedQueueTests(unittest.TestCase):
 		mark = NOW-timedelta(minutes=5)
 		live = ds.ordinary_entry(self.core, self.pr, NOW, Mock(return_value=mark))
 		self.assertEqual(live.order(NOW)[0], 0)
-		self.assertEqual(live.order(NOW+timedelta(minutes=45))[0], 1)
+		self.assertEqual(live.order(NOW+timedelta(minutes=5))[0], 2)
 		self.assertEqual(live.waiting_since, mark)
 		for invalid in (NOW+timedelta(seconds=1), NOW-timedelta(minutes=91), NOW.replace(tzinfo=None), 'wrong'):
 			with self.subTest(invalid=invalid), self.assertRaises(ValueError):

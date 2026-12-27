@@ -313,7 +313,9 @@ class PolicyTests(unittest.TestCase):
 		events = workflow["on"]
 		self.assertEqual(events["workflow_run"], {
 			"workflows": ["Farm baseline (always on)",
-				"Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)"],
+				"Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)",
+				"Flow regression checks", "Combined farm extensions (pinned commits)",
+				"PageForms editing integration", "PageForms JavaScript checks"],
 			"types": ["completed"],
 			"branches-ignore": ["main"],
 		})
@@ -329,6 +331,11 @@ class PolicyTests(unittest.TestCase):
 		self.assertIn("github.event.workflow_run.name == 'Reviewed graph HTML HTTP (FR EN / exact Vector and Minerva / MariaDB)' && "
 			"github.event.workflow_run.head_repository.full_name == github.repository && "
 			"startsWith(github.event.workflow_run.head_branch, 'deploy-coordinated/')", job["if"])
+		self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository && "
+			"startsWith(github.event.workflow_run.head_branch, 'dependabot/npm_and_yarn/')", job["if"])
+		for name in ("Flow regression checks", "Combined farm extensions (pinned commits)",
+				"PageForms editing integration", "PageForms JavaScript checks"):
+			self.assertIn("github.event.workflow_run.name == '" + name + "'", job["if"])
 		steps = {step.get("id"): step["with"] for step in job["steps"] if "with" in step}
 		for token in ("core", "additional", "farm"):
 			self.assertEqual(steps[token]["permission-statuses"], "write")

@@ -104,6 +104,11 @@
 				{
 					"name": "Verify versioned cache dispatcher contract",
 					"run": "python3 -B tests/ci/testRunCacheMaintenance.py"
+				},
+				{
+					"name": "Verify incident probe warning projection",
+					"if": "steps.changed_php.outputs.php == 'true'",
+					"run": "php tests/ci/testIncidentProbeWarnings.php"
 				}
 			]
 		}
