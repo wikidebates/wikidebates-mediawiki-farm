@@ -42,6 +42,14 @@ class ScopeWitness:
 	observed_at: int
 
 
+def predecessor_matches(plan, witness):
+	return (type(witness) is ScopeWitness and valid_hex(witness.contract) and
+		witness.scope_value == plan.previous_contract and valid_hex(witness.scope_value) and
+		((witness.scope_enabled is False and witness.contract != witness.scope_value)
+		 if plan.recover_stale is True else
+		 (witness.scope_enabled is True and witness.contract == witness.scope_value)))
+
+
 def predecessor_witness_digest(plan, witness, expected_previous_review):
 	"""Canonical commitment to the exact authenticated pre-handoff witness.
 
@@ -52,8 +60,7 @@ def predecessor_witness_digest(plan, witness, expected_previous_review):
 	require(type(witness) is ScopeWitness and witness.language == plan.language and
 		valid_hex(expected_previous_review) and
 		witness.descriptor_sha256 == expected_previous_review and
-		witness.contract == plan.previous_contract and valid_hex(witness.contract) and
-		witness.scope_value == witness.contract and witness.scope_enabled is True and
+		predecessor_matches(plan, witness) and
 		type(witness.epoch) is int and witness.epoch > 0 and
 		type(witness.observed_at) is int and witness.observed_at > 0 and
 		all(valid_hex(value) for value in (witness.identity_review,
@@ -136,15 +143,29 @@ if ( function_exists( 'opcache_is_script_cached' ) && opcache_is_script_cached( 
 	return source
 
 
-def guarded_probe_source(lang, ips, token, expires_at, *, invalidate=False):
+def guarded_probe_source(lang, ips, token, expires_at, *, invalidate=False, staged_evidence=None):
 	"""Fixed native observation body behind the V2 guard."""
-	return (guarded_probe_prefix(lang, ips, token, expires_at, invalidate=invalidate) +
+	body = (guarded_probe_prefix(lang, ips, token, expires_at, invalidate=invalidate) +
 		"""define( 'MW_ENTRY_POINT', 'index' );
 require __DIR__ . '/includes/WebStart.php';
 require_once __DIR__ . '/maintenance/GraphScopeContractEvidence.php';
 header( 'Content-Type: text/plain' );
 echo 'WD_SCOPE_PROBE ' . json_encode( GraphScopeContractEvidence::observe(), JSON_THROW_ON_ERROR ) . "\n";
 """).encode("ascii")
+	if staged_evidence is not None:
+		# Supplied only by the locked preparation adapter after verifying
+		# the frozen helper's Git blob. Never an HTTP argument.
+		require(not invalidate and isinstance(staged_evidence, Path) and
+			staged_evidence.is_absolute(), "SCOPE_PREPARATION_EVIDENCE")
+		# The random probe itself is a fresh PHP file. Inline the fixed
+		# reviewed class so a stale staged-helper OPcache entry cannot
+		# masquerade as an observation of the exact reviewed source.
+		helper = staged_evidence.read_bytes()
+		require(0 < len(helper) <= 65536 and helper.startswith(b"<?php\n") and
+			b"?>" not in helper, "SCOPE_PREPARATION_EVIDENCE")
+		body = body.replace(b"require_once __DIR__ . '/maintenance/GraphScopeContractEvidence.php';",
+			helper[len(b"<?php\n"):])
+	return body
 
 
 def observe_fpm_https(*, folder, transport, lang, ip, probe_name, token,
@@ -229,7 +250,8 @@ CLI_SCOPE = (b"require_once getenv('MW_INSTALL_PATH') . '/maintenance/GraphScope
 	b"echo 'WD_SCOPE_PROBE ' . json_encode(GraphScopeContractEvidence::observe(), JSON_THROW_ON_ERROR) . PHP_EOL;\n")
 
 
-def native_scope_callbacks(*, farm, state, active, campaign, expected_reviews, identities, fds):
+def native_scope_callbacks(*, farm, state, active, campaign, expected_reviews, identities, fds,
+		staged_evidence=None):
 	"""Bind the installed V2 CLI and native status paths to one campaign."""
 	farm, state, active = map(Path, (farm, state, active))
 	require(os.geteuid() != 0 and type(campaign) is dict and
@@ -264,6 +286,12 @@ def native_scope_callbacks(*, farm, state, active, campaign, expected_reviews, i
 		if kind == "scope":
 			argv = base + [str(farm / "maintenance/run.php"), "eval"] + conf + selectors
 			data, prefix, event = CLI_SCOPE, b"WD_SCOPE_PROBE ", None
+			if staged_evidence is not None:
+				require(isinstance(staged_evidence, Path) and staged_evidence.is_absolute(),
+					"SCOPE_PREPARATION_EVIDENCE")
+				env["WD_SCOPE_EVIDENCE_FILE"] = str(staged_evidence)
+				data = data.replace(b"getenv('MW_INSTALL_PATH') . '/maintenance/GraphScopeContractEvidence.php'",
+					b"getenv('WD_SCOPE_EVIDENCE_FILE')")
 		else:
 			argv = base + [str(maintenance / "RunArgumentGraphCampaign.php")] + conf + selectors + [
 				"--language", lang, "--campaign-id", campaign["tokens"][lang], "--mode", "dependency-observation",
@@ -396,7 +424,7 @@ def capture_seals(*, cli, fpm, native_status, expected_reviews, identities, cloc
 	return seals
 
 
-def preserved_opt_in(before, next_derivation, *, lang, previous_review, next_review, now):
+def preserved_opt_in(before, next_derivation, *, lang, previous_review, next_review, now, recover_stale=False):
 	"""Return a classification and the native derived successor contract.
 
 	Disabled stays disabled. A stale literal is not proof of opt-in at
@@ -406,6 +434,12 @@ def preserved_opt_in(before, next_derivation, *, lang, previous_review, next_rev
 	require(fresh(before, now) and before.language == lang and
 		before.descriptor_sha256 == previous_review, "SCOPE_PREDECESSOR")
 	contract = derived_contract(next_derivation, lang, next_review)
+	require(type(recover_stale) is bool, "SCOPE_PREDECESSOR")
+	if recover_stale:
+		require(before.scope_enabled is False and valid_hex(before.scope_value) and
+			valid_hex(before.contract) and before.scope_value != before.contract and
+			before.scope_value != contract, "SCOPE_PREDECESSOR_NOT_STALE")
+		return "recover", contract
 	if before.scope_value is False and not before.scope_enabled:
 		return "disabled", contract
 	require(before.scope_enabled is True and before.scope_value == before.contract and
@@ -429,8 +463,7 @@ def recovery_observation(*, plan, installed, operation_digest, journal_operation
 		witness.language == predecessor_witness.language == plan.language and
 		witness.descriptor_sha256 == expected_reviews[plan.language] and
 		witness.contract == plan.reviewed_contract and
-		predecessor_witness.contract == plan.previous_contract and predecessor_witness.scope_enabled is True and
-		predecessor_witness.scope_value == plan.previous_contract and
+		predecessor_matches(plan, predecessor_witness) and
 		type(predecessor_witness.observed_at) is int and
 		0 < predecessor_witness.observed_at <= witness.observed_at and
 		(witness.identity_review, witness.physical_sha256, witness.instance_sha256) ==

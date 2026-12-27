@@ -19,6 +19,7 @@ import stat
 import subprocess
 import time
 
+from GraphReleaseTransition import digest as review_digest
 from graphScopeContinuity import (MAX_CONFIG, LANGUAGES, Refused, Rotation, digest,
 	pair, plan_rotation, replacement, require, valid_hex)
 from graphScopeEvidence import (MAX_JSON, MAX_STATE_ENTRIES, GitHistory, canonical, identity,
@@ -29,7 +30,7 @@ from graphScopeHandoff import (CONFIGS, PreparedHandoff, CompletedHandoff, bound
 	checked_pending, validate_manifest, endpoints, MAX_EVIDENCE)
 from graphScopeObservation import (ScopeWitness, preserved_opt_in, guarded_probe_source,
 	observe_fpm_https, capture_seals, recovery_observation, native_scope_callbacks,
-	compare_sapis, OBSERVATION_FIELDS)
+	compare_sapis, OBSERVATION_FIELDS, derived_contract)
 from graphScopeRecovery import PHASES, Observation, RecoveryDecision, checked_plan, checked_target
 
 MODES = (0o600, 0o640, 0o644)
@@ -89,7 +90,7 @@ def owned_directory(name, parent=None, *, private):
 
 
 def guarded_fpm_observation(*, farm, folder, transport, lang, ip, expected_descriptor,
-		identity_review, invalidate=False):
+		identity_review, invalidate=False, staged_evidence=None):
 	"""Temporarily use V2's fixed local HTTPS probe as the campaign owner.
 
 	Only the authorized adapter calls under the existing locks. Invalidation
@@ -103,7 +104,7 @@ def guarded_fpm_observation(*, farm, folder, transport, lang, ip, expected_descr
 	name = "wd-scope-" + secrets.token_hex(24) + ".php"
 	# Validate syntax before putting a temporary file in the webroot.
 	source = guarded_probe_source(lang, transport["ips"], token, int(time.time()) + 90,
-		invalidate=invalidate)
+		invalidate=invalidate, staged_evidence=staged_evidence)
 	try:
 		lint = subprocess.run(["/usr/bin/php", "-n", "-l"], input=source, stdout=subprocess.DEVNULL,
 			stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=5)
@@ -234,7 +235,7 @@ def inspect(binding, farm, state, root, *, phase=None):
 
 
 def prepare_rotation(*, farm, state, updates, active, predecessor, successor,
-		expected_approval, lang, activation_pair, witness, next_derivation, now):
+		expected_approval, lang, activation_pair, witness, next_derivation, now, recover_stale=False):
 	"""Read-only preparation for the existing trusted delivery adapter.
 
 	Caller owns the exclusive Farm, updater and campaign locks, verifies
@@ -252,8 +253,8 @@ def prepare_rotation(*, farm, state, updates, active, predecessor, successor,
 			predecessor=predecessor, successor=successor, expected_approval=expected_approval)
 		classification, contract = preserved_opt_in(witness, next_derivation, lang=lang,
 			previous_review=dict(prepared.previous_reviews).get(lang),
-			next_review=dict(prepared.reviewed_reviews).get(lang), now=now)
-		require(classification == "rotate", "SCOPE_NOT_ROTATABLE")
+			next_review=dict(prepared.reviewed_reviews).get(lang), now=now, recover_stale=recover_stale)
+		require(classification == ("recover" if recover_stale else "rotate"), "SCOPE_NOT_ROTATABLE")
 		history = GitHistory(farm)
 		history.verify_pair(activation_pair)
 		activation, receipts = load_history(state, lang)
@@ -268,7 +269,7 @@ def prepare_rotation(*, farm, state, updates, active, predecessor, successor,
 				receipts=receipts, predecessor=predecessor, next_release=successor,
 				reader_contract=witness.contract, scope_value=witness.scope_value,
 				next_contract=contract, configuration=actual[target].data,
-				expected_before_sha256=expected[target], verify_successor=history)
+				expected_before_sha256=expected[target], verify_successor=history, recover_stale=recover_stale)
 			payload = prepared_rotation_payload_digest(prepared, plan, witness, next_derivation, now=now)
 			verify_same_set(root, actual)
 			return plan, payload
@@ -834,9 +835,9 @@ def local_delivery_lock(path, name):
 
 
 @contextmanager
-def scope_delivery_locks(farm, updates, state):
+def scope_delivery_locks(farm, updates, state, *, source=None):
 	"""Borrow the existing exclusive Farm lock, then updater and campaign."""
-	require(os.geteuid() != 0 and Path(__file__).resolve().parent.parent == canonical(farm) and
+	require(os.geteuid() != 0 and Path(__file__).resolve().parent.parent == canonical(farm if source is None else source) and
 		os.environ.get("WD_FARM_DEPLOY_LOCK_MODE") == "exclusive", "SCOPE_DELIVERY_LOCK")
 	helper = runpy.run_path(str(farm / "maintenance/withFarmDeploymentLock.py"))
 	try:
@@ -914,6 +915,130 @@ def refresh_attempted_scope(*, farm, state, updates, completed, lang, operation,
 			"SCOPE_LOCAL_READBACK")
 		verify_same_set(root, actual)
 
+
+SCOPE_HELPER = "maintenance/GraphScopeContractEvidence.php"
+CORE_DERIVATION = tuple("src/ArgumentGraph/" + name + ".php" for name in
+	("GraphStore", "GraphChangeJournal", "GraphReadReview"))
+STAGED_DERIVE = r"""
+if (PHP_MAJOR_VERSION !== 8 || PHP_MINOR_VERSION !== 4) exit(4);
+foreach (['GraphStore','GraphChangeJournal','GraphReadReview'] as $name) {
+	require 'extensions/Wikidebates/src/ArgumentGraph/' . $name . '.php';
+}
+require 'maintenance/GraphScopeContractEvidence.php';
+$input = json_decode(stream_get_contents(STDIN), true, 16, JSON_THROW_ON_ERROR);
+echo json_encode(GraphScopeContractEvidence::derive($input['review'], $input['language']),
+	JSON_THROW_ON_ERROR);
+"""
+
+
+def checked_staged_scope(farm, updates, prepared):
+	"""Verify only the fixed staged PHP sources used by native derivation.
+
+	The existing updater has already staged/reviewed the complete tree.
+	Do not boot the candidate MW or reimplement PHP contract serialization.
+	"""
+	require(type(prepared) is PreparedHandoff, "SCOPE_LOCAL_HANDOFF")
+	history = GitHistory(farm)
+	history.verify_pair(prepared.successor)
+	stage = canonical(updates / (prepared.predecessor[0] + "-" + prepared.successor[0]) / "candidate")
+	with owned_directory(stage, private=True):
+		for root, sha, prefix, paths in (
+				(history.farm, prepared.successor[0], "", (SCOPE_HELPER,)),
+				(history.core, prepared.successor[1], "extensions/Wikidebates/", CORE_DERIVATION)):
+			for path in paths:
+				file = canonical(stage / (prefix + path))
+				info = file.lstat()
+				require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and
+					info.st_nlink == 1 and not stat.S_IMODE(info.st_mode) & 0o022,
+					"SCOPE_STAGED_SOURCE")
+				entry = git(root, "ls-tree", "-z", sha, "--", path).stdout
+				blob = git(root, "hash-object", "--no-filters", "--", str(file)).stdout.strip()
+				require(entry == b"100644 blob " + blob + b"\t" + path.encode("ascii") + b"\0" and
+					identity(info) == identity(file.lstat()), "SCOPE_STAGED_SOURCE")
+	return stage
+
+
+def derive_staged_scope(farm, updates, prepared, lang):
+	require(lang in LANGUAGES, "INVALID_SCOPE")
+	stage = checked_staged_scope(farm, updates, prepared)
+	with local_release_folder(updates, farm, prepared) as folder:
+		review = json_record(folder, lang + "-review.json", 16384)
+		expected = dict(prepared.reviewed_reviews)[lang]
+		require(review_digest(review) == expected, "SCOPE_DERIVATION")
+		try:
+			result = subprocess.run(["/usr/bin/php", "-n", "-r", STAGED_DERIVE],
+				cwd=stage, input=json_bytes({"language": lang, "review": review}),
+				env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, stdout=subprocess.PIPE,
+				stderr=subprocess.DEVNULL, timeout=10)
+			require(result.returncode == 0 and len(result.stdout) <= 8192, "SCOPE_DERIVATION")
+			row = json.loads(result.stdout, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+			derived_contract(row, lang, expected)
+		except (OSError, ValueError, subprocess.SubprocessError):
+			raise Refused("SCOPE_DERIVATION") from None
+		require(checked_staged_scope(farm, updates, prepared) == stage, "SCOPE_STAGED_SOURCE")
+	return row
+
+
+def prepare_locked_scope_step(*, updates, farm, state, active, predecessor, successor,
+		expected_approval, lang, activation_pair, operation, authorize,
+		transport_folder, transport, selected_ips, identities, recover_stale=False):
+	"""Existing owner adapter entry before immutable updater handoff.
+
+	Only the independently authenticated owner supplies the exact operation,
+	transport and consent callback. A stale literal requires explicit recovery.
+	The first installation can execute the independently reviewed staged
+	adapter as the non-root owner, not the unverified live predecessor.
+	"""
+	farm, updates, state, active = map(canonical, (farm, updates, state, active))
+	pair(predecessor)
+	pair(successor)
+	stage = canonical(updates / (predecessor[0] + "-" + successor[0]) / "candidate")
+	source = Path(__file__).resolve().parent.parent
+	require(source in (farm, stage), "SCOPE_DELIVERY_LOCK")
+	with scope_delivery_locks(farm, updates, state, source=source) as fds:
+		args = dict(updates=updates, farm=farm, state=state, active=active,
+			predecessor=predecessor, successor=successor, expected_approval=expected_approval)
+		prepared = load_prepared_handoff(**args)
+		require(checked_staged_scope(farm, updates, prepared) == stage, "SCOPE_STAGED_SOURCE")
+		history = GitHistory(farm)
+		require(all(git(root, "status", "--porcelain", "--untracked-files=no").stdout == b""
+			for root in (history.farm, history.core)), "SCOPE_TRACKED_CHECKOUT_CHANGED")
+		with owned_directory(state, private=True) as campaign_dir:
+			campaign = json_record(campaign_dir, "campaign.json")
+		reviews = dict(prepared.previous_reviews)
+		helper = stage / SCOPE_HELPER
+		cli, native_status = native_scope_callbacks(farm=farm, state=state, active=active,
+			campaign=campaign, expected_reviews=reviews, identities=identities, fds=fds,
+			staged_evidence=helper)
+		def web(l):
+			return guarded_fpm_observation(farm=farm, folder=transport_folder,
+				transport=transport, lang=l, ip=selected_ips[l], expected_descriptor=reviews[l],
+				identity_review=identities[l], staged_evidence=helper)
+		derivation = derive_staged_scope(farm, updates, prepared, lang)
+		seals = capture_seals(cli=cli, fpm=web, native_status=native_status,
+			expected_reviews=reviews, identities=identities)
+		require(all(seals[l].current is True for l in LANGUAGES), "SCOPE_NATIVE_STATUS")
+		witness = seals[lang].witness
+		now = int(time.time())
+		classification, _ = preserved_opt_in(witness, derivation, lang=lang,
+			previous_review=reviews[lang], next_review=dict(prepared.reviewed_reviews)[lang],
+			now=now, recover_stale=recover_stale)
+		require(load_prepared_handoff(**args) == prepared and
+			checked_staged_scope(farm, updates, prepared) == stage, "SCOPE_LOCAL_HANDOFF")
+		with owned_directory(farm, private=False) as root:
+			actual = configuration_set(root)
+			require(all(digest(s.data) == dict(prepared.configuration)[name]
+				for name, s in actual.items()), "SCOPE_CONFIG_CHANGED")
+		if classification in ("disabled", "unchanged"):
+			return classification
+		plan, payload = prepare_rotation(**args, lang=lang, activation_pair=activation_pair,
+			witness=witness, next_derivation=derivation, now=now, recover_stale=recover_stale)
+		# Consent is external and binds the exact freshly observed payload;
+		# a normal --yes or receipt cannot supply it.
+		record_local_scope_approval(updates=updates, farm=farm, state=state, prepared=prepared,
+			plan=plan, witness=witness, next_derivation=derivation, operation=operation,
+			approved_payload=payload, authorize=authorize)
+		return "approved"
 
 def apply_locked_scope_step(*, updates, farm, state, active, predecessor, successor,
 		expected_approval, lang, operation, approved_payload, authorize,

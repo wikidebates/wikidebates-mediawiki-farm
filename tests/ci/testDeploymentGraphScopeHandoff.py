@@ -9,6 +9,8 @@ import fcntl
 from pathlib import Path
 import os
 import runpy
+import subprocess
+from types import SimpleNamespace
 import time
 import sys
 import tempfile
@@ -46,7 +48,22 @@ class HandoffTests(unittest.TestCase):
 		self.core.mkdir(parents=True)
 		for root in (self.farm, self.core):
 			git(root, "init", "-q", "--initial-branch=main")
+		self.activation_pair = self.advance("activation")
 		self.a = self.advance("predecessor")
+		# Only the fixed derivation source set is needed in this Git fixture.
+		self.staged_sources = {files.SCOPE_HELPER: b"<?php\n// fixture helper\n"}
+		self.staged_sources.update({"extensions/Wikidebates/" + path:
+			b"<?php\n// fixture " + path.encode() + b"\n" for path in files.CORE_DERIVATION})
+		source_root = Path(__file__).resolve().parents[2]
+		self.native_derivation = Path("/usr/bin/php").is_file() and all(
+			(source_root / path).is_file() for path in self.staged_sources)
+		if self.native_derivation:
+			self.staged_sources = {path: (source_root / path).read_bytes() for path in self.staged_sources}
+		for path, content in self.staged_sources.items():
+			file = self.farm / path
+			file.parent.mkdir(parents=True, exist_ok=True)
+			write_private(file, content)
+			git(self.core if path.startswith("extensions/") else self.farm, "add", str(file))
 		self.b = self.advance("successor")
 		self.state = private(self.root / "state")
 		self.updates = private(self.root / "updates")
@@ -56,8 +73,12 @@ class HandoffTests(unittest.TestCase):
 		self.after = scope.replacement(self.before, CONTRACTS[0], CONTRACTS[1])
 		self.plan = scope.Rotation("fr", self.a, self.b, CONTRACTS[0], CONTRACTS[1],
 			scope.digest(self.before), scope.digest(self.after), 0, self.after)
-		self.old = {lang: {"language": lang, "review_sha256": "1" * 64}
-			for lang in scope.LANGUAGES}
+		self.old = {lang: {"language": lang, "review_sha256": "1" * 64,
+			"campaign_id": "a" * 32, "schema_sha256": {name: "1" * 64 for name in
+				("wk_argument_graph_change", "wk_argument_graph_edge", "wk_argument_graph_page")},
+			**{key: "b" * 64 for key in ("database_sha256", "capture_sha256",
+				"producer_runtime_sha256", "maintenance_runtime_sha256",
+				"maintenance_compatibility_sha256")}} for lang in scope.LANGUAGES}
 		self.config_bytes = {name: BASE + b"// " + name.encode() + b"\n" for name in handoff.CONFIGS}
 		self.config_bytes["LocalSettings_fr.php"] = self.before
 		self.config_bytes["LocalSettings_en.php"] = BASE + scope.line(CONTRACTS[2])
@@ -614,6 +635,137 @@ class HandoffTests(unittest.TestCase):
 		write_private(path, before[path.name])
 		self.after_handoff()
 		self.assertEqual(payload, handoff.rotation_payload_digest(self.observed(), plan, self.witness))
+
+	def test_locked_prepared_entry_uses_exact_candidate_and_independent_consent(self):
+		self.before_handoff()
+		stage = private(self.folder / "candidate")
+		for path, content in self.staged_sources.items():
+			file = stage / path
+			file.parent.mkdir(parents=True, exist_ok=True)
+			write_private(file, content)
+		if self.native_derivation:
+			# Actual shipped PHP and exact Git fixture blobs in CI, no MW boot.
+			native = files.derive_staged_scope(self.farm, self.updates, self.prepared(), "fr")
+			self.assertTrue(scope.valid_hex(native["contract"]))
+			self.assertEqual(native["descriptor_sha256"], self.manifest["next"]["fr"])
+			probe = files.guarded_probe_source("fr", ["127.0.0.1"], "a" * 64,
+				int(time.time()) + 90, staged_evidence=stage / files.SCOPE_HELPER)
+			lint = subprocess.run(["/usr/bin/php", "-n", "-l"], input=probe,
+				stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+			self.assertEqual(lint.returncode, 0)
+		activation = receipt(BASE, new=CONTRACTS[0])
+		anchor = private(self.state / activation.name)
+		write_private(anchor / "original.php", activation.original)
+		record(anchor / "prepared.json", activation.prepared)
+		record(anchor / "committed.json", activation.committed)
+		record(self.state / "campaign.json", {"fixture": True})
+		helper = runpy.run_path(str(Path(__file__).resolve().parents[2] /
+			"maintenance/withFarmDeploymentLock.py"))
+		lockdir = private(self.root / "locks")
+		helper["LOCK_DIR"] = lockdir
+		farm_fd = helper["acquire_lock"](lockdir)
+		self.addCleanup(os.close, farm_fd)
+		def cli(l):
+			value = CONTRACTS[0] if l == "fr" else CONTRACTS[2]
+			return sapi(l, descriptor=self.manifest["old"][l],
+				contract=CONTRACTS[2] if l == "fr" else CONTRACTS[3],
+				value=value, at=int(time.time())) | {
+				"identity_review": self.witness.identity_review,
+				"physical_sha256": self.witness.physical_sha256,
+				"instance_sha256": self.witness.instance_sha256}
+		def callbacks(**kwargs):
+			self.assertEqual(kwargs["staged_evidence"], stage / files.SCOPE_HELPER)
+			self.assertEqual(kwargs["fds"][0], farm_fd)
+			for path in (self.updates / "updater.lock", self.state / "launcher.lock"):
+				with path.open("rb") as competing:
+					with self.assertRaises(BlockingIOError):
+						fcntl.flock(competing.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+			return cli, lambda l: native_status()
+		def web(**kwargs):
+			self.assertEqual(kwargs["staged_evidence"], stage / files.SCOPE_HELPER)
+			self.assertFalse(kwargs.get("invalidate", False))
+			return cli(kwargs["lang"]) | {"sapi": "fpm-fcgi"}
+		real_run = subprocess.run
+		def run(argv, **kwargs):
+			if argv[0] != "/usr/bin/php":
+				return real_run(argv, **kwargs)
+			self.assertEqual(argv, ["/usr/bin/php", "-n", "-r", files.STAGED_DERIVE])
+			self.assertEqual(kwargs["cwd"], stage)
+			self.assertEqual(json.loads(kwargs["input"]), {"language": "fr", "review": self.new["fr"]})
+			return SimpleNamespace(returncode=0, stdout=json.dumps(self.derivation).encode())
+		calls = []
+		def consent(op, payload):
+			calls.append((op, payload))
+			return self.authorized and op == "7" * 64 and scope.valid_hex(payload)
+		args = dict(updates=self.updates, farm=self.farm, state=self.state, active=self.active,
+			predecessor=self.a, successor=self.b, expected_approval=self.approval, lang="fr",
+			activation_pair=self.activation_pair, operation="7" * 64, authorize=consent,
+			transport_folder=self.root, transport={}, selected_ips={l: "127.0.0.1" for l in scope.LANGUAGES},
+			identities={l: self.witness.identity_review for l in scope.LANGUAGES}, recover_stale=True)
+		target = self.farm / "LocalSettings_fr.php"
+		with patch.object(files, "__file__", str(stage / "maintenance/graphScopeFiles.py")), \
+				patch.object(files.runpy, "run_path", return_value=helper), \
+				patch.dict(os.environ, {"WD_FARM_DEPLOY_LOCK_MODE": "exclusive",
+					"WD_FARM_DEPLOY_LOCK_FD": str(farm_fd)}), \
+				patch.object(files, "native_scope_callbacks", side_effect=callbacks), \
+				patch.object(files, "guarded_fpm_observation", side_effect=web), \
+				patch.object(files.subprocess, "run", side_effect=run):
+			self.authorized = False
+			with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_AUTHORIZATION$"):
+				files.prepare_locked_scope_step(**args)
+			self.assertFalse((self.folder / "scope-fr-approved.json").exists())
+			self.authorized = True
+			source = stage / files.SCOPE_HELPER
+			source.write_bytes(source.read_bytes() + b"// tampered\n")
+			with self.assertRaisesRegex(scope.Refused, "^SCOPE_STAGED_SOURCE$"):
+				files.prepare_locked_scope_step(**args)
+			source.write_bytes(self.staged_sources[files.SCOPE_HELPER])
+			self.assertEqual(files.prepare_locked_scope_step(**args), "approved")
+			approved = read(self.folder / "scope-fr-approved.json")
+			self.assertTrue(approved["plan"]["recover_stale"])
+			self.assertTrue(all(op == "7" * 64 for op, _ in calls))
+			self.assertEqual(approved["payload"], calls[-1][1])
+			self.assertEqual(target.read_bytes(), self.before)
+
+	def test_stale_recovery_full_handoff_reuses_one_writer_and_exact_independent_payload(self):
+		self.before_handoff()
+		activation = receipt(BASE, new=CONTRACTS[0])
+		folder = private(self.state / activation.name)
+		write_private(folder / "original.php", activation.original)
+		record(folder / "prepared.json", activation.prepared)
+		record(folder / "committed.json", activation.committed)
+		self.witness = replace(self.witness, contract=CONTRACTS[2], scope_enabled=False)
+		args = dict(farm=self.farm, state=self.state, updates=self.updates, active=self.active,
+			predecessor=self.a, successor=self.b, expected_approval=self.approval,
+			lang="fr", activation_pair=self.activation_pair, witness=self.witness,
+			next_derivation=self.derivation, now=1000)
+		with self.assertRaises(scope.Refused):
+			files.prepare_rotation(**args)
+		self.plan, self.payload = files.prepare_rotation(**args, recover_stale=True)
+		self.assertTrue(self.plan.recover_stale)
+		self.operation, self.authorized, self.sapi = "7" * 64, False, self.plan.previous_contract
+		prepared = self.prepared()
+		approval = dict(updates=self.updates, farm=self.farm, state=self.state, prepared=prepared,
+			plan=self.plan, witness=self.witness, next_derivation=self.derivation,
+			operation=self.operation, approved_payload=self.payload, authorize=self.authorize_local,
+			clock=lambda: 1000)
+		with self.assertRaises(scope.Refused):
+			files.record_local_scope_approval(**approval)
+		self.authorized = True
+		files.record_local_scope_approval(**approval)
+		self.after_handoff()
+		self.assertEqual(handoff.rotation_payload_digest(self.observed(), self.plan, self.witness),
+			self.payload)
+		for expected in ("receipt-prepared", "journal-prepared", "replacement-written"):
+			self.assertEqual(self.observed_step().state, expected)
+		target = self.farm / "LocalSettings_fr.php"
+		inode = target.stat().st_ino
+		self.assertEqual(self.observed_step().state, "sapi-mismatch")
+		self.sapi = CONTRACTS[1]
+		for expected in ("receipt-committed", "journal-committed", "complete"):
+			self.assertEqual(self.observed_step().state, expected)
+		self.assertEqual(target.stat().st_ino, inode)
+		self.assertEqual(target.read_bytes(), self.after)
 
 	def test_actual_completed_receipt_and_frozen_manifest(self):
 		result = self.observed()

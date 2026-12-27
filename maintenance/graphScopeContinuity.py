@@ -94,6 +94,7 @@ class Rotation:
 	after_sha256: str
 	prior_rebinds: int
 	candidate: bytes = field(repr=False)
+	recover_stale: bool = False
 
 
 def checked_receipt(receipt, lang):
@@ -163,32 +164,37 @@ def verify_lineage(lang, activation, activation_pair, receipts, current_contract
 
 def plan_rotation(*, lang, activation, activation_pair, receipts, predecessor,
 		next_release, reader_contract, scope_value, next_contract, configuration,
-		expected_before_sha256, verify_successor):
-	"""Return exact replacement bytes only for an already active literal.
+		expected_before_sha256, verify_successor, recover_stale=False):
+	"""Return exact replacement bytes for a proven historical opt-in.
 
 	Expected-before hash and both contracts come from the separately
 	reviewed transition and independently verified predecessor. A disabled,
-	stale, malformed, or already-current scope is not a rotation. Caller
+	malformed, or already-current scope is not a rotation. A stale literal
+	requires an explicitly selected recovery and a complete committed lineage. Caller
 	must check consent, expiry, revocation, complete inventory (including
 	uncommitted attempts), file identity, PHP syntax, both seals and actual
 	SAPI values. Do not write or replay solely on the basis of this result.
 	"""
-	require(valid_hex(reader_contract) and scope_value == reader_contract and
-		valid_hex(scope_value) and valid_hex(next_contract) and next_contract != reader_contract,
+	require(type(recover_stale) is bool and valid_hex(reader_contract) and
+		valid_hex(scope_value) and valid_hex(next_contract) and next_contract != scope_value and
+		((scope_value != reader_contract) if recover_stale else (scope_value == reader_contract)),
 		"SCOPE_NOT_ROTATABLE")
 	config_bytes(configuration)
 	require(valid_hex(expected_before_sha256) and digest(configuration) == expected_before_sha256,
 		"CONFIG_CHANGED")
-	history = verify_lineage(lang, activation, activation_pair, receipts, reader_contract,
+	history = verify_lineage(lang, activation, activation_pair, receipts, scope_value,
 		verify_successor)
 	# A reviewed runtime-neutral release may have advanced the Farm without
 	# a rotation. The trusted adapter proves that exact predecessor.
 	pair(predecessor)
+	# Recovery is for a historically committed opt-in superseded by a
+	# reviewed release, not unexplained drift within the same release.
+	require(not recover_stale or history.last_pair != predecessor, "SCOPE_RECOVERY_LINEAGE")
 	if history.last_pair != predecessor:
 		successor(history.last_pair, predecessor, verify_successor)
 	successor(predecessor, next_release, verify_successor)
 	require(next_contract not in history.contracts, "CONTRACT_REUSE")
 	require(history.prior_rebinds < MAX_HISTORY, "HISTORY_LIMIT")
-	candidate = replacement(configuration, reader_contract, next_contract)
-	return Rotation(lang, predecessor, next_release, reader_contract, next_contract,
-		expected_before_sha256, digest(candidate), history.prior_rebinds, candidate)
+	candidate = replacement(configuration, scope_value, next_contract)
+	return Rotation(lang, predecessor, next_release, scope_value, next_contract,
+		expected_before_sha256, digest(candidate), history.prior_rebinds, candidate, recover_stale)

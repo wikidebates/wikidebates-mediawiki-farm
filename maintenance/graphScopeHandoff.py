@@ -230,8 +230,8 @@ def prepared_rotation_payload_digest(prepared, plan, predecessor_witness, next_d
 	checked_plan(plan)
 	classification, contract = preserved_opt_in(predecessor_witness, next_derivation,
 		lang=plan.language, previous_review=dict(prepared.previous_reviews)[plan.language],
-		next_review=dict(prepared.reviewed_reviews)[plan.language], now=now)
-	require(classification == "rotate" and contract == plan.reviewed_contract,
+		next_review=dict(prepared.reviewed_reviews)[plan.language], now=now, recover_stale=plan.recover_stale)
+	require(classification == ("recover" if plan.recover_stale else "rotate") and contract == plan.reviewed_contract,
 		"HANDOFF_PREPARED_CONTRACT")
 	return _rotation_payload_digest(prepared, plan, predecessor_witness)
 
@@ -244,7 +244,8 @@ def _rotation_payload_digest(handoff, plan, predecessor_witness):
 	witness_sha256 = predecessor_witness_digest(plan, predecessor_witness,
 		dict(handoff.previous_reviews)[plan.language])
 	return transition.digest({
-		"type": "wikidebates-graph-scope-continuity-payload-v2",
+		"type": ("wikidebates-graph-scope-recovery-payload-v1" if plan.recover_stale else
+			"wikidebates-graph-scope-continuity-payload-v2"),
 		"predecessor_witness_sha256": witness_sha256,
 		"handoff": handoff.approval,
 		"from": list(plan.predecessor),

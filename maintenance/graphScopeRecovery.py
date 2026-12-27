@@ -56,6 +56,7 @@ class Observation:
 def checked_plan(plan):
 	require(isinstance(plan, Rotation) and plan.language in LANGUAGES,
 		"RECOVERY_PLAN")
+	require(type(plan.recover_stale) is bool, "RECOVERY_PLAN")
 	pair(plan.predecessor)
 	pair(plan.successor)
 	require(plan.predecessor[0] != plan.successor[0] and

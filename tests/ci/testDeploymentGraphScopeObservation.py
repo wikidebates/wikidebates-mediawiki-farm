@@ -252,6 +252,23 @@ class ObservationTests(unittest.TestCase):
 			observation.preserved_opt_in(self.old, derived(), lang="fr", previous_review=OLD_REVIEW,
 				next_review=REVIEWS["fr"], now=NOW + 21)
 
+	def test_explicit_recovery_requires_real_stale_literal_not_disabled_or_current(self):
+		old = replace(self.old, contract=CONTRACTS[3], scope_enabled=False)
+		args = dict(lang="fr", previous_review=OLD_REVIEW, next_review=REVIEWS["fr"],
+			now=NOW, recover_stale=True)
+		self.assertEqual(observation.preserved_opt_in(old, derived(), **args),
+			("recover", CONTRACTS[1]))
+		for bad in (self.old, replace(old, scope_value=False),
+				replace(old, scope_value=CONTRACTS[1]), replace(old, scope_enabled=True)):
+			with self.assertRaises(scope.Refused):
+				observation.preserved_opt_in(bad, derived(), **args)
+		plan = replace(self.plan, recover_stale=True)
+		with self.assertRaises(scope.Refused):
+			observation.predecessor_witness_digest(self.plan, old, OLD_REVIEW)
+		with self.assertRaises(scope.Refused):
+			observation.predecessor_witness_digest(plan, self.old, OLD_REVIEW)
+		self.assertTrue(self.recover(plan=plan, predecessor_witness=old).authorized)
+
 	def test_cli_fpm_actual_scope_pair(self):
 		self.assertEqual(self.witness.scope_value, CONTRACTS[0])
 		self.assertFalse(self.witness.scope_enabled)

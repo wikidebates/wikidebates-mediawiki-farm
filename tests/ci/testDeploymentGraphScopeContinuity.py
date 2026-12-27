@@ -102,6 +102,22 @@ class ScopeContinuityTests(unittest.TestCase):
 		self.reject("SCOPE_NOT_ROTATABLE", next_contract=CONTRACTS[2])
 		self.reject("CONTRACT_REUSE", next_contract=CONTRACTS[0])
 
+	def test_stale_recovery_requires_explicit_mode_and_earlier_committed_lineage(self):
+		config = BASE + scope.line(CONTRACTS[1]) + b"// independently reviewed edit\n"
+		args = dict(receipts=[self.first], predecessor=C, reader_contract=CONTRACTS[2],
+			scope_value=CONTRACTS[1], configuration=config,
+			expected_before_sha256=scope.digest(config))
+		self.reject("SCOPE_NOT_ROTATABLE", **args)
+		plan = self.plan(**args, recover_stale=True)
+		self.assertTrue(plan.recover_stale)
+		self.assertEqual(plan.candidate, BASE + scope.line(CONTRACTS[3]) +
+			b"// independently reviewed edit\n")
+		self.reject("SCOPE_RECOVERY_LINEAGE", **(args | {"predecessor": B}), recover_stale=True)
+		self.reject("SCOPE_NOT_ROTATABLE", **(args | {"scope_value": False}), recover_stale=True)
+		self.reject("SCOPE_NOT_ROTATABLE", **(args | {"reader_contract": CONTRACTS[1]}), recover_stale=True)
+		self.reject("HISTORY_DISCONNECTED", **(args | {"receipts": [self.first, self.second]}),
+			recover_stale=True)
+
 	def test_unrelated_current_config_edit_requires_new_plan(self):
 		changed = self.configuration + b"\n$wgExample2 = true;\n"
 		self.reject("CONFIG_CHANGED", configuration=changed)

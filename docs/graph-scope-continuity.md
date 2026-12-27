@@ -606,3 +606,39 @@ actual lock inodes and mocked runtime calls; native lab uses the same refresh
 function on the real PHP-FPM stale-literal case (synthetic handoff and peer).
 The independent production caller, preparation/consent transport and actual
 ordinary authorized successor remain separate acceptance requirements.
+
+
+## Explicit recovery of an already stale scoped literal
+
+The same finite plan, native observations, lineage, journal, receipt and file
+writer now handle the recovery of an existing stale literal at a reviewed
+successor handoff. Recovery is an explicit mode, has a distinct authorization
+payload type, and requires a fresh actual CLI/FPM witness (well-formed nonfalse
+literal, disabled because it differs from the current reader contract) plus
+the complete historical activation/rebind lineage ending at that literal on
+an earlier Git pair. A disabled path, inconsistent observation, same-pair
+unexplained drift, disconnected lineage and contract reuse are refused. Only
+the uniquely identified literal is replaced in the current independently
+reviewed bytes: unrelated configuration changes are not undone. Ordinary
+rotation still requires the live predecessor to be active.
+
+The matching pre-handoff library entry is `prepare_locked_scope_step`. It
+borrows the existing exclusive Farm descriptor and the existing updater and
+campaign locks, loads the exact frozen reviewed handoff, derives the successor
+contract using the native PHP method from the four fixed Git-verified staged
+source files (without booting staged MediaWiki), and brackets both predecessor
+seals with real CLI/FPM observations. First installation can use the reviewed
+staged helper as the non-root owner; CLI OPcache is off, and the fresh guarded
+FPM probe incorporates the reviewed helper source without invalidating any
+configuration. Disabled or unchanged scope stays untouched. For rotation or
+explicit recovery, the caller's independent authority must approve the exact
+fresh payload before the existing local journal can record consent. Ordinary
+updater approval, an old receipt or a stale literal cannot grant this consent.
+
+The independent operator/coordinator still needs to call this entry between
+preparation and the immutable updater handoff, then call
+`apply_locked_scope_step` after completion. No deployment, root execution of
+a writable checkout, new service, independent signer or automatic grant is
+introduced. In particular this source does not install or commission the
+external authority, and does not make the legacy ordinary --yes invocation
+an authorized scope recovery.
