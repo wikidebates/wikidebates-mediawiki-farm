@@ -1,10 +1,12 @@
 """Compose the finite file step with actual private CI CLI/FPM observations.
 
 No production entry point. The PHP lab holds the disposable SQL fixture.
-Handoff IDs, authority and peer seal are explicitly synthetic.
+Handoff IDs, operator choice and peer seal are explicitly synthetic.
+The disposable root-owned approval exercises the actual authority reader.
 The local approval journal, claim, receipt and configuration are real.
 Do not infer an installed adapter or independently authorized rotation.
 """
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -109,7 +111,8 @@ def exercise(state):
 				return observation.observe_fpm_https(**args,
 					expected_descriptor=data["next"]["descriptor_sha256"],
 					identity_review=data["predecessor_cli"]["identity_review"])
-			exercise_rotation(state, data, cli, web)
+			with ExitStack() as stack:
+				exercise_rotation(state, data, cli, web, stack)
 			assert hits and all(hit == "/w/" + args["probe_name"] for hit in hits)
 			print("WD_SCOPE_NATIVE_HTTPS=PASS %s rotation=%d" % (lang, rotation), flush=True)
 		finally:
@@ -117,7 +120,40 @@ def exercise(state):
 				path.unlink()
 
 
-def exercise_rotation(state, data, cli, web):
+def root_fixture_authority(state, operation, payload, stack):
+	# A root-owned, disposable fixture; no production authorization.
+	env = {"PATH": "/usr/bin:/bin"}
+	sudo = ["/usr/bin/sudo", "-n"]
+	root = Path(run(sudo + ["/usr/bin/mktemp", "-d", "/run/wd-scope-ci-XXXXXXXX"], env).decode().strip())
+	assert re.fullmatch(r"/run/wd-scope-ci-[A-Za-z0-9]{8}", str(root))
+	stack.callback(run, sudo + ["/usr/bin/rmdir", str(root)], env)
+	run(sudo + ["/usr/bin/chmod", "0755", str(root)], env)
+	authority = root / "approval.json"
+	remove = sudo + ["/usr/bin/rm", "-f", "--", str(authority)]
+	stack.callback(run, remove, env)
+	source = state / "fixture-approval.json"
+	expiry = int(time.time()) + 600
+	write_private(source, json.dumps({"version": 1, "expires_at": expiry,
+		"approvals": {operation: payload}}).encode())
+	try:
+		run(sudo + ["/usr/bin/install", "-o", "root", "-g", "root", "-m", "0644",
+			str(source), str(authority)], env)
+		assert not files.root_scope_authorized(source, operation, payload)
+	finally:
+		source.unlink()
+	def authorize(op, digest):
+		return files.root_scope_authorized(authority, op, digest)
+	assert authorize(operation, payload)
+	assert not authorize("f" * 64, payload)
+	assert not authorize(operation, "f" * 64)
+	assert not files.root_scope_authorized(authority, operation, payload, clock=lambda: expiry)
+	def revoke():
+		run(remove, env)
+		assert not authorize(operation, payload)
+	return authorize, revoke
+
+
+def exercise_rotation(state, data, cli, web, stack):
 	lang, rotation = data["language"], data["rotation"]
 
 	before_cli, before_fpm = data["predecessor_cli"], data["predecessor_fpm"]
@@ -176,8 +212,7 @@ def exercise_rotation(state, data, cli, web):
 		hashes[name] = scope.digest(raw)
 	record(updates / "pending.json", {"kind": "reviewed", "folder": folder.name,
 		"runner": hashes, "approval": approval})
-	def authorize(op, digest):
-		return op == operation and digest == payload
+	authorize, revoke = root_fixture_authority(state, operation, payload, stack)
 	files.record_local_scope_approval(updates=updates, farm=farm, state=receipts,
 		prepared=prepared, plan=plan, witness=old, next_derivation=derived,
 		operation=operation, approved_payload=payload, authorize=authorize)
@@ -250,6 +285,14 @@ def exercise_rotation(state, data, cli, web):
 		assert stat.S_IMODE((folder / files.local_phase_name(lang, phase)).stat().st_mode) == 0o600
 	assert target.read_bytes() == candidate
 	assert all((farm / name).read_bytes() == value for name, value in originals.items() if name != target.name)
+	revoke()
+	try:
+		recover()
+	except scope.Refused as error:
+		assert str(error) == "SCOPE_LOCAL_AUTHORIZATION"
+	else:
+		raise AssertionError("Revoked authority accepted")
+	assert target.stat().st_ino == written.st_ino
 	print("WD_SCOPE_NATIVE_FILE_ROTATION=PASS %s rotation=%d" % (lang, rotation), flush=True)
 
 

@@ -19,7 +19,8 @@ import time
 from graphScopeContinuity import (MAX_CONFIG, LANGUAGES, Refused, Rotation, digest,
 	pair, plan_rotation, replacement, require, valid_hex)
 from graphScopeEvidence import (MAX_JSON, MAX_STATE_ENTRIES, GitHistory, canonical, identity,
-	unchanged, git, json_record, names, load_history, load_target_receipt)
+	unchanged, git, json_record, names, load_history, load_target_receipt,
+	unique_object, invalid_constant)
 from graphScopeHandoff import (CONFIGS, PreparedHandoff, CompletedHandoff, bound_recovery,
 	load_prepared_handoff, prepared_rotation_payload_digest, rotation_payload_digest,
 	checked_pending, validate_manifest, endpoints, MAX_EVIDENCE)
@@ -514,6 +515,57 @@ def local_approval_record(handoff, plan, witness, operation, payload):
 		"operation": operation, "payload": payload, "witness": asdict(witness),
 		"plan": {key: value for key, value in asdict(plan).items() if key != "candidate"},
 	}
+
+
+def root_scope_authorized(path, operation, payload, *, clock=time.time):
+	"""Read the independent V2 owner's exact, expiring approval.
+
+	A root-owned operator may publish/revoke one local record while holding
+	the existing delivery locks. No writable webmaster directory, request
+	token, journal record or historical receipt grants this authority.
+	The record contains only digests, and is re-read at every finite step.
+	"""
+	if os.geteuid() == 0 or not valid_hex(operation) or not valid_hex(payload):
+		return False
+	try:
+		path = canonical(path)
+		require(path.name == "approval.json", "SCOPE_OWNER_APPROVAL")
+		# Refuse aliases and every writable ancestor, not just the leaf.
+		for parent in path.parents:
+			info = parent.lstat()
+			require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and
+				not stat.S_IMODE(info.st_mode) & 0o022, "SCOPE_OWNER_APPROVAL")
+		root = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+		try:
+			directory_info = os.fstat(root)
+			require(identity(directory_info)[:5] == identity(path.parent.lstat())[:5] and
+				directory_info.st_uid == 0 and not stat.S_IMODE(directory_info.st_mode) & 0o022,
+				"SCOPE_OWNER_APPROVAL")
+			fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+				dir_fd=root)
+			with os.fdopen(fd, "rb") as stream:
+				info = os.fstat(stream.fileno())
+				require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and
+					stat.S_IMODE(info.st_mode) in (0o444, 0o644) and 0 < info.st_size <= MAX_JSON,
+					"SCOPE_OWNER_APPROVAL")
+				raw = stream.read(MAX_JSON + 1)
+				require(len(raw) == info.st_size, "SCOPE_OWNER_APPROVAL")
+				row = json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+				now = int(clock())
+				require(type(row) is dict and set(row) == {"version", "expires_at", "approvals"} and
+					type(row["version"]) is int and row["version"] == 1 and
+					type(row["expires_at"]) is int and now < row["expires_at"] and
+					type(row["approvals"]) is dict and 1 <= len(row["approvals"]) <= len(LANGUAGES) and
+					all(valid_hex(k) and valid_hex(v) for k, v in row["approvals"].items()),
+					"SCOPE_OWNER_APPROVAL")
+				unchanged(stream.fileno(), path.name, root, info)
+				require(identity(os.fstat(root))[:5] == identity(path.parent.lstat())[:5],
+					"SCOPE_OWNER_APPROVAL")
+				return row["approvals"].get(operation) == payload
+		finally:
+			os.close(root)
+	except (Refused, OSError, ValueError, TypeError, RecursionError):
+		return False
 
 
 def authorize_local(authorize, operation, payload):

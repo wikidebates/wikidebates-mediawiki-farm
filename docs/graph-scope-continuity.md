@@ -559,3 +559,12 @@ same guard (wrong token, host, method, TLS, IP and expired requests refuse),
 real observation, and narrow invalidation with the sentinel retained. The test
 bootstrap and local TLS proxy are disposable, not the live Apache entry point.
 No installed worker or independent authorization is introduced by this change.
+
+The independent V2 operator can supply one expiring root-owned approval record,
+containing only the operation and payload digests. The non-root worker re-reads
+it at each finite step, refuses aliases, writable ancestors, unsafe metadata,
+expiry, wrong digests and revocation. This is not a second application journal;
+it replaces the synthetic authorization callback in the disposable native test.
+The real operator's choice, the production locks and the complete native binding
+still require integration; the CI root fixture grants consent only to its own
+synthetic operation. No permission is installed on a deployed host.
