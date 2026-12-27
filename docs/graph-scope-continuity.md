@@ -512,3 +512,29 @@ production entry points until the complete adapter is validated.
 The new tests use actual temporary Git handoff, journal files and
 config rename, but fixture authentication/SAPI/seals and PHP checking.
 They do not certify enabled same-pair recovery or a live deployment.
+
+## Recovered historical V2 TLS transport
+
+The operator supplied the exact historical V2 script (32,465 bytes, SHA256
+`00251f61b9f2e6b7713bfd720bb77cfa2b4b46279474919fe31f37698e3bdeea`).
+Its local Apache vhost/public-certificate selection, local IP inventory,
+non-root worker handoff and token-protected transient probe are the existing
+operator transport, not a new authorization. The private original is not
+published here. Do not copy its host-specific bindings, historical literal
+confirmation or automatic rollback into the current writer.
+
+`observe_fpm_https` reuses V2's exact HTTPS hostname, address selection, CA
+and public-key pin, fixed random probe name and token sent on stdin. It
+also refuses curl configuration, redirects, non-200, duplicate JSON fields,
+wrong SAPI, stale evidence and transport metadata outside its private staging
+folder. Non-loopback addresses must still be local. The authorized worker
+must supply the root-selected metadata and a fixed guarded probe emitting
+`WD_SCOPE_PROBE` from the existing `GraphScopeContractEvidence::observe()`;
+this function creates no probe and performs no OPcache operation. It is not
+a production entry point or source of consent. The fixture uses a real local
+TLS exchange with a disposable certificate and synthetic SAPI payload, tested
+separately from the existing actual PHP-FPM fixture. Production integration
+still requires authenticated owner consent/revocation, the existing three
+locks, native seal brackets and the guarded probe lifecycle, with no automatic
+restoration after an uncertain replacement. No new service or transport is
+installed by this change.

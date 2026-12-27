@@ -1,8 +1,18 @@
 """Private scope observation pairing; actual native status is adapter evidence."""
 from dataclasses import replace
+import base64
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 from pathlib import Path
+import ssl
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "maintenance"))
 import graphScopeContinuity as scope
@@ -58,6 +68,89 @@ def bracket(row, status=None):
 	after = paired(row | {"observed_at": NOW})
 	return observation.bracket_seal(before, native_status() if status is None else status,
 		after, observed_at=NOW - 1, now=NOW)
+
+
+class LocalHttpsTests(unittest.TestCase):
+	def test_v2_local_tls_transport_and_strict_response(self):
+		# Actual curl/TLS, with a temporary local HTTPS listener; only the
+		# fixture socket port is mapped, not the URL hostname, CA or pin.
+		# SAPI evidence here is synthetic, tested separately with actual FPM.
+		with tempfile.TemporaryDirectory() as tmp:
+			folder = Path(tmp).resolve()
+			cert, key = folder / "fr.pem", folder / "key.pem"
+			run = subprocess.run
+			run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+				"-subj", "/CN=fr.wikidebates.org", "-addext", "subjectAltName=DNS:fr.wikidebates.org",
+				"-keyout", str(key), "-out", str(cert)], check=True,
+				stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+			cert.chmod(0o600)
+			pub = run(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"],
+				check=True, stdout=subprocess.PIPE).stdout
+			der = run(["openssl", "pkey", "-pubin", "-outform", "DER"], input=pub,
+				check=True, stdout=subprocess.PIPE).stdout
+			pin = "sha256//" + base64.b64encode(hashlib.sha256(der).digest()).decode()
+			transport = {"ips": ["127.0.0.1"], "certs": {
+				"fr": {"path": str(cert), "pin": pin}, "en": {}}}
+			token = "9" * 64
+			name = "wd-scope-" + "7" * 48 + ".php"
+			row = sapi(name="fpm-fcgi", at=int(time.time()))
+			body = b"WD_SCOPE_PROBE " + json.dumps(row).encode() + b"\n"
+			response = [200, body]
+			hits = []
+
+			class Handler(BaseHTTPRequestHandler):
+				def log_message(self, *_):
+					pass
+
+				def do_GET(self):
+					hits.append(self.path)
+					if (self.path != "/w/" + name or self.headers.get("Host") != "fr.wikidebates.org" or
+							self.headers.get("X-WD-Scope-Token") != token):
+						self.send_error(404)
+						return
+					self.send_response(response[0])
+					self.send_header("Content-Length", str(len(response[1])))
+					self.end_headers()
+					self.wfile.write(response[1])
+
+			with HTTPServer(("127.0.0.1", 0), Handler) as server:
+				context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+				context.load_cert_chain(cert, key)
+				server.socket = context.wrap_socket(server.socket, server_side=True)
+				thread = threading.Thread(target=server.serve_forever, daemon=True)
+				thread.start()
+				def connect(cmd, **kwargs):
+					if cmd[0] == "/usr/bin/curl":
+						self.assertEqual(cmd[1], "-q")
+						self.assertIn("fr.wikidebates.org:443:127.0.0.1", cmd)
+						self.assertEqual(cmd[-1], "https://fr.wikidebates.org/w/" + name)
+						self.assertNotIn(token, " ".join(cmd))
+						cmd = cmd[:-1] + ["--connect-to",
+							"fr.wikidebates.org:443:127.0.0.1:" + str(server.server_port), cmd[-1]]
+					return run(cmd, **kwargs)
+				args = dict(folder=folder, transport=transport, lang="fr", ip="127.0.0.1",
+					probe_name=name, token=token, expected_descriptor=REVIEWS["fr"],
+					identity_review=IDENTITIES["fr"])
+				try:
+					with patch.object(observation.subprocess, "run", side_effect=connect):
+						self.assertEqual(observation.observe_fpm_https(**args), row)
+						bad_pin = transport | {"certs": transport["certs"] | {
+							"fr": {"path": str(cert), "pin": "sha256//" + "A" * 43 + "="}}}
+						for change in ({"transport": bad_pin}, {"token": "8" * 64},
+								{"ip": "192.0.2.1"}, {"probe_name": "../probe.php"},
+								{"expected_descriptor": OLD_REVIEW}):
+							with self.assertRaises(scope.Refused):
+								observation.observe_fpm_https(**(args | change))
+						for value in ((302, body), (200, body + b"extra\n"),
+								(200, body.replace(b'"epoch": 42', b'"epoch": 42, "epoch": 43')),
+								(200, body.replace(b'"fpm-fcgi"', b'"cli"'))):
+							response[:] = value
+							with self.assertRaises(scope.Refused):
+								observation.observe_fpm_https(**args)
+						self.assertEqual(hits.count("/w/" + name), 7)
+				finally:
+					server.shutdown()
+					thread.join(5)
 
 
 class ObservationTests(unittest.TestCase):

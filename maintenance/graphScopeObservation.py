@@ -1,13 +1,20 @@
 """Bind private native scope observations to reviewed release evidence.
 
-No HTTP endpoint, transport, configuration mutation, or approval. A
+No HTTP endpoint, configuration mutation, or approval. A
 trusted adapter supplies the actual authenticated CLI and FPM results,
 staged derivation and native dependency status; these are not MCP input.
 """
 from dataclasses import dataclass, field, replace
+import ipaddress
 import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import time
 
-from graphScopeContinuity import LANGUAGES, digest, require, valid_hex
+from graphScopeContinuity import LANGUAGES, Refused, digest, require, valid_hex
 from graphScopeRecovery import Observation
 
 OBSERVATION_FIELDS = {
@@ -91,6 +98,80 @@ def check_sapi(result, lang, sapi, descriptor, identity_review, now):
 		"SCOPE_SAPI_FENCE")
 	require(type(now) is int and type(result["observed_at"]) is int and
 		0 <= now - result["observed_at"] <= MAX_AGE, "SCOPE_SAPI_STALE")
+
+
+def observe_fpm_https(*, folder, transport, lang, ip, probe_name, token,
+		expected_descriptor, identity_review):
+	"""Read the fixed operator V2 probe through its existing local TLS route.
+
+	The independently authorized, root-owned operator selects the actual
+	Apache vhost/public certificate and stages transport.json as before.
+	Only the non-root worker calls this library under the delivery locks.
+	It does NOT create an endpoint, grant consent, invalidate OPcache or
+	accept a caller-supplied URL/action. The guarded probe must emit exactly
+	one WD_SCOPE_PROBE line from GraphScopeContractEvidence::observe().
+	"""
+	require(os.geteuid() != 0 and lang in LANGUAGES and valid_hex(token) and
+		isinstance(probe_name, str) and re.fullmatch(r"wd-scope-[0-9a-f]{48}\.php", probe_name),
+		"SCOPE_HTTPS_ARGUMENTS")
+	require(type(transport) is dict and set(transport) == {"ips", "certs"} and
+		type(transport["ips"]) is list and 1 <= len(transport["ips"]) <= 8 and
+		type(transport["certs"]) is dict and set(transport["certs"]) == set(LANGUAGES) and
+		isinstance(ip, str) and ip in transport["ips"], "SCOPE_HTTPS_ROUTE")
+	try:
+		address = ipaddress.IPv4Address(ip)
+		require(not address.is_multicast and not address.is_unspecified, "SCOPE_HTTPS_ROUTE")
+		folder = Path(folder)
+		info = folder.lstat()
+		require(folder.is_absolute() and folder.resolve(strict=True) == folder and
+			stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and
+			stat.S_IMODE(info.st_mode) == 0o700, "SCOPE_HTTPS_PRIVATE")
+		cert = folder / (lang + ".pem")
+		row = transport["certs"][lang]
+		require(type(row) is dict and set(row) == {"path", "pin"} and row["path"] == str(cert) and
+			isinstance(row["pin"], str) and re.fullmatch(r"sha256//[A-Za-z0-9+/]{43}=", row["pin"]),
+			"SCOPE_HTTPS_CERTIFICATE")
+		info = cert.lstat()
+		require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and
+			stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1 and
+			0 < info.st_size <= 1048576, "SCOPE_HTTPS_CERTIFICATE")
+		# V2's root-selected address must still be local, not a remote endpoint.
+		if ip != "127.0.0.1":
+			locals_result = subprocess.run(["/usr/sbin/ip", "-j", "-4", "addr", "show"],
+				stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, check=True)
+			require(len(locals_result.stdout) <= 65536, "SCOPE_HTTPS_ROUTE")
+			local = {a["local"] for interface in json.loads(locals_result.stdout)
+				for a in interface.get("addr_info", []) if a.get("family") == "inet"}
+			require(ip in local, "SCOPE_HTTPS_ROUTE")
+		host = lang + ".wikidebates.org"
+		# Same V2 TLS verification and private header, with no curlrc,
+		# redirect, proxy, response-body disclosure or arbitrary request.
+		cmd = ["/usr/bin/curl", "-q", "--noproxy", "*", "--proto", "=https",
+			"--resolve", host + ":443:" + ip, "--cacert", str(cert), "--pinnedpubkey", row["pin"],
+			"--connect-timeout", "2", "--max-time", "7", "--silent", "--show-error",
+			"--fail", "--max-filesize", "16384", "--max-redirs", "0",
+			"--write-out", "\n%{http_code}", "-K", "-", "https://" + host + "/w/" + probe_name]
+		headers = ('header = "X-WD-Scope-Token: ' + token + '"\nheader = "Cache-Control: no-store"\n').encode()
+		result = subprocess.run(cmd, input=headers, stdout=subprocess.PIPE,
+			stderr=subprocess.PIPE, timeout=9)
+		require(result.returncode == 0 and len(result.stdout) <= 16389 and
+			result.stdout.endswith(b"\n200"), "SCOPE_HTTPS_REFUSED")
+		body = result.stdout[:-4].rstrip(b"\r\n")
+		require(body.startswith(b"WD_SCOPE_PROBE ") and len(body.splitlines()) == 1,
+			"SCOPE_HTTPS_OUTPUT")
+
+		def unique_fields(pairs):
+			data = dict(pairs)
+			require(len(data) == len(pairs), "SCOPE_HTTPS_OUTPUT")
+			return data
+
+		value = json.loads(body[len(b"WD_SCOPE_PROBE "):], object_pairs_hook=unique_fields)
+		check_sapi(value, lang, "fpm-fcgi", expected_descriptor, identity_review, int(time.time()))
+		return value
+	except Refused:
+		raise
+	except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+		raise Refused("SCOPE_HTTPS_UNAVAILABLE") from None
 
 
 def compare_sapis(cli, fpm, *, lang, expected_descriptor, identity_review, now):
