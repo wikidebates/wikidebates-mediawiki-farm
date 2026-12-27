@@ -5,8 +5,11 @@ No production command, journal mutation or configuration replacement.
 """
 from dataclasses import replace
 import json
+import fcntl
 from pathlib import Path
 import os
+import runpy
+import time
 import sys
 import tempfile
 import unittest
@@ -235,6 +238,101 @@ class HandoffTests(unittest.TestCase):
 		with self.assertRaises(scope.Refused):
 			self.observed_step(native_status=changed_review)
 		self.assertIsNone(files.load_target_receipt(self.state, "fr", self.b))
+
+
+
+	def test_locked_runtime_step_recovers_lost_invalidation_without_second_write(self):
+		self.local_approve()
+		# Exercise the exact existing lock helper against disposable inodes.
+		helper = runpy.run_path(str(Path(__file__).resolve().parents[2] /
+			"maintenance/withFarmDeploymentLock.py"))
+		lockdir = private(self.root / "locks")
+		helper["LOCK_DIR"] = lockdir
+		farm_fd = helper["acquire_lock"](lockdir)
+		self.addCleanup(os.close, farm_fd)
+		record(self.state / "campaign.json", {"fixture": True})
+		fpm_value = self.plan.previous_contract
+		invalidations = 0
+
+		def cli(l):
+			value = (self.plan.reviewed_contract if
+				(self.farm / "LocalSettings_fr.php").read_bytes() == self.after
+				else self.plan.previous_contract) if l == "fr" else CONTRACTS[2]
+			return sapi(l, descriptor=self.manifest["next"][l],
+				contract=CONTRACTS[1] if l == "fr" else CONTRACTS[3],
+				value=value, at=int(time.time())) | {
+				"identity_review": self.witness.identity_review,
+				"physical_sha256": self.witness.physical_sha256,
+				"instance_sha256": self.witness.instance_sha256}
+
+		def callbacks(**kwargs):
+			self.assertEqual(kwargs["campaign"], {"fixture": True})
+			self.assertEqual(kwargs["fds"][0], farm_fd)
+			for path in (self.updates / "updater.lock", self.state / "launcher.lock"):
+				with path.open("rb") as competing:
+					with self.assertRaises(BlockingIOError):
+						fcntl.flock(competing.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+			return cli, lambda l: native_status()
+
+		def fpm(**kwargs):
+			nonlocal fpm_value, invalidations
+			l = kwargs["lang"]
+			if kwargs["invalidate"]:
+				self.assertEqual(l, "fr")
+				invalidations += 1
+				if invalidations == 1:
+					raise scope.Refused("LOST_INVALIDATION")
+				fpm_value = self.plan.reviewed_contract
+			row = cli(l)
+			value = fpm_value if l == "fr" else row["scope_value"]
+			return row | {"sapi": "fpm-fcgi", "scope_value": value,
+				"scope_enabled": value == row["contract"]}
+
+		def step():
+			return files.apply_locked_scope_step(updates=self.updates, farm=self.farm,
+				state=self.state, active=self.active, predecessor=self.a, successor=self.b,
+				expected_approval=self.approval, lang="fr", operation=self.operation,
+				approved_payload=self.payload, authorize=self.authorize_local,
+				transport_folder=self.root, transport={}, selected_ips={"fr": "127.0.0.1",
+					"en": "127.0.0.1"}, identities={l: self.witness.identity_review for l in scope.LANGUAGES})
+
+		target = self.farm / "LocalSettings_fr.php"
+		with patch.object(files, "__file__", str(self.farm / "maintenance/graphScopeFiles.py")), \
+				patch.object(files.runpy, "run_path", return_value=helper), \
+				patch.dict(os.environ, {"WD_FARM_DEPLOY_LOCK_MODE": "exclusive",
+					"WD_FARM_DEPLOY_LOCK_FD": str(farm_fd)}), \
+				patch.object(files, "native_scope_callbacks", side_effect=callbacks), \
+				patch.object(files, "guarded_fpm_observation", side_effect=fpm), \
+				patch.object(files, "validate_php"):
+			self.assertEqual(step().state, "receipt-prepared")
+			self.assertEqual(step().state, "journal-prepared")
+			with self.assertRaisesRegex(scope.Refused, "^LOST_INVALIDATION$"):
+				step()
+			inode = target.stat().st_ino
+			self.assertEqual(target.read_bytes(), self.after)
+			self.assertEqual(self.local_recover()[2], "attempted")
+			self.authorized = False
+			with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_AUTHORIZATION$"):
+				step()
+			self.authorized = True
+			other = self.farm / "LocalSettings_en.php"
+			original = other.read_bytes()
+			other.write_bytes(original + b"// drift\n")
+			with self.assertRaisesRegex(scope.Refused, "^SCOPE_OTHER_CONFIG_CHANGED$"):
+				step()
+			other.write_bytes(original)
+			self.assertEqual(invalidations, 1)
+			self.assertEqual(step().state, "receipt-committed")
+			self.assertEqual(step().state, "journal-committed")
+			self.assertEqual(step().state, "complete")
+			self.assertEqual(invalidations, 2)
+			self.assertEqual(target.stat().st_ino, inode)
+			# A competing actual updater lock refuses, rather than waiting
+			# or creating an independent lock or proceeding to native calls.
+			with (self.updates / "updater.lock").open("rb") as lock:
+				fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+				with self.assertRaisesRegex(scope.Refused, "^SCOPE_DELIVERY_LOCK$"):
+					step()
 
 
 	def test_local_approval_is_exact_fresh_and_not_recreated(self):

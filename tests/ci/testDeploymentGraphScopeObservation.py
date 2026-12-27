@@ -6,6 +6,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import secrets
 import ssl
 import subprocess
@@ -186,6 +187,46 @@ class ObservationTests(unittest.TestCase):
 			witness=self.witness, expected_reviews=REVIEWS, predecessor_witness=self.old,
 			seals=self.seals, live_configuration=self.before, now=NOW)
 		return observation.recovery_observation(**(args | overrides))
+
+
+	def test_fixed_native_runtime_callbacks_and_refusals(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp).resolve()
+			campaign = {"binding": {"mediawiki": str(root), "config":
+				{l: {"base": str(root / "LocalSettings.php"), "wiki": None,
+					"server": "https://" + l + ".example.test"} for l in scope.LANGUAGES}},
+				"tokens": {"fr": "1" * 32, "en": "2" * 32},
+				"databases": {"fr": "3" * 64, "en": "4" * 64}}
+			cli, status = observation.native_scope_callbacks(farm=root, state=root, active=root,
+				campaign=campaign, expected_reviews=REVIEWS, identities=IDENTITIES, fds=(7, 8, 9))
+			raw = b"banner\nWD_SCOPE_PROBE " + json.dumps(sapi()).encode() + b"\n"
+			with patch.object(observation.time, "time", return_value=NOW), \
+					patch.object(observation.subprocess, "run") as run:
+				run.return_value = SimpleNamespace(returncode=0, stdout=raw)
+				self.assertEqual(cli("fr"), sapi())
+				argv = run.call_args.args[0]
+				self.assertEqual(argv[:5], ["/usr/bin/php", "-d", "opcache.enable_cli=0",
+					str(root / "maintenance/run.php"), "eval"])
+				self.assertEqual(run.call_args.kwargs["input"], observation.CLI_SCOPE)
+				self.assertEqual(run.call_args.kwargs["pass_fds"], (7, 8, 9))
+				self.assertIn("https://fr.example.test", argv)
+				for output in (raw + raw, b"WD_SCOPE_PROBE {invalid}", b"banners only",
+						raw.replace(b'"sapi": "cli"', b'"sapi": "cli", "sapi": "cli"')):
+					run.return_value = SimpleNamespace(returncode=0, stdout=output)
+					with self.assertRaises(scope.Refused):
+						cli("fr")
+				native = native_status()
+				run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(native).encode())
+				self.assertEqual(status("en"), native)
+				argv = run.call_args.args[0]
+				self.assertEqual(argv[-4:], ["--confirm", "dependency-observation-status",
+					"--dependency-observation-action", "status"])
+				self.assertIn("4" * 64, argv)
+				self.assertEqual(run.call_args.kwargs["input"], b"")
+				campaign["binding"]["config"]["fr"]["server"] = "--bad"
+				with self.assertRaises(scope.Refused):
+					cli("fr")
+
 
 	def test_native_derived_contract_binds_exact_descriptor_and_language(self):
 		self.assertEqual(observation.derived_contract(derived(), "fr", REVIEWS["fr"]), CONTRACTS[1])

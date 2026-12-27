@@ -581,3 +581,28 @@ no inference from the missing receipt. Consent and the three locks remain
 owned by the existing independent coordinator, not this function. The tests
 use actual temporary Git/handoff files, real journal/rename/recovery and fixture
 SAPI/status/consent. No entry point, deployment or new signer is added.
+
+The non-root post-handoff entry is now `apply_locked_scope_step`. It borrows
+the validated existing exclusive Farm descriptor, takes the updater and
+campaign lock inodes in the established order, re-reads the completed handoff
+and campaign, checks the installed tracked checkout, and uses the V2 fixed
+MediaWiki eval observation and native dependency-observation status command
+with the existing CLI configuration selectors. The FPM callback reuses the
+pinned local guarded HTTPS operation. The caller still supplies independently
+authorized exact pins, consent callback, reviewed physical identity and
+root-selected transport; these are not user RPC fields. There is no new shell
+command, new service, automatic grant or installer. The existing external
+coordinator must call this finite library entry after native handoff.
+
+A durable attempted replacement can refresh only its own LocalSettings PHP
+OPcache entry: the exact candidate, receipt, unchanged other config, consent
+and native CLI/FPM binding are checked first; stale old scope is the only
+accepted divergence. Re-observe both SAPIs then let the existing reducer
+check both seals before marking a receipt committed. If the response is lost,
+resume only the invalidation necessary for the recorded candidate; never write
+again. Unchanged FPM skips invalidation. Existing owner-private 0644 launcher
+lock inodes remain accepted, unchanged. Local fixture uses actual Git/files,
+actual lock inodes and mocked runtime calls; native lab uses the same refresh
+function on the real PHP-FPM stale-literal case (synthetic handoff and peer).
+The independent production caller, preparation/consent transport and actual
+ordinary authorized successor remain separate acceptance requirements.

@@ -10,7 +10,10 @@ A lost or ambiguous claim must never be replayed.
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 import json
+import fcntl
 import os
+from pathlib import Path
+import runpy
 import secrets
 import stat
 import subprocess
@@ -25,8 +28,9 @@ from graphScopeHandoff import (CONFIGS, PreparedHandoff, CompletedHandoff, bound
 	load_prepared_handoff, load_completed_handoff, prepared_rotation_payload_digest, rotation_payload_digest,
 	checked_pending, validate_manifest, endpoints, MAX_EVIDENCE)
 from graphScopeObservation import (ScopeWitness, preserved_opt_in, guarded_probe_source,
-	observe_fpm_https, capture_seals, recovery_observation)
-from graphScopeRecovery import PHASES, Observation, RecoveryDecision, checked_plan
+	observe_fpm_https, capture_seals, recovery_observation, native_scope_callbacks,
+	compare_sapis, OBSERVATION_FIELDS)
+from graphScopeRecovery import PHASES, Observation, RecoveryDecision, checked_plan, checked_target
 
 MODES = (0o600, 0o640, 0o644)
 PHP_CHECK = r"""
@@ -807,3 +811,146 @@ def apply_observed_scope_step(*, updates, farm, state, active, predecessor, succ
 	return apply_local_scope_step(updates=updates, farm=farm, state=state,
 		completed=completed, lang=lang, operation=operation,
 		approved_payload=approved_payload, authorize=authorize, observe=observe)
+
+
+@contextmanager
+def local_delivery_lock(path, name):
+	# The original launcher/updater open these files with ordinary append.
+	# Legacy 0644 is safe only inside the existing owner-only directory.
+	with owned_directory(canonical(path), private=True) as root:
+		fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK |
+			os.O_CLOEXEC, 0o600, dir_fd=root)
+		try:
+			info = os.fstat(fd)
+			require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and
+				info.st_nlink == 1 and stat.S_IMODE(info.st_mode) in (0o600, 0o644),
+				"SCOPE_DELIVERY_LOCK")
+			fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+			unchanged(fd, name, root, info)
+			yield fd
+			unchanged(fd, name, root, info)
+		finally:
+			os.close(fd)
+
+
+@contextmanager
+def scope_delivery_locks(farm, updates, state):
+	"""Borrow the existing exclusive Farm lock, then updater and campaign."""
+	require(os.geteuid() != 0 and Path(__file__).resolve().parent.parent == canonical(farm) and
+		os.environ.get("WD_FARM_DEPLOY_LOCK_MODE") == "exclusive", "SCOPE_DELIVERY_LOCK")
+	helper = runpy.run_path(str(farm / "maintenance/withFarmDeploymentLock.py"))
+	try:
+		fd = helper["validate_inherited_lock"](helper["LOCK_DIR"],
+			os.environ.get("WD_FARM_DEPLOY_LOCK_FD"), "exclusive")
+		# Same private lock inodes and same order as the existing updater.
+		with local_delivery_lock(updates, "updater.lock") as updater_fd, \
+				local_delivery_lock(state, "launcher.lock") as campaign_fd:
+			yield (fd, updater_fd, campaign_fd)
+	except Refused:
+		raise
+	except (OSError, ValueError, RuntimeError, KeyError):
+		raise Refused("SCOPE_DELIVERY_LOCK") from None
+
+
+def refresh_attempted_scope(*, farm, state, updates, completed, lang, operation,
+		approved_payload, authorize, cli, fpm, invalidate):
+	"""Only refresh OPcache after an exact durable attempted replacement.
+
+	A lost response never permits another config write. A stale FPM literal
+	may be refreshed only when the installed candidate, receipt and current
+	CLI agree, and all other native binding fields agree with FPM.
+	"""
+	plan, witness, phase = recover_local_scope_plan(updates=updates, farm=farm,
+		state=state, completed=completed, lang=lang, operation=operation,
+		approved_payload=approved_payload, authorize=authorize)
+	if phase != "attempted":
+		return
+	with owned_directory(farm, private=False) as root:
+		actual = configuration_set(root)
+		target = config_name(plan)
+		if actual[target].data != plan.candidate:
+			return  # the writer will classify uncertain or diverged bytes
+		receipt = load_target_receipt(state, lang, completed.successor)
+		require(checked_target(plan, receipt, checked_plan(plan)) in ("prepared", "committed") and
+			stat.S_IMODE(actual[target].info.st_mode) == receipt.prepared["mode"] and
+			actual[target].info.st_gid == receipt.prepared["gid"], "SCOPE_LOCAL_READBACK")
+		expected = dict(completed.configuration)
+		if lang == "en":
+			with local_release_folder(updates, farm, completed) as folder:
+				fr_recorded = any(n.startswith("scope-fr-") for n in names(folder, MAX_STATE_ENTRIES))
+				if fr_recorded:
+					row, _ = read_local_records(folder, "fr")
+			if fr_recorded:
+				peer, _, ph = recover_local_scope_plan(updates=updates, farm=farm, state=state,
+					completed=completed, lang="fr", operation=row["operation"],
+					approved_payload=row["payload"], authorize=authorize)
+				require(ph == "committed" and checked_target(peer,
+					load_target_receipt(state, "fr", completed.successor), checked_plan(peer)) == "committed",
+					"SCOPE_LOCAL_PEER_PENDING")
+				expected[config_name(peer)] = peer.after_sha256
+		require(all(digest(s.data) == expected[name] for name, s in actual.items() if name != target),
+			"SCOPE_OTHER_CONFIG_CHANGED")
+		a, b = cli(lang), fpm(lang)
+		# Both callbacks already validated descriptor, SAPI, freshness and
+		# identity. Never invalidate to repair a different runtime or binding.
+		require(a["contract"] == plan.reviewed_contract and a["scope_value"] == plan.reviewed_contract and
+			a["scope_enabled"] is True and (a["identity_review"], a["physical_sha256"], a["instance_sha256"]) ==
+			(witness.identity_review, witness.physical_sha256, witness.instance_sha256), "SCOPE_LOCAL_READBACK")
+		if b["scope_value"] == a["scope_value"]:
+			return
+		require(b["scope_value"] == plan.previous_contract and b["scope_enabled"] is False and
+			all(a[key] == b[key] for key in OBSERVATION_FIELDS -
+				{"sapi", "observed_at", "scope_value", "scope_enabled", "publication_rows"}),
+			"SCOPE_SAPI_DIVERGED")
+		authorize_local(authorize, operation, approved_payload)
+		verify_same_set(root, actual)
+		after = invalidate(lang)
+		current = compare_sapis(cli(lang), after, lang=lang,
+			expected_descriptor=dict(completed.reviewed_reviews)[lang],
+			identity_review=witness.identity_review, now=int(time.time()))
+		require(current.scope_enabled is True and current.scope_value == plan.reviewed_contract and
+			(current.identity_review, current.physical_sha256, current.instance_sha256) ==
+			(witness.identity_review, witness.physical_sha256, witness.instance_sha256),
+			"SCOPE_LOCAL_READBACK")
+		verify_same_set(root, actual)
+
+
+def apply_locked_scope_step(*, updates, farm, state, active, predecessor, successor,
+		expected_approval, lang, operation, approved_payload, authorize,
+		transport_folder, transport, selected_ips, identities):
+	"""Existing non-root coordinator entry: one finite step, no new CLI.
+
+	The independent signed operation supplies consent and reviewed transport,
+	and invokes through withFarmDeploymentLock. Roots/pins are trusted
+	coordinator inputs, never external RPC arguments.
+	"""
+	farm, updates, state, active = map(canonical, (farm, updates, state, active))
+	with scope_delivery_locks(farm, updates, state) as fds:
+		args = dict(updates=updates, farm=farm, state=state, active=active,
+			predecessor=predecessor, successor=successor, expected_approval=expected_approval)
+		completed = load_completed_handoff(**args)
+		authorize_local(authorize, operation, approved_payload)
+		history = GitHistory(farm)
+		require(all(git(root, "status", "--porcelain", "--untracked-files=no").stdout == b""
+			for root in (history.farm, history.core)), "SCOPE_TRACKED_CHECKOUT_CHANGED")
+		with owned_directory(state, private=True) as campaign_dir:
+			campaign = json_record(campaign_dir, "campaign.json")
+		reviews = dict(completed.reviewed_reviews)
+		cli, native_status = native_scope_callbacks(farm=farm, state=state, active=active,
+			campaign=campaign, expected_reviews=reviews, identities=identities, fds=fds)
+		def web(l, invalidate=False):
+			return guarded_fpm_observation(farm=farm, folder=transport_folder,
+				transport=transport, lang=l, ip=selected_ips[l], expected_descriptor=reviews[l],
+				identity_review=identities[l], invalidate=invalidate)
+		def refresh():
+			require(load_completed_handoff(**args) == completed, "SCOPE_LOCAL_HANDOFF")
+			refresh_attempted_scope(farm=farm, state=state, updates=updates, completed=completed,
+				lang=lang, operation=operation, approved_payload=approved_payload,
+				authorize=authorize, cli=cli, fpm=web, invalidate=lambda l: web(l, True))
+		refresh()
+		result = apply_observed_scope_step(**args, lang=lang, operation=operation,
+			approved_payload=approved_payload, authorize=authorize, cli=cli, fpm=web,
+			native_status=native_status, identities=identities)
+		if result.state == "replacement-written":
+			refresh()
+		return result

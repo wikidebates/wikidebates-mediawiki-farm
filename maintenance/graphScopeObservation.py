@@ -221,6 +221,88 @@ def observe_fpm_https(*, folder, transport, lang, ip, probe_name, token,
 		raise Refused("SCOPE_HTTPS_UNAVAILABLE") from None
 
 
+
+# V2 used MediaWiki's existing eval maintenance entry point and the fixed
+# native dependency-observation status action. No request-controlled PHP,
+# maintenance name, confirmation, shell command or SQL is accepted here.
+CLI_SCOPE = (b"require_once getenv('MW_INSTALL_PATH') . '/maintenance/GraphScopeContractEvidence.php'; "
+	b"echo 'WD_SCOPE_PROBE ' . json_encode(GraphScopeContractEvidence::observe(), JSON_THROW_ON_ERROR) . PHP_EOL;\n")
+
+
+def native_scope_callbacks(*, farm, state, active, campaign, expected_reviews, identities, fds):
+	"""Bind the installed V2 CLI and native status paths to one campaign."""
+	farm, state, active = map(Path, (farm, state, active))
+	require(os.geteuid() != 0 and type(campaign) is dict and
+		all(p.is_absolute() and p.resolve(strict=True) == p for p in (farm, state, active)),
+		"SCOPE_CLI_BINDING")
+	binding = campaign.get("binding")
+	require(type(binding) is dict and binding.get("mediawiki") == str(farm) and
+		type(binding.get("config")) is dict and set(binding["config"]) == set(LANGUAGES) and
+		type(campaign.get("tokens")) is dict and set(campaign["tokens"]) == set(LANGUAGES) and
+		type(campaign.get("databases")) is dict and set(campaign["databases"]) == set(LANGUAGES) and
+		all(valid_hex(campaign["databases"][l]) and
+			isinstance(campaign["tokens"][l], str) and
+			re.fullmatch(r"[0-9a-f]{32}", campaign["tokens"][l]) for l in LANGUAGES) and
+		campaign["databases"]["fr"] != campaign["databases"]["en"], "SCOPE_CLI_BINDING")
+	maintenance = farm / "extensions/Wikidebates/maintenance"
+
+	def command(lang, kind):
+		require(lang in LANGUAGES, "SCOPE_CLI_BINDING")
+		settings = binding["config"][lang]
+		require(type(settings) is dict and set(settings) == {"base", "wiki", "server"} and
+			settings["base"] in (str(farm / "LocalSettings.php"), str(farm / ("LocalSettings_" + lang + ".php"))) and
+			all(v is None or (type(v) is str and 0 < len(v) <= 255 and
+				not v.startswith("-") and not any(ord(ch) < 32 for ch in v))
+				for v in (settings["wiki"], settings["server"])) and
+			not (settings["wiki"] and settings["server"]), "SCOPE_CLI_BINDING")
+		selectors = [item for key in ("wiki", "server") if settings[key]
+			for item in ("--" + key, settings[key])]
+		env = os.environ | {"MW_INSTALL_PATH": str(farm),
+			"WD_GRAPH_BASE_SETTINGS": settings["base"], "WD_GRAPH_SERVER": settings["server"] or ""}
+		base = ["/usr/bin/php", "-d", "opcache.enable_cli=0"]
+		conf = ["--conf", str(maintenance / "ArgumentGraphSettings.php")]
+		if kind == "scope":
+			argv = base + [str(farm / "maintenance/run.php"), "eval"] + conf + selectors
+			data, prefix, event = CLI_SCOPE, b"WD_SCOPE_PROBE ", None
+		else:
+			argv = base + [str(maintenance / "RunArgumentGraphCampaign.php")] + conf + selectors + [
+				"--language", lang, "--campaign-id", campaign["tokens"][lang], "--mode", "dependency-observation",
+				"--expected-database", campaign["databases"][lang], "--state", str(state / (lang + ".json")),
+				"--reviewed-maintenance-file", str(active / (lang + "-review.json")),
+				"--confirm", "dependency-observation-status", "--dependency-observation-action", "status"]
+			data, prefix, event = b"", b"", "dependency-observation"
+		try:
+			r = subprocess.run(argv, cwd=farm, env=env, input=data, pass_fds=fds,
+				stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=40)
+			require(r.returncode == 0 and len(r.stdout) <= 65536, "SCOPE_CLI_REFUSED")
+			rows = []
+			def unique_fields(pairs):
+				result = dict(pairs)
+				require(len(result) == len(pairs), "SCOPE_CLI_OUTPUT")
+				return result
+			for line in r.stdout.splitlines():
+				if prefix and not line.startswith(prefix):
+					continue
+				try:
+					row = json.loads(line[len(prefix):], object_pairs_hook=unique_fields)
+				except (ValueError, UnicodeError):
+					require(not prefix, "SCOPE_CLI_OUTPUT")
+					continue
+				if prefix or (type(row) is dict and row.get("event") == event):
+					rows.append(row)
+			require(len(rows) == 1, "SCOPE_CLI_OUTPUT")
+			row = rows[0]
+			if kind == "scope":
+				check_sapi(row, lang, "cli", expected_reviews[lang], identities[lang], int(time.time()))
+			return row
+		except Refused:
+			raise
+		except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+			raise Refused("SCOPE_CLI_UNAVAILABLE") from None
+
+	return lambda lang: command(lang, "scope"), lambda lang: command(lang, "status")
+
+
 def compare_sapis(cli, fpm, *, lang, expected_descriptor, identity_review, now):
 	require(lang in LANGUAGES and valid_hex(expected_descriptor) and valid_hex(identity_review),
 		"SCOPE_EXPECTED_BINDING")

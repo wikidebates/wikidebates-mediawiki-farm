@@ -271,7 +271,17 @@ def exercise_rotation(state, data, cli, web, stack):
 	else:
 		raise AssertionError("Divergent native SAPI accepted")
 	assert receipt().committed is None and target.stat().st_ino == written.st_ino
-	readback = web("invalidate-scope")
+	invalidations = []
+	def invalidate(l):
+		assert l == lang
+		invalidations.append(l)
+		return web("invalidate-scope")
+	for _ in range(2):
+		files.refresh_attempted_scope(farm=farm, state=receipts, updates=updates,
+			completed=accepted, lang=lang, operation=operation, approved_payload=payload,
+			authorize=authorize, cli=lambda l: cli(), fpm=lambda l: web(), invalidate=invalidate)
+	assert invalidations == [lang]
+	readback = web()
 	assert readback["scope_enabled"] is True and readback["scope_value"] == new
 	assert readback["sapi"] == "fpm-fcgi"
 	assert step().state == "receipt-committed"
