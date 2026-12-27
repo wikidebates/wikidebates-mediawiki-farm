@@ -20,6 +20,7 @@ import graphScopeFiles as files
 import graphScopeHandoff as handoff
 import graphScopeObservation as observation
 import graphScopeRecovery as recovery
+from testDeploymentGraphScopeObservation import local_https_probe
 
 
 def run(command, env):
@@ -56,7 +57,7 @@ def exercise(state):
 		return json.loads(run(["/usr/bin/php", "-d", "opcache.enable_cli=0",
 			str(probe), "observe"], base))
 
-	def web(action="observe"):
+	def web_direct(action="observe"):
 		raw = run(["/usr/bin/cgi-fcgi", "-bind", "-connect", str(state / "fpm.sock")],
 			base | {"SCRIPT_FILENAME": str(probe), "SCRIPT_NAME": "/probe.php",
 				"REQUEST_METHOD": "GET", "QUERY_STRING": action,
@@ -66,6 +67,27 @@ def exercise(state):
 		parts = re.split(br"\r?\n\r?\n", raw, maxsplit=1)
 		assert len(parts) == 2 and not re.search(br"^Status: [45]", parts[0], re.M | re.I)
 		return json.loads(parts[1])
+
+	# Reuse the real TLS fixture. Its fixed local handler relays ONLY the
+	# actual private FastCGI observe result; targeted invalidation retains
+	# the original private CI socket path. No new production endpoint.
+	def response():
+		return 200, b"WD_SCOPE_PROBE " + json.dumps(web_direct()).encode() + b"\n"
+
+	with local_https_probe(lang, response) as (args, hits):
+		def web(action="observe"):
+			if action != "observe":
+				return web_direct(action)
+			return observation.observe_fpm_https(**args,
+				expected_descriptor=data["next"]["descriptor_sha256"],
+				identity_review=data["predecessor_cli"]["identity_review"])
+		exercise_rotation(state, data, cli, web)
+		assert hits and all(hit == "/w/" + args["probe_name"] for hit in hits)
+		print("WD_SCOPE_NATIVE_HTTPS=PASS %s rotation=%d" % (lang, rotation), flush=True)
+
+
+def exercise_rotation(state, data, cli, web):
+	lang, rotation = data["language"], data["rotation"]
 
 	before_cli, before_fpm = data["predecessor_cli"], data["predecessor_fpm"]
 	old = observation.compare_sapis(before_cli, before_fpm, lang=lang,

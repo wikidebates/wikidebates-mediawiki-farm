@@ -538,3 +538,12 @@ still requires authenticated owner consent/revocation, the existing three
 locks, native seal brackets and the guarded probe lifecycle, with no automatic
 restoration after an uncertain replacement. No new service or transport is
 installed by this change.
+
+The native FPM fixture also reuses the same disposable TLS listener for every
+post-handoff file-step observation. The TLS listener relays the actual fixed
+private FastCGI probe result, rather than a synthetic JSON body. Its port alone
+is remapped in the test. The existing private socket still performs the exact
+fixture-only OPcache invalidation. The PHP driver checks both the file-rotation
+and HTTPS completion markers for both FR and EN rotations. This composes the
+actual TLS and FPM evidence with file operations in CI, not an installed
+Apache probe, production consent, or the real updater/journal lifecycle.

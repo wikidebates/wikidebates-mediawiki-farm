@@ -243,7 +243,8 @@ try {
 		$result = $run( [ '/usr/bin/python3', '-B', __DIR__ . '/testGraphScopeNativeFiles.py', $state ],
 			[ 'PATH' => '/usr/bin:/bin', 'CI' => 'true', 'GITHUB_ACTIONS' => 'true',
 				'WD_TEST_DISPOSABLE_MARIADB' => '1' ] );
-		same( "WD_SCOPE_NATIVE_FILE_ROTATION=PASS $language rotation=$rotation", trim( $result ),
+		same( "WD_SCOPE_NATIVE_FILE_ROTATION=PASS $language rotation=$rotation\n" .
+			"WD_SCOPE_NATIVE_HTTPS=PASS $language rotation=$rotation", trim( $result ),
 			'Real file-step and FPM composition' );
 		echo $result;
 		$after = $pair( $next['contract'], $next['contract'] );
