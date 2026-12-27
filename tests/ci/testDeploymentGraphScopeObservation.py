@@ -274,6 +274,57 @@ class ObservationTests(unittest.TestCase):
 			with self.assertRaisesRegex(scope.Refused, "^SCOPE_SEAL_BRACKET$"):
 				observation.bracket_seal(before, native_status(), after, observed_at=at, now=NOW)
 
+	def test_capture_seals_reuses_strict_bilingual_brackets(self):
+		calls = []
+		def cli(lang):
+			calls.append((lang, "cli"))
+			return sapi(lang, value=CONTRACTS[0] if lang == "fr" else None)
+		def fpm(lang):
+			calls.append((lang, "fpm"))
+			return sapi(lang, name="fpm-fcgi", value=CONTRACTS[0] if lang == "fr" else None)
+		def status(lang):
+			calls.append((lang, "status"))
+			return native_status()
+		args = dict(cli=cli, fpm=fpm, native_status=status, expected_reviews=REVIEWS,
+			identities=IDENTITIES, clock=lambda: NOW)
+		seals = observation.capture_seals(**args)
+		self.assertEqual(calls, [(lang, action) for lang in scope.LANGUAGES
+			for action in ("cli", "fpm", "status", "cli", "fpm")])
+		self.assertTrue(all(seal.current for seal in seals.values()))
+		for lang in scope.LANGUAGES:
+			self.assertEqual(seals[lang].witness, paired(sapi(lang, value=CONTRACTS[0] if lang == "fr" else None)))
+		self.assertTrue(self.recover(seals=seals).both_seals_current)
+		bad = observation.capture_seals(**(args | {"native_status":
+			lambda lang: native_status() | {"ready": lang == "fr"}}))
+		self.assertFalse(self.recover(seals=bad).both_seals_current)
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_SAPI_BINDING$"):
+			observation.capture_seals(**(args | {"fpm": lambda lang: sapi("fr", name="fpm-fcgi", value=CONTRACTS[0])}))
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_EXPECTED_BINDING$"):
+			observation.capture_seals(**(args | {"identities": {"fr": IDENTITIES["fr"]}}))
+
+	def test_capture_seals_refuses_drift_and_stale_first_wiki(self):
+		clock = [NOW]
+		epoch = [42]
+		def cli(lang):
+			return sapi(lang, at=clock[0]) | {"epoch": epoch[0]}
+		def fpm(lang):
+			return sapi(lang, name="fpm-fcgi", at=clock[0]) | {"epoch": epoch[0]}
+		def status(lang):
+			epoch[0] += 1
+			return native_status()
+		args = dict(cli=cli, fpm=fpm, native_status=status, expected_reviews=REVIEWS,
+			identities=IDENTITIES, clock=lambda: clock[0])
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_SEAL_BRACKET$"):
+			observation.capture_seals(**args)
+		# The second wiki may be fresh while the first has expired.
+		# Advance time before EN's first CLI observation, not during its bracket.
+		def later_cli(lang):
+			if lang == "en":
+				clock[0] = NOW + 21
+			return cli(lang)
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_NATIVE_STATUS$"):
+			observation.capture_seals(**(args | {"cli": later_cli, "native_status": lambda lang: native_status()}))
+
 	def test_recovery_projection_requires_both_fresh_seals(self):
 		result = self.recover()
 		self.assertTrue(result.both_seals_current)

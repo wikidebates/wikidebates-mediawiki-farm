@@ -239,6 +239,34 @@ def bracket_seal(before, status, after, *, observed_at, now):
 	return SealWitness(after, observed_at, seal_current(status))
 
 
+def capture_seals(*, cli, fpm, native_status, expected_reviews, identities, clock=time.time):
+	"""Collect the two fresh native seals for the local V2 delivery adapter.
+
+	The existing adapter holds the Farm/updater/campaign locks and owns
+	the authenticated CLI, fixed HTTPS and reviewed native status calls.
+	This helper only composes those calls; it grants no authority.
+	"""
+	require(all(type(values) is dict and set(values) == set(LANGUAGES) and
+		all(valid_hex(value) for value in values.values())
+		for values in (expected_reviews, identities)), "SCOPE_EXPECTED_BINDING")
+	seals = {}
+	for lang in LANGUAGES:
+		def pair():
+			a, b = cli(lang), fpm(lang)
+			return compare_sapis(a, b, lang=lang, expected_descriptor=expected_reviews[lang],
+				identity_review=identities[lang], now=int(clock()))
+		before = pair()
+		status = native_status(lang)
+		observed_at = int(clock())
+		after = pair()
+		seals[lang] = bracket_seal(before, status, after,
+			observed_at=observed_at, now=int(clock()))
+	now = int(clock())
+	require(all(fresh(seal.witness, now) and 0 <= now - seal.observed_at <= MAX_AGE
+		for seal in seals.values()), "SCOPE_NATIVE_STATUS")
+	return seals
+
+
 def preserved_opt_in(before, next_derivation, *, lang, previous_review, next_review, now):
 	"""Return a classification and the native derived successor contract.
 
