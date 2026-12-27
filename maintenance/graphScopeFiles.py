@@ -579,7 +579,7 @@ def authorize_local(authorize, operation, payload):
 
 
 def record_local_scope_approval(*, updates, farm, state, prepared, plan, witness,
-		next_derivation, operation, approved_payload, authorize, clock=time.time, current_witness=None):
+		next_derivation, operation, approved_payload, authorize, clock=time.time, current_witness=None, reuse_approved=False):
 	"""Persist consent already authenticated by the owner adapter, before handoff.
 
 	Caller owns the existing Farm, updater and campaign locks throughout.
@@ -602,11 +602,17 @@ def record_local_scope_approval(*, updates, farm, state, prepared, plan, witness
 	require(load_target_receipt(state, plan.language, plan.successor) is None,
 		"SCOPE_LOCAL_RECEIPT_EXISTS")
 	with local_release_folder(updates, farm, prepared) as folder:
-		require(not any(name.startswith("scope-" + plan.language + "-")
-			for name in names(folder, MAX_STATE_ENTRIES)), "SCOPE_LOCAL_ALREADY_RECORDED")
+		markers = [name for name in names(folder, MAX_STATE_ENTRIES)
+			if name.startswith("scope-" + plan.language + "-")]
 		authorize_local(authorize, operation, expected)
 		require(checked_payload() == expected, "SCOPE_LOCAL_APPROVAL")
-		create_file(folder, local_phase_name(plan.language, "approved"), json_bytes(row))
+		if markers:
+			require(reuse_approved is True, "SCOPE_LOCAL_ALREADY_RECORDED")
+			prior, phase = read_local_records(folder, plan.language)
+			require(phase == "approved" and json_bytes(prior) == json_bytes(row),
+				"SCOPE_LOCAL_ALREADY_RECORDED")
+		else:
+			create_file(folder, local_phase_name(plan.language, "approved"), json_bytes(row))
 		authorize_local(authorize, operation, expected)
 
 
@@ -990,7 +996,8 @@ def derive_staged_scope(farm, updates, prepared, lang):
 
 def prepare_locked_scope_step(*, updates, farm, state, active, predecessor, successor,
 		expected_approval, lang, activation_pair, operation, authorize,
-		transport_folder, transport, selected_ips, identities, recover_stale=False, proposal=None):
+		transport_folder, transport, selected_ips, identities, recover_stale=False, proposal=None,
+		reuse_approved=False):
 	"""Existing owner adapter entry before immutable updater handoff.
 
 	Only the independently authenticated owner supplies the exact operation,
@@ -1063,7 +1070,8 @@ def prepare_locked_scope_step(*, updates, farm, state, active, predecessor, succ
 		# No ordinary --yes or old receipt grants this independent consent.
 		record_local_scope_approval(updates=updates, farm=farm, state=state, prepared=prepared,
 			plan=plan, witness=historical, next_derivation=derivation, operation=operation,
-			approved_payload=payload, authorize=authorize, current_witness=witness, clock=time.time)
+			approved_payload=payload, authorize=authorize, current_witness=witness, clock=time.time,
+			reuse_approved=reuse_approved)
 		return "approved"
 
 def apply_locked_scope_step(*, updates, farm, state, active, predecessor, successor,

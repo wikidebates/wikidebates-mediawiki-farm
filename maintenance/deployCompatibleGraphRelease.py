@@ -436,10 +436,6 @@ def main():
 	if args.review_plan:
 		approval_path = args.review_plan.expanduser().absolute()
 		manifest = transition["validate_manifest"](transition["private_read"](approval_path, load))
-		# The same-pair manifest requires an authenticated CLI/FPM adapter
-		# which this ordinary Git deployment command does not provide.
-		require(not transition["same_pair_recertification"](manifest),
-			"Same-pair recertification requires its separately reviewed local adapter")
 		bootstrap = transition["revocation_only_predecessor"](manifest)
 		progress = transition["load_progress"](state, manifest, load)
 		if progress is None and actual == manifest["to"]:

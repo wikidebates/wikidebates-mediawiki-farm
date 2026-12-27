@@ -656,3 +656,67 @@ digest after consent). The fresh observation is independently validated,
 so a human approval delay is not mistaken for fresh evidence. The owner
 adapter can use its existing expiring root-owned approval reader without
 a new signer or journal.
+
+
+## Local owner delivery entry
+
+The earlier experimental V3 same-pair coordinator and its tests are not
+part of this local delivery. The ordinary updater explicitly requires its
+existing coordinator to be unchanged; retaining that experimental diff
+would prevent a normal reviewed handoff. The prior source remains in Git
+history for the separate later authority work. The existing V2 operator
+recovery remains distinct from a successor handoff. Do not silently convert
+one to the other.
+
+The local non-root `maintenance/graphScopeDelivery.py` is the concrete
+caller of the existing finite preparation and post-handoff entries. It
+runs only under the existing exclusive Farm wrapper, from the exact
+reviewed staged candidate or installed successor, with the fixed module
+blobs checked against the successor Git tree. The existing root-owned
+operator supplies the local V2 TLS transport and independently reviewed
+physical identities; its private host-specific wrapper is intentionally
+not stored in this repository. No new service, executor, or approval store
+is needed.
+
+Order of operations:
+
+1. Independently review the exact merged target, then run the ordinary
+   updater's existing shared-lock preparation (`--prepare --yes --target`
+   with the existing wrapper). This prepares the exact reviewed V1 frozen
+   manifest but does not check out the target. A static/neutral release
+   does not use this scope handoff.
+2. Run the candidate driver with `propose` via the exclusive wrapper.
+   Its private stdin contains a binding: the existing Farm, updates,
+   campaign and active-reviews roots; exact predecessor and successor pairs;
+   exact frozen manifest digest; V2 TLS transport folder and transport;
+   language-to-local-address and language-to-reviewed-identity maps;
+   the FR and EN operation IDs, activation pairs and explicit stale-recovery
+   flags; and the path of the existing root-owned approval record.
+   The returned private JSON contains the exact proposals, or the literal
+   disabled/unchanged classifications. Preserve it exactly; no journal write.
+3. After the owner independently approves the exact proposal digest(s)
+   using the existing expiring root-owned approval record, call `deliver`
+   with the same binding and proposals. Every rotation requires the exact
+   authority before any handoff. The driver re-observes both languages,
+   records only the authorized original proposal(s), and rechecks the
+   existing journal and authority. Exact already-approved markers may be
+   reused without rewriting, but a different, advanced or damaged marker
+   refuses. Disabled/unchanged classifications must still match.
+4. The driver invokes only the existing updater with the exact successor
+   and the inherited exclusive Farm descriptor, then starts the installed
+   successor driver with `finish` under that same descriptor. It verifies
+   the actual completed receipt and exact journal, and advances the
+   existing finite file reducer FR then EN. Each call must make monotonic
+   progress; ambiguous/non-progress states refuse without retry or rollback.
+   A completed receipt never grants scope consent.
+5. If the updater fails or its result is uncertain, stop; use its existing
+   authenticated exact-target reconciliation, not a fresh scope operation.
+   Only after the native handoff is durably complete may the owner call
+   `finish` with the same proposal(s) and independent live authority.
+   No automatic replay of ambiguous claims.
+
+The driver's stdin and output are owner-private. Neither the scope
+proposal nor the root-selected transport belongs in public logs or Git.
+The public source does not install the host-specific owner wrapper or
+grant production consent. The normal updater and its frozen runner
+protocol remain unchanged.

@@ -12,7 +12,9 @@ test -f vendor/autoload.php
 lab="$(mktemp -d /tmp/wikidebates-lab-XXXXXXXX)"
 chmod 777 "$lab"
 container=''
+owner_dir=''
 cleanup() {
+	if [[ "$owner_dir" == /run/wd-scope-owner-* ]]; then sudo rm -f -- "$owner_dir/approval.json"; sudo rmdir -- "$owner_dir"; fi
 	if [ -n "$container" ]; then docker rm -f "$container" >/dev/null || true; fi
 	if [[ "$lab" == /tmp/wikidebates-lab-* ]]; then
 		rmdir -- "$lab" 2>/dev/null || sudo rm -rf -- "$lab"
@@ -35,3 +37,28 @@ for lang in fr en; do
 	php tests/ci/testGraphScopeNativeRuntime.php "$lang" | tee "${RUNNER_TEMP}/scope-native-$lang.log"
 	grep -q "^WD_SCOPE_REAL_FPM=PASS $lang " "${RUNNER_TEMP}/scope-native-$lang.log"
 done
+
+# Real independent root-owned approval reader, in a disposable CI directory.
+owner_dir="$(sudo mktemp -d /run/wd-scope-owner-XXXXXXXX)"
+sudo chmod 755 "$owner_dir"
+printf '{"version":1,"expires_at":4102444800,"approvals":{"%064d":"%064d"}}\n' 1 2 |
+	sudo tee "$owner_dir/approval.json" >/dev/null
+sudo chmod 644 "$owner_dir/approval.json"
+PYTHONPATH="$PWD/maintenance" python3 -B - "$owner_dir/approval.json" <<'PYOWNER'
+import sys
+from pathlib import Path
+from graphScopeFiles import root_scope_authorized
+path = Path(sys.argv[1])
+assert root_scope_authorized(path, "1".zfill(64), "2".zfill(64))
+assert not root_scope_authorized(path, "1".zfill(64), "3".zfill(64))
+assert not root_scope_authorized(path, "3".zfill(64), "2".zfill(64))
+assert not root_scope_authorized(path, "1".zfill(64), "2".zfill(64), clock=lambda: 4102444800)
+PYOWNER
+sudo rm -f -- "$owner_dir/approval.json"
+PYTHONPATH="$PWD/maintenance" python3 -B - "$owner_dir/approval.json" <<'PYOWNER'
+import sys
+from pathlib import Path
+from graphScopeFiles import root_scope_authorized
+assert not root_scope_authorized(Path(sys.argv[1]), "1".zfill(64), "2".zfill(64))
+print("WD_SCOPE_OWNER_AUTHORITY=PASS")
+PYOWNER

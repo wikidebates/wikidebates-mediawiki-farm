@@ -22,6 +22,7 @@ import GraphReleaseTransition as transition
 import graphScopeContinuity as scope
 import graphScopeHandoff as handoff
 import graphScopeFiles as files
+import graphScopeDelivery as driver
 from graphScopeObservation import ScopeWitness
 import graphScopeRecovery as recovery
 from testDeploymentGraphScopeContinuity import BASE, CONTRACTS, receipt
@@ -636,6 +637,37 @@ class HandoffTests(unittest.TestCase):
 		self.after_handoff()
 		self.assertEqual(payload, handoff.rotation_payload_digest(self.observed(), plan, self.witness))
 
+	def test_driver_checks_exact_git_sources_before_using_inherited_lock(self):
+		source_root = Path(__file__).resolve().parents[2]
+		paths = (driver.SCRIPT, "maintenance/graphScopeFiles.py", "maintenance/graphScopeContinuity.py",
+			"maintenance/graphScopeEvidence.py", "maintenance/graphScopeHandoff.py",
+			"maintenance/graphScopeObservation.py", "maintenance/graphScopeRecovery.py",
+			"maintenance/GraphReleaseTransition.py")
+		for path in paths:
+			file = self.farm / path
+			file.parent.mkdir(parents=True, exist_ok=True)
+			write_private(file, (source_root / path).read_bytes())
+			git(self.farm, "add", path)
+		target = self.advance("driver")
+		stage = private(private(self.updates / (self.a[0] + "-" + target[0])) / "candidate")
+		for path in paths:
+			file = stage / path
+			file.parent.mkdir(parents=True, exist_ok=True)
+			write_private(file, (source_root / path).read_bytes())
+		helper = runpy.run_path(str(source_root / "maintenance/withFarmDeploymentLock.py"))
+		lockdir = private(self.root / "driver-locks")
+		helper["LOCK_DIR"] = lockdir
+		fd = helper["acquire_lock"](lockdir)
+		self.addCleanup(os.close, fd)
+		args = {"farm": self.farm, "updates": self.updates, "predecessor": self.a, "successor": target}
+		with patch.object(driver, "__file__", str(stage / driver.SCRIPT)), \
+				patch.object(driver.runpy, "run_path", return_value=helper), \
+				patch.dict(os.environ, {"WD_FARM_DEPLOY_LOCK_MODE": "exclusive", "WD_FARM_DEPLOY_LOCK_FD": str(fd)}):
+			self.assertEqual(driver.source_and_fd(args, "propose"), (stage, fd))
+			(stage / paths[1]).write_bytes(b"tampered")
+			with self.assertRaisesRegex(scope.Refused, "SCOPE_DRIVER_SOURCE"):
+				driver.source_and_fd(args, "propose")
+
 	def test_locked_prepared_entry_uses_exact_candidate_and_independent_consent(self):
 		self.before_handoff()
 		stage = private(self.folder / "candidate")
@@ -740,6 +772,11 @@ class HandoffTests(unittest.TestCase):
 			self.assertTrue(all(op == "7" * 64 for op, _ in calls))
 			self.assertEqual(approved["payload"], calls[-1][1])
 			self.assertEqual(files.json_bytes(approved), files.json_bytes(proposal))
+			before_marker = (self.folder / "scope-fr-approved.json").stat()
+			self.assertEqual(files.prepare_locked_scope_step(**args, proposal=proposal, reuse_approved=True), "approved")
+			after_marker = (self.folder / "scope-fr-approved.json").stat()
+			self.assertEqual((before_marker.st_ino, before_marker.st_mtime_ns),
+				(after_marker.st_ino, after_marker.st_mtime_ns))
 			self.assertEqual(target.read_bytes(), self.before)
 
 	def test_stale_recovery_full_handoff_reuses_one_writer_and_exact_independent_payload(self):
@@ -940,6 +977,87 @@ class HandoffTests(unittest.TestCase):
 			handoff.bound_recovery(result, self.plan, "prepared", prepared,
 				replace(obs, predecessor_witness=None), approved_payload_sha256=payload,
 				journal_payload_sha256=payload)
+
+
+class DeliveryDriverTests(unittest.TestCase):
+	def setUp(self):
+		self.root = Path(tempfile.mkdtemp()).resolve()
+		self.addCleanup(__import__("shutil").rmtree, self.root)
+		self.context = {k: str(self.root) for k in ("farm", "updates", "state", "active", "transport_folder")}
+		self.context.update(predecessor=["1" * 40, "2" * 40], successor=["3" * 40, "4" * 40],
+			expected_approval="5" * 64, transport={}, selected_ips={l: "127.0.0.1" for l in scope.LANGUAGES},
+			identities={l: "6" * 64 for l in scope.LANGUAGES}, approval_file=str(self.root / "approval.json"),
+			operations={l: {"activation_pair": ["a" * 40, "b" * 40], "operation": str(i+7) * 64,
+				"recover_stale": True} for i, l in enumerate(scope.LANGUAGES)})
+		self.proposal = {"operation": "7" * 64, "payload": "9" * 64, "handoff": "5" * 64}
+		self.proposals = {"fr": self.proposal, "en": "disabled"}
+		self.events = []
+		self.allowed = True
+		self.patch(driver, "source_and_fd", return_value=(self.root, 42))
+		self.patch(files, "root_scope_authorized", side_effect=lambda path, op, payload:
+			self.allowed and path == self.root / "approval.json" and op == "7" * 64 and payload == "9" * 64)
+		self.patch(driver, "check_journal", side_effect=lambda *a, **k: self.events.append("journal:" + str(k["completed"])))
+
+	def patch(self, obj, name, **kwargs):
+		p = patch.object(obj, name, **kwargs)
+		self.addCleanup(p.stop)
+		return p.start()
+
+	def test_propose_never_calls_updater_and_denies_unapproved_delivery(self):
+		prepare = self.patch(files, "prepare_locked_scope_step", side_effect=[self.proposal, "disabled"])
+		run = self.patch(driver.subprocess, "run")
+		self.assertEqual(driver.dispatch("propose", self.context), self.proposals)
+		self.assertTrue(all(c.kwargs["authorize"] is None for c in prepare.call_args_list))
+		self.allowed = False
+		with self.assertRaisesRegex(scope.Refused, "SCOPE_LOCAL_AUTHORIZATION"):
+			driver.dispatch("deliver", self.context, self.proposals)
+		self.assertEqual(prepare.call_count, 2)
+		run.assert_not_called()
+
+	def test_delivery_reuses_same_lock_and_calls_installed_finish_only_after_success(self):
+		def prepare(**kwargs):
+			self.events.append(kwargs["lang"])
+			if kwargs["lang"] == "fr":
+				self.assertEqual(kwargs["proposal"], self.proposal)
+				self.assertTrue(kwargs["authorize"]("7" * 64, "9" * 64))
+				self.assertTrue(kwargs["reuse_approved"])
+				return "approved"
+			return "disabled"
+		self.patch(files, "prepare_locked_scope_step", side_effect=prepare)
+		def run(argv, **kwargs):
+			self.assertEqual(kwargs["pass_fds"], (42,))
+			self.assertEqual(kwargs["cwd"], self.root)
+			if argv[4].endswith("updateWikidebates.py"):
+				self.events.append("updater")
+				self.assertEqual(argv[5:], ["--yes", "--target", "3" * 40])
+			else:
+				self.events.append("finish")
+				self.assertEqual(argv[4:], [str(self.root / driver.SCRIPT), "finish"])
+				self.assertEqual(json.loads(kwargs["input"]), {"binding": self.context, "proposals": self.proposals})
+			return SimpleNamespace(returncode=0)
+		proc = self.patch(driver.subprocess, "run", side_effect=run)
+		self.assertEqual(driver.dispatch("deliver", self.context, self.proposals), "complete")
+		self.assertEqual(self.events, ["fr", "en", "journal:False", "updater", "finish"])
+		proc.side_effect = None
+		proc.return_value = SimpleNamespace(returncode=1)
+		proc.reset_mock()
+		with self.assertRaisesRegex(scope.Refused, "SCOPE_DRIVER_HANDOFF_INCOMPLETE"):
+			driver.dispatch("deliver", self.context, self.proposals)
+		self.assertEqual(proc.call_count, 1)
+
+	def test_finish_is_bounded_and_stops_on_ambiguous_or_repeated_step(self):
+		apply = self.patch(files, "apply_locked_scope_step",
+			side_effect=[recovery.RecoveryDecision(s) for s in driver.STEPS])
+		self.assertEqual(driver.dispatch("finish", self.context, self.proposals), "complete")
+		self.assertEqual(apply.call_count, len(driver.STEPS))
+		self.assertTrue(all(c.kwargs["lang"] == "fr" for c in apply.call_args_list))
+		for states in (["replacement-written", "sapi-mismatch"],
+				["receipt-prepared", "receipt-prepared"], ["reconciliation-required"]):
+			apply.reset_mock()
+			apply.side_effect = [recovery.RecoveryDecision(s) for s in states]
+			with self.assertRaisesRegex(scope.Refused, "SCOPE_DRIVER_RECONCILIATION_REQUIRED"):
+				driver.dispatch("finish", self.context, self.proposals)
+			self.assertEqual(apply.call_count, len(states))
 
 
 def read_from(value):

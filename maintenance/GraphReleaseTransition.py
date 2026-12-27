@@ -18,8 +18,6 @@ LANGUAGES = ("fr", "en")
 PROGRESS = "deployment-release-progress.json"
 HOLD = "deployment-review-hold.json"
 PHASES = ("prepared", "revoked", "selected", "accepted")
-RECERTIFICATION_CONFIGS = ("LocalSettings.php", "LocalSettingsHooks.php") + tuple(
-	"LocalSettings_" + lang + ".php" for lang in ("fr", "en", "de", "es", "it", "pt"))
 
 
 def require(ok, message):
@@ -35,11 +33,7 @@ def digest(value):
 def revocation_only_predecessor(manifest):
 	# Deliberate, independently reviewed upgrade from an obsolete runtime.
 	# Never infer this mode from a failed predecessor observation.
-	return manifest["version"] in (2, 3)
-
-
-def same_pair_recertification(manifest):
-	return manifest["version"] == 3
+	return manifest["version"] == 2
 
 
 def validate_manifest(value):
@@ -47,29 +41,13 @@ def validate_manifest(value):
 	require(isinstance(value, dict) and type(value.get("version")) is int and (
 		(value["version"] == 1 and set(value) == fields) or
 		(value["version"] == 2 and set(value) == fields | {"predecessor"} and
-			value["predecessor"] == "revocation-only") or
-		(value["version"] == 3 and set(value) == fields | {"predecessor", "nonce",
-			"configuration", "runtime", "scope_policy"} and
-			value["predecessor"] == "revocation-only" and
-			value["scope_policy"] == "disabled-only")), "Invalid release approval manifest")
+			value["predecessor"] == "revocation-only")), "Invalid release approval manifest")
 	for name in ("from", "to"):
 		pair = value[name]
 		require(isinstance(pair, dict) and set(pair) == {"farm", "core"} and
 			all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{40}", v) for v in pair.values()),
 			"Invalid reviewed Git pair")
-	if same_pair_recertification(value):
-		require(value["from"] == value["to"], "Recertification must retain the exact Git pair")
-		# The existing digest-keyed journal includes this nonce and all exact
-		# evidence. A new review of the same installed pair is a new operation.
-		require(isinstance(value["nonce"], str) and re.fullmatch(r"[0-9a-f]{32}", value["nonce"]),
-			"Recertification requires a distinct operation nonce")
-		for name, keys in (("configuration", RECERTIFICATION_CONFIGS), ("runtime", LANGUAGES)):
-			record = value[name]
-			require(type(record) is dict and set(record) == set(keys) and
-				all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in record.values()),
-				"Invalid exact recertification evidence")
-	else:
-		require(value["from"] != value["to"], "Release endpoints must differ")
+	require(value["from"] != value["to"], "Release endpoints must differ")
 	for name in ("old", "next"):
 		reviews = value[name]
 		require(isinstance(reviews, dict) and set(reviews) == set(LANGUAGES) and
@@ -192,9 +170,6 @@ def start_or_resume(state, manifest, record, load, save):
 		hold_path = state / HOLD
 		if record is None:
 			require(not exists(hold_path), "Unrelated deployment hold exists")
-			if same_pair_recertification(manifest):
-				require(load_completed(state, manifest, load) is None,
-					"Recertification already accepted; do not replay")
 			record = {"version": 1, "approval": digest(manifest), "hold_id": secrets.token_hex(16),
 				"phase": "prepared"}
 			save(state / PROGRESS, record)
@@ -249,33 +224,15 @@ def coordinate(state, manifest, record, load, save, private, operations):
 	verified by the caller against the actual installed tree and descriptors.
 	No rollback is guessed from a failed response.
 	"""
-	validate_manifest(manifest)
-	recertification = same_pair_recertification(manifest)
-	if recertification:
-		# A reviewed local adapter must authenticate this exact manifest and
-		# re-observe installed Git/config/runtime and disabled scopes. A
-		# synthetic callback is allowed only in isolated coordinator tests.
-		require(callable(operations.get("verify_recertification")),
-			"Authenticated recertification adapter required")
-		require(operations["verify_recertification"](manifest, record, "entry") is True,
-			"Exact recertification evidence refused")
 	record = start_or_resume(state, manifest, record, load, save)
 	held = record["phase"] != "accepted" or exists(state / HOLD)
 	try:
 		if record["phase"] == "prepared":
-			if recertification:
-				require(operations["verify_recertification"](manifest, record, "held") is True,
-					"Exact recertification evidence refused")
 			operations["stage"](record["hold_id"])
 			operations["revoke"]("revoke-predecessor")
 			record = advance(state, manifest, record, "revoked", load, save)
 		if record["phase"] == "revoked":
-			if recertification:
-				# No Git checkout or Composer change for same-pair recovery.
-				require(operations["verify_recertification"](manifest, record, "select") is True,
-					"Exact recertification evidence refused")
-			else:
-				operations["checkout"]()
+			operations["checkout"]()
 			operations["select"](record["hold_id"])
 			record = advance(state, manifest, record, "selected", load, save)
 		if record["phase"] == "selected":
@@ -290,11 +247,6 @@ def coordinate(state, manifest, record, load, save, private, operations):
 			if exists(state / HOLD):
 				operations["accept"](record["hold_id"])
 				operations["verify_completed"]()
-		if recertification:
-			# The adapter must independently verify fresh bilingual CLI/FPM
-			# evidence and seals before the existing receipt/hold boundary.
-			require(operations["verify_recertification"](manifest, record, "acceptance") is True,
-				"Exact recertification evidence refused")
 		finish(state, manifest, record, load, save, private)
 	except BaseException:
 		if held and exists(state / HOLD):
