@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 import json
 import os
+import secrets
 import stat
 import subprocess
 import time
@@ -22,7 +23,8 @@ from graphScopeEvidence import (MAX_JSON, MAX_STATE_ENTRIES, GitHistory, canonic
 from graphScopeHandoff import (CONFIGS, PreparedHandoff, CompletedHandoff, bound_recovery,
 	load_prepared_handoff, prepared_rotation_payload_digest, rotation_payload_digest,
 	checked_pending, validate_manifest, endpoints, MAX_EVIDENCE)
-from graphScopeObservation import ScopeWitness, preserved_opt_in
+from graphScopeObservation import (ScopeWitness, preserved_opt_in, guarded_probe_source,
+	observe_fpm_https)
 from graphScopeRecovery import PHASES, Observation, RecoveryDecision, checked_plan
 
 MODES = (0o600, 0o640, 0o644)
@@ -79,6 +81,59 @@ def owned_directory(name, parent=None, *, private):
 		verify()
 	finally:
 		os.close(fd)
+
+
+def guarded_fpm_observation(*, farm, folder, transport, lang, ip, expected_descriptor,
+		identity_review, invalidate=False):
+	"""Temporarily use V2's fixed local HTTPS probe as the campaign owner.
+
+	Only the authorized adapter calls under the existing locks. Invalidation
+	is explicitly selected after the exact file step, not a request option.
+	The guard expires even if the worker is interrupted before cleanup.
+	"""
+	require(os.geteuid() != 0 and type(invalidate) is bool and type(transport) is dict and
+		type(transport.get("ips")) is list and ip in transport["ips"], "SCOPE_PROBE_ARGUMENTS")
+	farm = canonical(farm)
+	token = secrets.token_hex(32)
+	name = "wd-scope-" + secrets.token_hex(24) + ".php"
+	# Validate syntax before putting a temporary file in the webroot.
+	source = guarded_probe_source(lang, transport["ips"], token, int(time.time()) + 90,
+		invalidate=invalidate)
+	try:
+		lint = subprocess.run(["/usr/bin/php", "-n", "-l"], input=source, stdout=subprocess.DEVNULL,
+			stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=5)
+		require(lint.returncode == 0, "SCOPE_PROBE_SYNTAX")
+		with owned_directory(farm, private=False) as root:
+			handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW |
+				os.O_CLOEXEC, 0o600, dir_fd=root)
+			with os.fdopen(handle, "wb") as stream:
+				original = os.fstat(stream.fileno())
+				try:
+					os.fchmod(stream.fileno(), 0o600)
+					stream.write(source)
+					stream.flush()
+					os.fsync(stream.fileno())
+					info = os.fstat(stream.fileno())
+					require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and
+						info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600 and
+						info.st_size == len(source), "SCOPE_PROBE_METADATA")
+					unchanged(stream.fileno(), name, root, info)
+					result = observe_fpm_https(folder=folder, transport=transport, lang=lang, ip=ip,
+						probe_name=name, token=token, expected_descriptor=expected_descriptor,
+						identity_review=identity_review)
+					unchanged(stream.fileno(), name, root, info)
+					return result
+				finally:
+					# Never unlink a different file after an ambiguous error.
+					live = os.stat(name, dir_fd=root, follow_symlinks=False)
+					require((live.st_dev, live.st_ino) == (original.st_dev, original.st_ino),
+						"SCOPE_PROBE_CHANGED")
+					os.unlink(name, dir_fd=root)
+					os.fsync(root)
+	except Refused:
+		raise
+	except (OSError, subprocess.SubprocessError):
+		raise Refused("SCOPE_PROBE_UNAVAILABLE") from None
 
 
 def snapshot(fd, name):

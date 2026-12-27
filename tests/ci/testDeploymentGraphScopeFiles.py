@@ -355,6 +355,42 @@ class FileStepTests(unittest.TestCase):
 		self.assertFalse(self.receipt_folder("en").exists())
 
 
+class ProbeLifecycleTests(unittest.TestCase):
+	def test_temporary_v2_probe_is_exact_and_removed_on_success_or_refusal(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			farm = Path(tmp).resolve()
+			transport = {"ips": ["127.0.0.1"]}
+			args = dict(farm=farm, folder=farm, transport=transport, lang="fr", ip="127.0.0.1",
+				expected_descriptor="a" * 64, identity_review="b" * 64)
+			for invalidate in (False, True):
+				def observe(**probe):
+					path = farm / probe["probe_name"]
+					self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+					data = path.read_text()
+					self.assertNotIn(probe["token"], data)
+					self.assertIn(scope.digest(probe["token"].encode()), data)
+					self.assertEqual("opcache_invalidate" in data, invalidate)
+					self.assertNotIn("LocalSettings_en.php", data)
+					self.assertIn("GraphScopeContractEvidence::observe()", data)
+					if invalidate:
+						raise scope.Refused("TEST_REFUSAL")
+					return {"observed": True}
+				with patch.object(files.subprocess, "run",
+						return_value=subprocess.CompletedProcess([], 0)), \
+						patch.object(files, "observe_fpm_https", side_effect=observe):
+					if invalidate:
+						with self.assertRaisesRegex(scope.Refused, "^TEST_REFUSAL$"):
+							files.guarded_fpm_observation(**args, invalidate=True)
+					else:
+						self.assertEqual(files.guarded_fpm_observation(**args), {"observed": True})
+				self.assertEqual(list(farm.iterdir()), [])
+			with patch.object(files.subprocess, "run",
+					return_value=subprocess.CompletedProcess([], 1)):
+				with self.assertRaisesRegex(scope.Refused, "^SCOPE_PROBE_SYNTAX$"):
+					files.guarded_fpm_observation(**args)
+			self.assertEqual(list(farm.iterdir()), [])
+
+
 class PhpInvocationTests(unittest.TestCase):
 	def test_checks_use_fixed_php_stdin_without_running_configuration(self):
 		with patch.object(files.subprocess, "run",

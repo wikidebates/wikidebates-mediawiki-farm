@@ -100,6 +100,53 @@ def check_sapi(result, lang, sapi, descriptor, identity_review, now):
 		0 <= now - result["observed_at"] <= MAX_AGE, "SCOPE_SAPI_STALE")
 
 
+def guarded_probe_prefix(lang, ips, token, expires_at, *, invalidate=False):
+	"""Exact V2 request guard; no request-controlled path or action."""
+	require(lang in LANGUAGES and valid_hex(token) and type(expires_at) is int and
+		type(invalidate) is bool and type(ips) is list and 1 <= len(ips) <= 8,
+		"SCOPE_PROBE_ARGUMENTS")
+	try:
+		addresses = [ipaddress.IPv4Address(ip) for ip in ips]
+		require(all(type(ip) is str and str(address) == ip and not address.is_multicast and
+			not address.is_unspecified for ip, address in zip(ips, addresses)) and
+			len(set(ips)) == len(ips), "SCOPE_PROBE_ARGUMENTS")
+	except (ValueError, TypeError):
+		raise Refused("SCOPE_PROBE_ARGUMENTS") from None
+	allowed = ", ".join("'" + ip + "'" for ip in ips)
+	host = lang + ".wikidebates.org"
+	token_hash = digest(token.encode("ascii"))
+	source = f"""<?php
+if ( PHP_SAPI !== 'fpm-fcgi' || ( $_SERVER['REQUEST_METHOD'] ?? '' ) !== 'GET' ||
+	( $_SERVER['HTTP_HOST'] ?? '' ) !== '{host}' ||
+	!in_array( $_SERVER['REMOTE_ADDR'] ?? '', [ {allowed} ], true ) ||
+	!in_array( $_SERVER['HTTPS'] ?? '', [ 'on', '1' ], true ) ||
+	time() > {expires_at} ||
+	!hash_equals( '{token_hash}', hash( 'sha256', $_SERVER['HTTP_X_WD_SCOPE_TOKEN'] ?? '' ) ) ) {{
+	http_response_code( 404 ); exit;
+}}
+header( 'Cache-Control: private, no-store, max-age=0' );
+"""
+	if invalidate:
+		source += f"""$local = __DIR__ . '/LocalSettings_{lang}.php';
+if ( function_exists( 'opcache_is_script_cached' ) && opcache_is_script_cached( $local ) &&
+	( !function_exists( 'opcache_invalidate' ) || !opcache_invalidate( $local, true ) ) ) {{
+	http_response_code( 500 ); exit;
+}}
+"""
+	return source
+
+
+def guarded_probe_source(lang, ips, token, expires_at, *, invalidate=False):
+	"""Fixed native observation body behind the V2 guard."""
+	return (guarded_probe_prefix(lang, ips, token, expires_at, invalidate=invalidate) +
+		"""define( 'MW_ENTRY_POINT', 'index' );
+require __DIR__ . '/includes/WebStart.php';
+require_once __DIR__ . '/maintenance/GraphScopeContractEvidence.php';
+header( 'Content-Type: text/plain' );
+echo 'WD_SCOPE_PROBE ' . json_encode( GraphScopeContractEvidence::observe(), JSON_THROW_ON_ERROR ) . "\n";
+""").encode("ascii")
+
+
 def observe_fpm_https(*, folder, transport, lang, ip, probe_name, token,
 		expected_descriptor, identity_review):
 	"""Read the fixed operator V2 probe through its existing local TLS route.

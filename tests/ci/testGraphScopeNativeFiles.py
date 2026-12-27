@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -61,33 +62,59 @@ def exercise(state):
 		return json.loads(run(["/usr/bin/php", "-d", "opcache.enable_cli=0",
 			str(probe), "observe"], base))
 
-	def web_direct(action="observe"):
-		raw = run(["/usr/bin/cgi-fcgi", "-bind", "-connect", str(state / "fpm.sock")],
-			base | {"SCRIPT_FILENAME": str(probe), "SCRIPT_NAME": "/probe.php",
-				"REQUEST_METHOD": "GET", "QUERY_STRING": action,
-				"REQUEST_URI": "/probe.php?" + action, "SERVER_PROTOCOL": "HTTP/1.1",
-				"SERVER_NAME": "example.test", "SERVER_PORT": "443", "HTTPS": "on",
-				"REMOTE_ADDR": "127.0.0.1", "REDIRECT_STATUS": "200"})
+	def web_raw(script, token, **overrides):
+		return run(["/usr/bin/cgi-fcgi", "-bind", "-connect", str(state / "fpm.sock")],
+			base | {"SCRIPT_FILENAME": str(script), "SCRIPT_NAME": "/" + script.name,
+				"REQUEST_METHOD": "GET", "QUERY_STRING": "observe",
+				"REQUEST_URI": "/" + script.name, "SERVER_PROTOCOL": "HTTP/1.1",
+				"SERVER_NAME": lang + ".wikidebates.org", "HTTP_HOST": lang + ".wikidebates.org",
+				"SERVER_PORT": "443", "HTTPS": "on", "HTTP_X_WD_SCOPE_TOKEN": token,
+				"REMOTE_ADDR": "127.0.0.1", "REDIRECT_STATUS": "200"} | overrides)
+
+	def web_direct(script, token):
+		raw = web_raw(script, token)
 		parts = re.split(br"\r?\n\r?\n", raw, maxsplit=1)
 		assert len(parts) == 2 and not re.search(br"^Status: [45]", parts[0], re.M | re.I)
 		return json.loads(parts[1])
 
-	# Reuse the real TLS fixture. Its fixed local handler relays ONLY the
-	# actual private FastCGI observe result; targeted invalidation retains
-	# the original private CI socket path. No new production endpoint.
+	# Execute the actual V2 guard within the private FPM worker. The test
+	# body's bootstrap remains the isolated PHP fixture, never WebStart.
+	# The real TLS listener relays the guarded native SAPI result.
 	def response():
-		return 200, b"WD_SCOPE_PROBE " + json.dumps(web_direct()).encode() + b"\n"
+		return 200, b"WD_SCOPE_PROBE " + json.dumps(web_direct(guarded, args["token"])).encode() + b"\n"
 
 	with local_https_probe(lang, response) as (args, hits):
-		def web(action="observe"):
-			if action != "observe":
-				return web_direct(action)
-			return observation.observe_fpm_https(**args,
-				expected_descriptor=data["next"]["descriptor_sha256"],
-				identity_review=data["predecessor_cli"]["identity_review"])
-		exercise_rotation(state, data, cli, web)
-		assert hits and all(hit == "/w/" + args["probe_name"] for hit in hits)
-		print("WD_SCOPE_NATIVE_HTTPS=PASS %s rotation=%d" % (lang, rotation), flush=True)
+		farm = state / "farm"
+		guarded = farm / args["probe_name"]
+		invalidation = farm / ("wd-scope-" + secrets.token_hex(24) + ".php")
+		expired = farm / ("wd-scope-" + secrets.token_hex(24) + ".php")
+		token = args["token"]
+		test_body = "require dirname(__DIR__) . '/probe.php';\n"
+		for path, expiry, invalidate in ((guarded, int(time.time()) + 90, False),
+				(invalidation, int(time.time()) + 90, True), (expired, int(time.time()) - 1, False)):
+			prefix = observation.guarded_probe_prefix(lang, ["127.0.0.1"], token, expiry,
+				invalidate=invalidate)
+			body = ("if (!opcache_is_script_cached(dirname(__DIR__) . '/sentinel.php')) "
+				"{ http_response_code(500); exit; }\n" if invalidate else "") + test_body
+			write_private(path, (prefix + body).encode())
+		try:
+			for change in ({"HTTP_X_WD_SCOPE_TOKEN": "0" * 64}, {"HTTP_HOST": "wrong.example"},
+					{"REQUEST_METHOD": "POST"}, {"HTTPS": "off"}, {"REMOTE_ADDR": "192.0.2.1"}):
+				assert re.search(br"^Status: 404", web_raw(guarded, token, **change), re.M)
+			assert re.search(br"^Status: 404", web_raw(expired, token), re.M)
+			def web(action="observe"):
+				if action != "observe":
+					assert action == "invalidate-scope"
+					return web_direct(invalidation, token)
+				return observation.observe_fpm_https(**args,
+					expected_descriptor=data["next"]["descriptor_sha256"],
+					identity_review=data["predecessor_cli"]["identity_review"])
+			exercise_rotation(state, data, cli, web)
+			assert hits and all(hit == "/w/" + args["probe_name"] for hit in hits)
+			print("WD_SCOPE_NATIVE_HTTPS=PASS %s rotation=%d" % (lang, rotation), flush=True)
+		finally:
+			for path in (guarded, invalidation, expired):
+				path.unlink()
 
 
 def exercise_rotation(state, data, cli, web):
@@ -209,7 +236,9 @@ def exercise_rotation(state, data, cli, web):
 	else:
 		raise AssertionError("Divergent native SAPI accepted")
 	assert receipt().committed is None and target.stat().st_ino == written.st_ino
-	assert web("invalidate-scope") == {"invalidated": True, "sentinel_retained": True}
+	readback = web("invalidate-scope")
+	assert readback["scope_enabled"] is True and readback["scope_value"] == new
+	assert readback["sapi"] == "fpm-fcgi"
 	assert step().state == "receipt-committed"
 	assert step().state == "journal-committed"
 	assert recover() == (plan, old, "committed")

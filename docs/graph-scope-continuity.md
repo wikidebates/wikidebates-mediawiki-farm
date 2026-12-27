@@ -547,3 +547,15 @@ fixture-only OPcache invalidation. The PHP driver checks both the file-rotation
 and HTTPS completion markers for both FR and EN rotations. This composes the
 actual TLS and FPM evidence with file operations in CI, not an installed
 Apache probe, production consent, or the real updater/journal lifecycle.
+
+The V2 request guard and fixed native observation body are now reused in
+`guarded_fpm_observation`. The finite helper creates a random owner-only PHP
+file, syntax-checks it before publication, uses the existing local pinned HTTPS
+route, and removes only its own inode, including on refusal. The guard expires
+after 90 seconds; no request-controlled action or path is accepted. Optional
+invalidation targets only the language's LocalSettings file and belongs to the
+authorized post-write adapter. The isolated native FPM fixture exercises the
+same guard (wrong token, host, method, TLS, IP and expired requests refuse),
+real observation, and narrow invalidation with the sentinel retained. The test
+bootstrap and local TLS proxy are disposable, not the live Apache entry point.
+No installed worker or independent authorization is introduced by this change.
