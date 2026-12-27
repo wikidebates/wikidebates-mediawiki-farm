@@ -581,6 +581,24 @@ def apply_local_scope_step(*, updates, farm, state, completed, lang, operation,
 			binding.approved_payload_sha256 == approved_payload ==
 				binding.journal_payload_sha256 and binding.observation.authorized is True,
 			"SCOPE_LOCAL_BINDING")
+		# A recorded FR rotation cannot be skipped by an EN caller. If
+		# no FR rotation was approved, the caller still verifies unchanged
+		# or disabled FR, as required by the existing delivery contract.
+		if lang == "en":
+			with local_release_folder(updates, farm, completed) as folder:
+				if any(n.startswith("scope-fr-") for n in names(folder, MAX_STATE_ENTRIES)):
+					row, fr_phase = read_local_records(folder, "fr")
+					peer = binding.completed_fr
+					require(fr_phase == "committed" and isinstance(peer, Binding) and
+						peer.phase == fr_phase and peer.handoff == completed and
+						peer.plan.language == "fr" and peer.observation.authorized is True and
+						peer.observation.operation_digest == peer.observation.journal_operation_digest ==
+							row.get("operation") and peer.approved_payload_sha256 ==
+							peer.journal_payload_sha256 == row.get("payload"), "SCOPE_LOCAL_PEER_PENDING")
+					require(json_bytes(row) == json_bytes(local_approval_record(completed,
+						peer.plan, peer.observation.predecessor_witness, row["operation"], row["payload"])),
+						"SCOPE_LOCAL_PEER_BINDING")
+					authorize_local(authorize, row["operation"], row["payload"])
 		return binding
 
 	def advance(binding, phase):

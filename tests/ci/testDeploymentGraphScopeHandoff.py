@@ -56,6 +56,7 @@ class HandoffTests(unittest.TestCase):
 			for lang in scope.LANGUAGES}
 		self.config_bytes = {name: BASE + b"// " + name.encode() + b"\n" for name in handoff.CONFIGS}
 		self.config_bytes["LocalSettings_fr.php"] = self.before
+		self.config_bytes["LocalSettings_en.php"] = BASE + scope.line(CONTRACTS[2])
 		for name, data in self.config_bytes.items():
 			write_private(self.farm / name, data)
 		self.configuration = {name: scope.digest(data) for name, data in self.config_bytes.items()}
@@ -234,6 +235,76 @@ class HandoffTests(unittest.TestCase):
 		for name in handoff.CONFIGS:
 			if name != target.name:
 				self.assertEqual((self.farm / name).read_bytes(), self.config_bytes[name])
+
+	def test_local_bilingual_sequence_requires_durable_authorized_fr(self):
+		self.before_handoff()
+		prepared = self.prepared()
+		self.payload = handoff.prepared_rotation_payload_digest(prepared, self.plan, self.witness,
+			self.derivation, now=1000)
+		self.operation, self.authorized, self.sapi = "7" * 64, True, CONTRACTS[0]
+		en_before = self.config_bytes["LocalSettings_en.php"]
+		en_after = scope.replacement(en_before, CONTRACTS[2], CONTRACTS[3])
+		en_plan = scope.Rotation("en", self.a, self.b, CONTRACTS[2], CONTRACTS[3],
+			scope.digest(en_before), scope.digest(en_after), 0, en_after)
+		en_witness = ScopeWitness("en", self.manifest["old"]["en"], CONTRACTS[2],
+			CONTRACTS[2], True, 42, "d" * 64, "e" * 64, "f" * 64, 1000)
+		en_derivation = {"format": "graph-scope-derived-v1", "language": "en",
+			"descriptor_sha256": self.manifest["next"]["en"], "contract": CONTRACTS[3]}
+		en_operation = "8" * 64
+		en_payload = handoff.prepared_rotation_payload_digest(prepared, en_plan, en_witness,
+			en_derivation, now=1000)
+		for plan, witness, derivation, operation, payload in (
+			(self.plan, self.witness, self.derivation, self.operation, self.payload),
+			(en_plan, en_witness, en_derivation, en_operation, en_payload)):
+			files.record_local_scope_approval(updates=self.updates, farm=self.farm, state=self.state,
+				prepared=prepared, plan=plan, witness=witness, next_derivation=derivation,
+				operation=operation, approved_payload=payload, authorize=lambda o, p: True,
+				clock=lambda: 1000)
+		self.after_handoff()
+		en_target = self.farm / "LocalSettings_en.php"
+		fr_target = self.farm / "LocalSettings_fr.php"
+		en_sapi = CONTRACTS[2]
+		peer = None
+		def authorize(o, p):
+			return self.authorize_local(o, p) or (o == en_operation and p == en_payload)
+		def observe(plan, witness, phase):
+			observation = recovery.Observation(self.b, en_operation, en_operation,
+				True, True, True, plan.reviewed_contract, plan.reviewed_contract,
+				en_sapi, en_sapi, en_target.read_bytes(), witness)
+			return files.Binding(self.observed(), plan, phase, observation, en_payload, en_payload, peer)
+		def en_step():
+			with patch.object(files, "validate_php"):
+				return files.apply_local_scope_step(updates=self.updates, farm=self.farm, state=self.state,
+					completed=self.observed(), lang="en", operation=en_operation,
+					approved_payload=en_payload, authorize=authorize, observe=observe)
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_PEER_PENDING$"):
+			en_step()
+		self.assertIsNone(files.load_target_receipt(self.state, "en", self.b))
+		for expected in ("receipt-prepared", "journal-prepared", "replacement-written"):
+			self.assertEqual(self.local_step().state, expected)
+		self.sapi = CONTRACTS[1]
+		for expected in ("receipt-committed", "journal-committed", "complete"):
+			self.assertEqual(self.local_step().state, expected)
+		fr_inode = fr_target.stat().st_ino
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_PEER_PENDING$"):
+			en_step()
+		fr_observation = recovery.Observation(self.b, self.operation, self.operation,
+			True, True, True, CONTRACTS[1], CONTRACTS[1], CONTRACTS[1], CONTRACTS[1],
+			fr_target.read_bytes(), self.witness)
+		peer = files.Binding(self.observed(), self.plan, "committed", fr_observation,
+			self.payload, self.payload)
+		self.authorized = False
+		with self.assertRaisesRegex(scope.Refused, "^SCOPE_LOCAL_AUTHORIZATION$"):
+			en_step()
+		self.authorized = True
+		for expected in ("receipt-prepared", "journal-prepared", "replacement-written"):
+			self.assertEqual(en_step().state, expected)
+		en_sapi = CONTRACTS[3]
+		for expected in ("receipt-committed", "journal-committed", "complete"):
+			self.assertEqual(en_step().state, expected)
+		self.assertEqual(fr_target.stat().st_ino, fr_inode)
+		self.assertEqual(fr_target.read_bytes(), self.after)
+		self.assertEqual(en_target.read_bytes(), en_after)
 
 	def test_local_lost_claim_refuses_replacement_after_restart(self):
 		self.local_approve()
