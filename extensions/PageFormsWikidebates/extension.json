@@ -229,6 +229,7 @@
 				"libs/PF_instances.js",
 				"libs/PF_drafts.js",
 				"libs/PF_formSubmission.js",
+				"libs/PF_argumentTitles.js",
 				"libs/PageForms.js",
 				"libs/PF_preview.js"
 			],
