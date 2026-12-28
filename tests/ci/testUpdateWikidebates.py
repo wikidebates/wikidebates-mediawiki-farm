@@ -116,6 +116,23 @@ class Admission(unittest.TestCase):
 			with self.subTest(pair=pair):
 				self.assertFalse(f(*pair[:4], exact_review=pair[4], only_core=pair[5]))
 
+	def test_capture_repair_scope_is_exact_and_refuses_mixed_changes(self):
+		d = M["D"]
+		def change(path, old, new, mode="100644"):
+			return (":" + mode + " " + mode + " " + old + " " + new + " M\0" + path + "\0").encode()
+		core = change(d["CAPTURE_LAUNCHER"], d["CAPTURE_LAUNCHER_OLD"], d["CAPTURE_LAUNCHER_NEW"])
+		farm = change(M["CORE"], "a" * 40, "b" * 40, "160000")
+		form = change(d["FORM_WARNING"], d["FORM_WARNING_OLD"], d["FORM_WARNING_NEW"])
+		f = d["capture_repair_release"]
+		self.assertTrue(f(farm + form, core))
+		self.assertTrue(f(farm, core))
+		self.assertFalse(f(farm, core.replace(d["CAPTURE_LAUNCHER_NEW"].encode(), b"c" * 40)))
+		self.assertFalse(f(farm + form.replace(d["FORM_WARNING_NEW"].encode(), b"c" * 40), core))
+		self.assertFalse(f(farm + change("LocalSettings.php", "a" * 40, "b" * 40), core))
+		self.assertFalse(f(farm + change("extensions/Other", "a" * 40, "b" * 40, "160000"), core))
+		self.assertFalse(f(farm, core + change("src/ArgumentGraph/GraphStore.php", "a" * 40, "b" * 40)))
+		self.assertFalse(f(b"", core))
+
 	def test_static(self):
 		self.assertTrue(M["static_release"]([("docs/example.md", "100644", "100644")], [], set()))
 		self.assertFalse(M["static_release"]([], [], {"extensions/Foo"}))
