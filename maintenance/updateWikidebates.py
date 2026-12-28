@@ -210,6 +210,24 @@ def pins(entries):
 	return {p: oid for p, (mode, oid) in entries.items() if mode == "160000"}
 
 
+
+def launcher_transition_allowed(old_core, new_core, old_blob, new_blob, *, exact_review, only_core):
+	"""Keep the ordinary launcher guard; admit only the reviewed #557 migration."""
+	if old_blob is not None and old_blob == new_blob:
+		return True
+	# Core #557 changes only ordinary maintenance selection; deployment
+	# handoff/hold commands retain the previous protocol. Bind the sole
+	# migration to the reviewed complete Core endpoints and both blobs.
+	return exact_review and only_core and (
+		old_core, new_core, old_blob, new_blob
+	) == (
+		"c0134f7f0b1bdae992b7d4f49a28131a2ca32a0a",
+		"10775cc2d8df3306e1e4b682dc69f19efd9a8b23",
+		("100644", "17156511824cf5f019f3b148161650b5f50c97f7"),
+		("100644", "9f3c3e09a9020ba3604889339585b9ac84625998"),
+	)
+
+
 def version(raw):
 	m = re.search(rb"define\(\s*'MW_VERSION',\s*'(1\.43\.[0-9]+)'\s*\);", raw)
 	require(m is not None, "Only stable MediaWiki 1.43.x is supported")
@@ -683,8 +701,14 @@ def main():
 	require(not migration_paths(farm_delta), "Schema, vendor tree, symlink or gitmodule change requires separate release")
 	for path in sorted(changed_pins):
 		admit_component(path)
-	require(tree(core, old_core).get("maintenance/runArgumentGraphCampaign.py") ==
-		tree(core, new_core).get("maintenance/runArgumentGraphCampaign.py"), "Deploy native launcher changes separately")
+	launcher_path = "maintenance/runArgumentGraphCampaign.py"
+	old_launcher = tree(core, old_core).get(launcher_path)
+	new_launcher = tree(core, new_core).get(launcher_path)
+	require(launcher_transition_allowed(old_core, new_core, old_launcher, new_launcher,
+		exact_review=resume or (args.target == target and (args.rehearse or args.approval in ("yes", "interactive"))),
+		only_core=changed_pins == {CORE}), "Deploy native launcher changes separately")
+	if old_launcher != new_launcher:
+		print("NATIVE_LAUNCHER_TRANSITION=REVIEWED_CORE_557", flush=True)
 
 	def collisions():
 		if head() == old_ref:

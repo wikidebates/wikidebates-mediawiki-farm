@@ -100,6 +100,22 @@ class VendorRecovery(unittest.TestCase):
 
 
 class Admission(unittest.TestCase):
+	def test_reviewed_launcher_transition_is_exact_and_one_time(self):
+		f = M["launcher_transition_allowed"]
+		old = "c0134f7f0b1bdae992b7d4f49a28131a2ca32a0a"
+		new = "10775cc2d8df3306e1e4b682dc69f19efd9a8b23"
+		a = ("100644", "17156511824cf5f019f3b148161650b5f50c97f7")
+		b = ("100644", "9f3c3e09a9020ba3604889339585b9ac84625998")
+		self.assertTrue(f(old, new, a, b, exact_review=True, only_core=True))
+		self.assertTrue(f(new, new, b, b, exact_review=False, only_core=False))
+		for pair in ((old, new, a, b, False, True), (old, new, a, b, True, False),
+			(new, old, b, a, True, True), (old, "0"*40, a, b, True, True),
+			(old, new, a, ("100755", b[1]), True, True),
+			(old, new, None, b, True, True), (old, new, a, ("100644", "0"*40), True, True),
+			(old, new, None, None, True, True)):
+			with self.subTest(pair=pair):
+				self.assertFalse(f(*pair[:4], exact_review=pair[4], only_core=pair[5]))
+
 	def test_static(self):
 		self.assertTrue(M["static_release"]([("docs/example.md", "100644", "100644")], [], set()))
 		self.assertFalse(M["static_release"]([], [], {"extensions/Foo"}))
