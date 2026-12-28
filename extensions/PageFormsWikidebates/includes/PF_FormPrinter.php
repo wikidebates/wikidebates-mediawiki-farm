@@ -1085,12 +1085,14 @@ END;
 			// user is anonymous, and it's not a query.
 			if ( $user->isAnon() && !$is_query ) {
 				// Based on code in MediaWiki's EditPage.php.
-				$anonEditWarning = wfMessage( 'anoneditwarning',
-					// Log-in link
+				$warningLinks = [
 					'{{fullurl:Special:UserLogin|returnto={{FULLPAGENAMEE}}}}',
-					// Sign-up link
-					'{{fullurl:Special:UserLogin/signup|returnto={{FULLPAGENAMEE}}}}' )->parse();
-				$form_text .= Html::warningBox( $anonEditWarning, 'mw-anon-edit-warning' );
+					'{{fullurl:Special:UserLogin/signup|returnto={{FULLPAGENAMEE}}}}',
+				];
+				$warningClass = 'mw-anon-edit-warning';
+				$hookContainer->run( 'PageForms::AnonEditWarning', [ $wgOut, &$warningLinks, &$warningClass ] );
+				$anonEditWarning = wfMessage( 'anoneditwarning', ...$warningLinks )->parse();
+				$form_text .= Html::warningBox( $anonEditWarning, $warningClass );
 			}
 		} else {
 			$form_is_disabled = true;
