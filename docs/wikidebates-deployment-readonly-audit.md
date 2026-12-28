@@ -344,6 +344,28 @@ installe dans un descendant coherent, aucune operation n'est necessaire.
 Ne pas revenir a un ancien commit ni essayer de renouveler un ancien
 profil non reproductible pour cette adoption.
 
+
+### Migration ponctuelle du lanceur Core #557
+
+Le lanceur Python de Core #557 introduit le chemin de maintenance ordinaire
+independant du runtime. Le protocole de handoff sous hold demeure inchange.
+L'ancien updater refuse cette modification de lanceur. La nouvelle version
+admet uniquement la paire exacte de pins Core et de blobs deja revue pour
+cette migration, avec une cible Farm explicite et une rehearsal ou une
+approbation explicite. Toute autre modification de lanceur reste refusee.
+Ce controle appartient a la livraison, pas a la validite des relations du graphe.
+
+Pour adopter l'updater, utiliser son runner complet (les cinq fichiers
+`RUNNER_FILES`) extrait dans un repertoire prive depuis le commit Farm
+fusionne et valide, sans ecrire dans le checkout actif. Verifier chaque blob
+contre ce commit. Executer d'abord ce runner avec `--rehearse --target SHA_FARM`
+et traiter tout refus avant la mise en ligne. Apres validation de cette cible,
+utiliser le meme runner avec `--yes --target SHA_FARM`. Le verrou, les
+controles des deux wikis, la preparation privee, le hold et le journal natifs
+restent ceux du parcours habituel; aucune exception de schema, LocalSettings,
+permissions ou reconstruction du graphe n'est introduite. Cette adoption ne
+rend pas admissible une autre version du lanceur.
+
 `inspectGraphRelease.py --audit-retirement` effectue un inventaire
 strictement en lecture seule sur les six wikis : extensions chargees,
 tables SMW/SRF/SESP/Maps, jobs SQL historiques et deuxieme categorie
