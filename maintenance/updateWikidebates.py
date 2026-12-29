@@ -265,6 +265,19 @@ def migration_witness(launcher, review, path, event, saved=None):
 	return binding
 
 
+def migrate_reviewed_bindings(bindings, states, witness, migrate):
+	"""Within the existing deployment locks, verify both witnesses before
+	any cursor write. Resume with the same record; native migration is idempotent.
+	"""
+	for lang in LANGS:
+		require(witness(lang) == bindings[lang], "Migration evidence changed: " + lang)
+	for lang in LANGS:
+		rows = migrate(lang)
+		require(len(rows) == 1 and rows[0].get("status") in ("migrated", "already-current") and
+			rows[0].get("checkpoint_written") is False and rows[0].get("relation_binding") == bindings[lang] and
+			states()[lang].get("relation_binding") == bindings[lang], "Relation migration not proved: " + lang)
+
+
 def migration_release_scope(farm_delta, core_delta, changed_pins):
 	"""A migration is only a reviewed Core graph change plus this delivery
 	adaptation. No config, dependency, schema, unrelated runtime or pin change.
@@ -1295,19 +1308,12 @@ def main():
 		verify_candidate(stage)
 		verify_target_protocol(stage)
 		with T["campaign_lock"](state):
-			# Verify both independent observations before either private
-			# cursor is updated. The native operation is idempotent.
-			for lang in LANGS:
-				row = observe(lang, "migration-revalidate", stage, True, relation=True)
-				require(migration_witness(selected_launcher(stage), old[lang], paths[lang], row, states()[lang]) ==
-					record["bindings"][lang], "Migration evidence changed: " + lang)
-			for lang in LANGS:
-				raw = staged_command(lang, "migrate-binding", "migrate-relation-binding",
-					"migrate-reviewed-relation-binding", ["--observe-legacy-sql-version", record["migration"]])
-				rows = D["structured_events"](raw, "relation-binding-migrated")
-				require(len(rows) == 1 and rows[0].get("status") in ("migrated", "already-current") and
-					rows[0].get("checkpoint_written") is False and rows[0].get("relation_binding") == record["bindings"][lang] and
-					states()[lang].get("relation_binding") == record["bindings"][lang], "Relation migration not proved: " + lang)
+			migrate_reviewed_bindings(record["bindings"], states,
+				lambda lang: migration_witness(selected_launcher(stage), old[lang], paths[lang],
+					observe(lang, "migration-revalidate", stage, True, relation=True), states()[lang]),
+				lambda lang: D["structured_events"](staged_command(lang, "migrate-binding", "migrate-relation-binding",
+					"migrate-reviewed-relation-binding", ["--observe-legacy-sql-version", record["migration"]]),
+					"relation-binding-migrated"))
 		print("RELATION_BINDING=FR_EN_MIGRATED", flush=True)
 
 	def revoke(label):

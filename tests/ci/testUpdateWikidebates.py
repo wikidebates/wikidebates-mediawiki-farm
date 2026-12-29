@@ -471,6 +471,39 @@ class CommandPolicy(unittest.TestCase):
 			check(launcher, {}, None, row | {"stable": False}, {"relation_binding": binding})
 		self.assertEqual(check(launcher, {}, None, row | {"legacy": False}, {"relation_binding": binding}), binding)
 
+	def test_interrupted_binding_migration_resumes_only_exact_proofs(self):
+		bindings = {"fr": {"epoch_floor": 10}, "en": {"epoch_floor": 20}}
+		state = {"fr": {}, "en": {}}
+		calls = []
+		interrupt = True
+		bad = True
+		def witness(lang):
+			return {"epoch_floor": 21} if bad and lang == "en" else bindings[lang]
+		def migrate(lang):
+			calls.append(lang)
+			if interrupt and lang == "en":
+				raise OSError("interrupted before EN cursor write")
+			already = "relation_binding" in state[lang]
+			state[lang]["relation_binding"] = bindings[lang]
+			return [{"status": "already-current" if already else "migrated", "checkpoint_written": False,
+				"relation_binding": bindings[lang]}]
+		def run():
+			M["migrate_reviewed_bindings"](bindings, lambda: state, witness, migrate)
+		with self.assertRaises(RuntimeError):
+			run()
+		self.assertEqual(calls, [])
+		bad = False
+		with self.assertRaises(OSError):
+			run()
+		self.assertEqual(state, {"fr": {"relation_binding": bindings["fr"]}, "en": {}})
+		interrupt = False
+		run()
+		self.assertEqual(calls, ["fr", "en", "fr", "en"])
+		self.assertEqual(state, {lang: {"relation_binding": binding} for lang, binding in bindings.items()})
+		with self.assertRaises(RuntimeError):
+			M["migrate_reviewed_bindings"](bindings, lambda: state, witness,
+				lambda lang: [{"status": "migrated", "checkpoint_written": True, "relation_binding": bindings[lang]}])
+
 	def test_binding_migration_approval_is_exact_and_bilingual(self):
 		transition = M["T"]
 		old = {lang: {"database_sha256": lang, "schema_sha256": {"schema": "same"}} for lang in M["LANGS"]}
