@@ -382,6 +382,35 @@ class CommandPolicy(unittest.TestCase):
 		self.assertEqual(M["release_class"](launcher, reviews, reviews | {"en": {"compat": "other"}}),
 			"GRAPH_RECERTIFICATION")
 
+	def test_retained_evidence_is_bound_and_requires_bilingual_compatibility(self):
+		transition = runpy.run_path(str(Path(__file__).resolve().parents[2] / "maintenance/GraphReleaseTransition.py"))
+		launcher = {"reviewed_runtime_matches": lambda review, observation: review["compat"] == observation["compat"]}
+		old = {lang: {"compat": lang} for lang in M["LANGS"]}
+		before = {lang: {"compat": lang, "runtime_parts": {"native_config_sha256": "same"},
+			"runtime_sha256": "old"} for lang in M["LANGS"]}
+		targets = {lang: before[lang] | {"runtime_sha256": "new"} for lang in M["LANGS"]}
+		endpoints = {"from": {"farm": "a" * 40, "core": "b" * 40},
+			"to": {"farm": "c" * 40, "core": "d" * 40}}
+		record = {"configuration": {}, "dev": False, "prepared_vendor": None, "before": before,
+			"target": targets, "reviews": {}, "operator": "ordinary-command:" + endpoints["to"]["farm"]}
+		manifest = M["retained_manifest"](transition, endpoints, old, record)
+		check = M["validate_retained_evidence"]
+		check(transition, launcher, manifest, old, record)
+		self.assertEqual(manifest["old"], manifest["next"])
+		for changed in (record | {"dev": True}, record | {"prepared_vendor": "foreign"},
+			record | {"operator": "interactive:" + "e" * 40},
+			record | {"target": targets | {"en": targets["en"] | {"compat": "different"}}},
+			record | {"target": targets | {"fr": targets["fr"] | {"runtime_parts": {"native_config_sha256": "different"}}}}):
+			with self.assertRaises(RuntimeError):
+				check(transition, launcher, manifest, old, changed)
+		# Even a newly hashed record cannot authorize drift, foreign approval, or native semantics.
+		for changed in (record | {"operator": "ordinary-command:" + "e" * 40},
+			record | {"target": targets | {"en": targets["en"] | {"compat": "different"}}},
+			record | {"target": targets | {"fr": targets["fr"] | {"runtime_parts": {"native_config_sha256": "different"}}}}):
+			with self.assertRaises(RuntimeError):
+				check(transition, launcher, M["retained_manifest"](transition, endpoints, old, changed), old, changed)
+
+
 	def test_checkout_verification_keeps_required_files_and_dirty_checks(self):
 		with tempfile.TemporaryDirectory() as temp:
 			root = Path(temp)

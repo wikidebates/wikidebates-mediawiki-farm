@@ -57,17 +57,27 @@ ce n'est pas une sandbox pour du PHP non fiable.
 
 Examiner le diff exact et les résultats CI (et la validation du vrai
 Minerva privé si applicable) avant toute approbation exceptionnelle. Le lancement ordinaire est lui-même
-l'accord opérateur pour un contrat compatible. Le programme construit
-alors les descripteurs à partir de cette approbation explicite, du diff
-identifié et des observations, jamais d'un runtime simplement constaté.
+l'accord opérateur pour un contrat compatible. Si les deux observations
+cibles satisfont encore les contrats approuvés, les deux descripteurs actifs
+sont conservés à l'identique : aucun handoff natif ni nouveau descripteur.
+Le manifeste de conservation lie les empreintes des descripteurs, les deux
+paires Git et les preuves de préparation. Une incompatibilité de l'un des
+contrats exige toujours la voie de recertification explicite. Le programme
+construit alors les descripteurs à partir de cette approbation explicite, du
+diff identifié et des observations, jamais d'un runtime simplement constaté.
 Il enregistre les preuves, le runner figé et le plan avant le hold.
 La préparation, les téléchargements et l'approbation ont lieu sous le
 verrou partagé : le cron ordinaire peut continuer. Le verrou exclusif n'est
 pris que pour la reprise du plan figé, sa revalidation et son application.
 Les certificats ne sont révoqués qu'après ce point. Le coordinateur
-natif effectue la transition, avec checkout fast-forward, mise à jour des
-pins exacts, vérification des dépendances et comparaison du runtime
-installé à la cible approuvée. Les six panneaux dynamiques et les six
+de livraison effectue la transition, avec checkout fast-forward, mise à jour
+des pins exacts, vérification des dépendances et comparaison du runtime
+installé à la cible approuvée. Pour une conservation, le même journal et le
+même hold exigent les revues FR/EN inchangées, l'absence de handoff et les
+observations exactes avant révocation et après checkout ; une interruption
+conserve le hold. La conservation ne dispense d'aucune validation
+SQL/HTTP et ne constitue pas encore une autorisation de maintenance
+indépendante du contrat runtime. Les six panneaux dynamiques et les six
 versions HTTP sont contrôlés, puis le hold est libéré. La surveillance du cron n'est plus bloquante après acceptation. Un diagnostic
 facultatif examine uniquement les reçus privés des 450 dernières secondes,
 compatibles avec les deux descripteurs actifs, bases, schémas et captures.

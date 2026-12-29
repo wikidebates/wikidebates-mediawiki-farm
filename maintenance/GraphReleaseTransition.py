@@ -36,12 +36,19 @@ def revocation_only_predecessor(manifest):
 	return manifest["version"] == 2
 
 
+def retains_review(manifest):
+	return manifest["version"] == 4
+
+
 def validate_manifest(value):
 	fields = {"version", "from", "to", "old", "next"}
 	require(isinstance(value, dict) and type(value.get("version")) is int and (
 		(value["version"] == 1 and set(value) == fields) or
 		(value["version"] == 2 and set(value) == fields | {"predecessor"} and
-			value["predecessor"] == "revocation-only")), "Invalid release approval manifest")
+			value["predecessor"] == "revocation-only") or
+		(retains_review(value) and set(value) == fields | {"evidence"} and
+			isinstance(value["evidence"], str) and re.fullmatch(r"[0-9a-f]{64}", value["evidence"]))),
+		"Invalid release approval manifest")
 	for name in ("from", "to"):
 		pair = value[name]
 		require(isinstance(pair, dict) and set(pair) == {"farm", "core"} and
@@ -53,8 +60,11 @@ def validate_manifest(value):
 		require(isinstance(reviews, dict) and set(reviews) == set(LANGUAGES) and
 			all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in reviews.values()),
 			"Invalid independently reviewed descriptor digests")
-	require(all(value["old"][lang] != value["next"][lang] for lang in LANGUAGES),
-		"Both reader reviews must independently approve the new release")
+	if retains_review(value):
+		require(value["old"] == value["next"], "Retained release cannot change either reader review")
+	else:
+		require(all(value["old"][lang] != value["next"][lang] for lang in LANGUAGES),
+			"Both reader reviews must independently approve the new release")
 	return value
 
 
@@ -123,6 +133,10 @@ def validate_active(manifest, active, record):
 
 
 def validate_native_progress(manifest, record, active, intent, paths, targets):
+	if retains_review(manifest):
+		require(intent is None and {lang: digest(active[lang]) for lang in LANGUAGES} == manifest["old"],
+			"Retained release requires both unchanged reviews and no native handoff")
+		return
 	bootstrap = revocation_only_predecessor(manifest)
 	if intent is not None:
 		require(record is not None and not (bootstrap and record["phase"] == "prepared"),
@@ -136,6 +150,7 @@ def validate_native_progress(manifest, record, active, intent, paths, targets):
 
 
 def expected_intent(manifest, intent, paths, targets):
+	require(not retains_review(manifest), "Retained release cannot have a native handoff")
 	require(isinstance(intent, dict) and set(intent) in ({"version", "wikis"}, {"version", "wikis", "selection"})
 		and type(intent["version"]) is int and intent["version"] == 1 and intent.get("selection", "forward") == "forward" and
 		isinstance(intent["wikis"], dict) and set(intent["wikis"]) == set(LANGUAGES),
@@ -220,7 +235,7 @@ def finish(state, manifest, record, load, save, private):
 
 
 def coordinate(state, manifest, record, load, save, private, operations):
-	"""Native handoff state machine. All actions are explicit, idempotent and
+	"""Deployment state machine. All actions are explicit, idempotent and
 	verified by the caller against the actual installed tree and descriptors.
 	No rollback is guessed from a failed response.
 	"""

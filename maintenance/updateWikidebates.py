@@ -328,6 +328,27 @@ def release_class(launcher, reviews, observations):
 		for lang in LANGS) else "GRAPH_RECERTIFICATION")
 
 
+def retained_manifest(transition, endpoints, old, record):
+	reviews = {lang: transition["digest"](old[lang]) for lang in LANGS}
+	return transition["validate_manifest"]({"version": 4, **endpoints,
+		"old": reviews, "next": reviews, "evidence": transition["digest"](record)})
+
+
+def validate_retained_evidence(transition, launcher, manifest, old, record):
+	require(set(record) == {"configuration", "dev", "prepared_vendor", "before", "target", "reviews", "operator"} and
+		record["reviews"] == {} and transition["digest"](record) == manifest["evidence"],
+		"Recorded retained review evidence changed")
+	require(record["operator"] in ("ordinary-command:" + manifest["to"]["farm"],
+		"interactive:" + manifest["to"]["farm"]), "Retained release approval differs")
+	for lang in LANGS:
+		require(transition["digest"](old[lang]) == manifest["old"][lang] == manifest["next"][lang],
+			"Recorded retained review changed: " + lang)
+		for key in ("before", "target"):
+			require(launcher["reviewed_runtime_matches"](old[lang], record[key][lang]),
+				"Retained runtime compatibility differs: " + lang)
+		stable_config(record["before"][lang], record["target"][lang])
+
+
 def recent_renewals(state, load, reviews, paths, launcher, now):
 	"""Diagnostic only; never use historical receipts to accept a deployment.
 	The files do not establish whether cron or a manual invocation ran them.
@@ -578,7 +599,7 @@ def main():
 				"Invalid static journal")
 		else:
 			manifest = T["validate_manifest"](T["private_read"](folder / "release.json", load))
-			require(T["digest"](manifest) == pointer["approval"] and manifest["version"] == 1,
+			require(T["digest"](manifest) == pointer["approval"] and manifest["version"] in (1, 4),
 				"Pending approval differs")
 			old_ref, target = manifest["from"]["farm"], manifest["to"]["farm"]
 		require(args.target is None or args.target == target, "Finish recorded target first")
@@ -941,28 +962,39 @@ def main():
 			shutil.copytree(mw / "vendor", folder / "vendor-before", symlinks=True)
 			verify_vendor(folder / "vendor-before", old_lock, dev)
 		prepared_vendor = vendor_digest(stage / "vendor") if composer_changed else None
-		new, evidence = {}, {}
-		for lang in LANGS:
-			ev = {"language": lang, "from": {"farm": old_ref, "core": old_core},
-				"to": {"farm": target, "core": new_core}, "old": T["digest"](old[lang]),
-				"configuration": configuration, "pins": new_pins, "candidate": targets[lang], "prepared_vendor": prepared_vendor,
-				"operator": operator, "scope": "exact merged release with explicit command or interactive approval"}
-			web = ev | {"kind": "web"}
-			reader = ev | {"kind": "reader", "web_deployment_sha256": T["digest"](web)}
-			new[lang] = old[lang] | {"maintenance_runtime_sha256": targets[lang]["runtime_sha256"],
-				"maintenance_compatibility_sha256": targets[lang]["maintenance_compatibility_sha256"],
-				"review_sha256": T["digest"](ev), "web_deployment_sha256": T["digest"](web),
-				"reader_review_sha256": T["digest"](reader)}
-			L["validate_review"](new[lang], lang, state, campaign)
-			L["validate_handoff_pair"](old[lang], new[lang], lang)
-			save(folder / (lang + "-previous.json"), old[lang])
-			save(folder / (lang + "-review.json"), new[lang])
-			evidence[lang] = {"maintenance": ev, "web": web, "reader": reader}
-		manifest = T["validate_manifest"]({"version": 1, "from": {"farm": old_ref, "core": old_core},
-			"to": {"farm": target, "core": new_core}, "old": {lang: T["digest"](old[lang]) for lang in LANGS},
-			"next": {lang: T["digest"](new[lang]) for lang in LANGS}})
-		save(folder / "evidence.json", {"configuration": configuration, "dev": dev, "prepared_vendor": prepared_vendor, "before": before,
-			"target": targets, "reviews": evidence})
+		record = {"configuration": configuration, "dev": dev, "prepared_vendor": prepared_vendor,
+			"before": before, "target": targets, "reviews": {}}
+		if classification == "COMPATIBLE_APPLICATION":
+			record["operator"] = operator
+			manifest = retained_manifest(T, {"from": {"farm": old_ref, "core": old_core},
+				"to": {"farm": target, "core": new_core}}, old, record)
+			validate_retained_evidence(T, L, manifest, old, record)
+			for lang in LANGS:
+				save(folder / (lang + "-previous.json"), old[lang])
+			print("REVIEWS=RETAIN_FR_EN", flush=True)
+		else:
+			new, evidence = {}, {}
+			for lang in LANGS:
+				ev = {"language": lang, "from": {"farm": old_ref, "core": old_core},
+					"to": {"farm": target, "core": new_core}, "old": T["digest"](old[lang]),
+					"configuration": configuration, "pins": new_pins, "candidate": targets[lang], "prepared_vendor": prepared_vendor,
+					"operator": operator, "scope": "exact merged release with explicit command or interactive approval"}
+				web = ev | {"kind": "web"}
+				reader = ev | {"kind": "reader", "web_deployment_sha256": T["digest"](web)}
+				new[lang] = old[lang] | {"maintenance_runtime_sha256": targets[lang]["runtime_sha256"],
+					"maintenance_compatibility_sha256": targets[lang]["maintenance_compatibility_sha256"],
+					"review_sha256": T["digest"](ev), "web_deployment_sha256": T["digest"](web),
+					"reader_review_sha256": T["digest"](reader)}
+				L["validate_review"](new[lang], lang, state, campaign)
+				L["validate_handoff_pair"](old[lang], new[lang], lang)
+				save(folder / (lang + "-previous.json"), old[lang])
+				save(folder / (lang + "-review.json"), new[lang])
+				evidence[lang] = {"maintenance": ev, "web": web, "reader": reader}
+			manifest = T["validate_manifest"]({"version": 1, "from": {"farm": old_ref, "core": old_core},
+				"to": {"farm": target, "core": new_core}, "old": {lang: T["digest"](old[lang]) for lang in LANGS},
+				"next": {lang: T["digest"](new[lang]) for lang in LANGS}})
+			record["reviews"] = evidence
+		save(folder / "evidence.json", record)
 		save(folder / "release.json", manifest)
 		save(pending, {"kind": "reviewed", "folder": folder.name, "runner": freeze(folder), "approval": T["digest"](manifest)})
 		print("PREPARATION=COMPLETE", flush=True)
@@ -971,13 +1003,19 @@ def main():
 		stage = folder / "candidate"
 		record = T["private_read"](folder / "evidence.json", load, 1024 * 1024)
 		configuration, dev, prepared_vendor, before, targets, evidence = (record[k] for k in ("configuration", "dev", "prepared_vendor", "before", "target", "reviews"))
-		old = {lang: load(folder / (lang + "-previous.json")) for lang in LANGS}
-		new = {lang: load(folder / (lang + "-review.json")) for lang in LANGS}
+		old = {lang: T["private_read"](folder / (lang + "-previous.json"), load) for lang in LANGS}
+		new = old if T["retains_review"](manifest) else {
+			lang: T["private_read"](folder / (lang + "-review.json"), load) for lang in LANGS}
 
 	require(manifest["from"] == {"farm": old_ref, "core": old_core} and manifest["to"] == {"farm": target, "core": new_core},
 		"Recorded Git endpoints differ")
+	retain = T["retains_review"](manifest)
+	if retain:
+		validate_retained_evidence(T, L, manifest, old, record)
 	for lang in LANGS:
 		L["validate_review"](old[lang], lang, state, campaign)
+		if retain:
+			continue
 		L["validate_review"](new[lang], lang, state, campaign)
 		L["validate_handoff_pair"](old[lang], new[lang], lang)
 		require(T["digest"](old[lang]) == manifest["old"][lang] and T["digest"](new[lang]) == manifest["next"][lang],
@@ -1003,7 +1041,10 @@ def main():
 	if progress is None:
 		collisions()
 		for lang in LANGS:
-			require(L["reviewed_runtime_matches"](old[lang], observe(lang, "revalidate-before-hold")), "Predecessor runtime changed before hold")
+			if retain:
+				require(twice(lang, "revalidate-before-hold") == before[lang], "Retained predecessor evidence changed: " + lang)
+			else:
+				require(L["reviewed_runtime_matches"](old[lang], observe(lang, "revalidate-before-hold")), "Predecessor runtime changed before hold")
 		verify_candidate(stage)
 		verify_vendor(mw / "vendor", old_lock, dev)
 		if composer_changed:
@@ -1034,6 +1075,11 @@ def main():
 
 	def stage_native(hold):
 		require(pair() == manifest["from"] and current() == old, "Predecessor differs")
+		if retain:
+			require(intent() is None, "Retained release cannot have a native handoff")
+			for lang in LANGS:
+				require(twice(lang, "stage-before") == before[lang], "Retained predecessor evidence changed: " + lang)
+			return
 		if intent() is None:
 			for lang in LANGS:
 				require(L["reviewed_runtime_matches"](old[lang], observe(lang, "stage-before")), "Predecessor drift")
@@ -1082,17 +1128,18 @@ def main():
 		print("COMPOSER=LOCKED_VERIFIED", flush=True)
 
 	def select(hold):
-		intent(True)
+		intent(not retain)
 		for lang in LANGS:
 			actual = twice(lang, "installed")
 			expected = targets[lang]
 			keys = ("runtime_sha256", "maintenance_compatibility_sha256", "runtime_parts")
-			require(all(actual[k] == expected[k] for k in keys), "Installed runtime differs from independently reviewed candidate: " + lang)
+			require(actual == expected if retain else all(actual[k] == expected[k] for k in keys),
+				"Installed runtime differs from independently reviewed candidate: " + lang)
 			print("TARGET_" + lang.upper() + "=OK", flush=True)
-		if current() != new:
+		if not retain and current() != new:
 			positive("select-native", "select-reviewed-graph-handoff", ["--select-review-handoff", "forward"], hold)
 		require(current() == new, "Selected review differs")
-		intent(True)
+		intent(not retain)
 
 	def api(lang, label, params):
 		cmd = [curl, "-fsS", "--max-time", "25", "--proto", "=https", "--header", "Cache-Control: no-cache",
@@ -1133,6 +1180,8 @@ def main():
 		return bad
 
 	def accept(hold=None):
+		if retain:
+			verify_completed()
 		positive("renew-target", hold=hold)
 		bad = canaries()
 		if bad:
@@ -1147,6 +1196,9 @@ def main():
 		require(pair() == manifest["to"] and current() == new and intent() is None, "Target handoff incomplete")
 		require(file_hashes(mw, CONFIGS) == configuration, "Configuration differs")
 		verify_vendor(mw / "vendor", new_lock, dev)
+		if retain:
+			for lang in LANGS:
+				require(twice(lang, "verify-retained") == targets[lang], "Retained target evidence changed: " + lang)
 
 	if completed:
 		verify_completed()
