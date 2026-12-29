@@ -324,6 +324,20 @@ class InspectionTests(unittest.TestCase):
 		self.assertEqual(health()["status"], "healthy")
 
 
+	def test_stable_binding_uses_state_not_historical_database(self):
+		launcher = {"reviewed_installation_matches": lambda *args: False,
+			"reviewed_database_matches": lambda review, row, state: row["stable"] == state["relation_binding"],
+			"relation_binding_matches": lambda state, row: row["stable"] == state["relation_binding"],
+			"shared_review_matches": lambda *args: True}
+		review = {"database_sha256": "old"}
+		event = {"database_sha256": "current", "ready": True, "stable": {"format": "relation-binding-v1"}}
+		state = {"relation_binding": event["stable"]}
+		M["check_installation"](launcher, review, None, event, state)
+		with self.assertRaises(RuntimeError):
+			M["check_installation"](launcher, review, None, event)
+		with self.assertRaises(RuntimeError):
+			M["check_installation"](launcher, review, None, event | {"stable": {}}, state)
+
 	def test_health_command_sanitizes_unexpected_installation_error(self):
 		with (patch.dict(M["D"], {"PRODUCTION": self.root}), patch.object(
 			runpy, "run_path", side_effect=SyntaxError("private path")),
