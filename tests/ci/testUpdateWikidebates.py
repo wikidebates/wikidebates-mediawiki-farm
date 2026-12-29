@@ -441,6 +441,66 @@ class CommandPolicy(unittest.TestCase):
 		with self.assertRaises(RuntimeError):
 			check(record | {"target": target | {"fr": target["fr"] | {"runtime_parts": {"native_config_sha256": "different"}}}})
 
+	def test_relation_migration_requires_exact_scope_and_independent_evidence(self):
+		core = M["CORE"]
+		farm = [(core, "160000", "160000"), ("maintenance/updateWikidebates.py", "100644", "100644"),
+			("maintenance/inspectGraphRelease.py", "100644", "100644")]
+		delta = [("maintenance/runArgumentGraphCampaign.py", "100644", "100644"),
+			("src/ArgumentGraph/GraphInstallation.php", "100644", "100644")]
+		gate = M["migration_release_scope"]
+		self.assertTrue(gate(farm, delta, {core}))
+		self.assertFalse(gate(farm, delta, {core, "extensions/Other"}))
+		self.assertFalse(gate(farm + [("LocalSettings.php", "100644", "100644")], delta, {core}))
+		self.assertFalse(gate(farm, delta + [("sql/mysql/tables.sql", "100644", "100644")], {core}))
+		self.assertFalse(gate(farm, delta + [("src/Other.php", "100644", "100644")], {core}))
+		launcher = {"shared_review_matches": lambda *args: True,
+			"legacy_migration_matches": lambda review, row: row["legacy"],
+			"relation_binding_matches": lambda state, row: state["relation_binding"]["capture_sha256"] ==
+				row["capture"]["relation_metadata_sha256"] and row["stable"]}
+		row = {"ready": True, "legacy": True, "stable": True, "relation_owner_sha256": "1" * 64,
+			"relation_schema_sha256": {name: "2" * 64 for name in ("wk_argument_graph_change",
+				"wk_argument_graph_edge", "wk_argument_graph_page")},
+			"capture": {"relation_metadata_sha256": "3" * 64}, "relation_continuity_sha256": "4" * 64,
+			"relation_epoch": 10}
+		check = M["migration_witness"]
+		binding = check(launcher, {}, None, row)
+		self.assertEqual(binding["epoch_floor"], 10)
+		with self.assertRaises(RuntimeError):
+			check(launcher, {}, None, row | {"legacy": False})
+		with self.assertRaises(RuntimeError):
+			check(launcher, {}, None, row | {"stable": False}, {"relation_binding": binding})
+		self.assertEqual(check(launcher, {}, None, row | {"legacy": False}, {"relation_binding": binding}), binding)
+
+	def test_binding_migration_approval_is_exact_and_bilingual(self):
+		transition = M["T"]
+		old = {lang: {"database_sha256": lang, "schema_sha256": {"schema": "same"}} for lang in M["LANGS"]}
+		runtime = {lang: {"runtime_parts": {"native_config_sha256": "same"}} for lang in M["LANGS"]}
+		relation = {lang: {"database_sha256": "current-" + lang, "schema_sha256": old[lang]["schema_sha256"],
+			"relation_only_maintenance": True, "configured_review_descriptor_sha256": transition["digest"](old[lang])}
+			for lang in M["LANGS"]}
+		bindings = {lang: {"format": "relation-binding-v1", "owner_sha256": "1" * 64,
+			"schema_sha256": {name: "2" * 64 for name in ("wk_argument_graph_change",
+				"wk_argument_graph_edge", "wk_argument_graph_page")}, "capture_sha256": "3" * 64,
+			"continuity_sha256": "4" * 64, "epoch_floor": 10} for lang in M["LANGS"]}
+		endpoints = {"from": {"farm": "a" * 40, "core": "b" * 40}, "to": {"farm": "c" * 40, "core": "d" * 40}}
+		record = {"configuration": {}, "dev": False, "prepared_vendor": None, "before": runtime,
+			"target": runtime, "reviews": {}, "operator": "explicit-exact-command:" + endpoints["to"]["farm"],
+			"relation": {"before": relation, "target": relation}, "bindings": bindings, "migration": "11.8.9-MariaDB"}
+		def check(value, states=None):
+			M["validate_retained_evidence"](transition, {}, M["retained_manifest"](transition, endpoints, old, value),
+				old, value, states)
+		check(record)
+		check(record, {"fr": {"relation_binding": bindings["fr"]}})
+		with self.assertRaises(RuntimeError):
+			check(record, {"fr": {"relation_binding": bindings["fr"] | {"epoch_floor": 11}}})
+		with self.assertRaises(RuntimeError):
+			check(record | {"operator": "ordinary-command:" + endpoints["to"]["farm"]})
+		with self.assertRaises(RuntimeError):
+			check(record | {"bindings": {"en": bindings["en"]}})
+		with self.assertRaises(RuntimeError):
+			check(record | {"relation": {"before": relation, "target": relation | {"fr": relation["fr"] |
+				{"database_sha256": "other"}}}})
+
 	def test_native_launcher_delta_requires_separate_exact_cli_release(self):
 		farm = [(M["CORE"], "160000", "160000")]
 		core = [("maintenance/runArgumentGraphCampaign.py", "100644", "100644"),
@@ -494,10 +554,10 @@ class CommandPolicy(unittest.TestCase):
 				(runs / name).mkdir()
 			reviews = {lang: {"database_sha256": lang} for lang in M["LANGS"]}
 			paths = {lang: state / lang for lang in M["LANGS"]}
-			def sample(folder, load, reviews, paths, launcher, since):
+			def sample(folder, load, reviews, paths, launcher, since, states):
 				stamp = datetime.datetime.strptime(folder.name[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
 				return {"started": stamp, "expiry": {lang: stamp + 300 for lang in M["LANGS"]}}
-			with patch.dict(M["I"], {"renewal_sample": sample, "read_event": lambda *args: {},
+			with patch.dict(M["T"], {"private_read": lambda *args: {}}), patch.dict(M["I"], {"renewal_sample": sample, "read_event": lambda *args: {},
 				"check_installation": lambda *args: None}):
 				self.assertEqual(len(M["recent_renewals"](state, None, reviews, paths, {}, now)), 3)
 				with patch.dict(M["I"], {"check_installation": lambda *args: (_ for _ in ()).throw(RuntimeError("schema"))}):
