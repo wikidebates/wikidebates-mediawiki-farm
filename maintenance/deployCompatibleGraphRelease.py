@@ -494,6 +494,7 @@ def main():
 	if args.review_plan:
 		approval_path = args.review_plan.expanduser().absolute()
 		manifest = transition["validate_manifest"](transition["private_read"](approval_path, load))
+		require(not transition["retains_review"](manifest), "Retained review requires the staged updater")
 		bootstrap = transition["revocation_only_predecessor"](manifest)
 		progress = transition["load_progress"](state, manifest, load)
 		if progress is None and actual == manifest["to"]:

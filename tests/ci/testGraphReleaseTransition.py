@@ -61,7 +61,7 @@ class TransitionTests(unittest.TestCase):
 		self.calls.append("stage")
 		self.assertEqual(self.pair, self.manifest["from"])
 		self.assertEqual(self.active, self.old)
-		self.intent = not T["revocation_only_predecessor"](self.manifest)
+		self.intent = not (T["revocation_only_predecessor"](self.manifest) or T["retains_review"](self.manifest))
 		if self.failed == "stage":
 			raise RuntimeError("stage interrupted")
 
@@ -85,6 +85,10 @@ class TransitionTests(unittest.TestCase):
 			self.assertEqual(self.pair, self.manifest["to"])
 			self.assertEqual(self.active, self.old)
 			self.intent = True
+		if T["retains_review"](self.manifest):
+			self.assertFalse(self.intent)
+			self.assertEqual(self.active, self.old)
+			return
 		self.assertTrue(self.intent)
 		self.active["en"] = self.new["en"]
 		if self.failed == "select":
@@ -132,6 +136,53 @@ class TransitionTests(unittest.TestCase):
 		self.coordinate()
 		self.assertEqual(self.calls, ["stage", "revoke-predecessor", "checkout", "select", "accept", "verify"])
 		self.assert_complete()
+
+	def retained(self):
+		self.new = self.old.copy()
+		self.manifest = T["validate_manifest"](self.manifest | {
+			"version": 4, "next": self.manifest["old"], "evidence": "a" * 64})
+
+	def test_retained_manifest_never_accepts_rotation_or_native_handoff(self):
+		self.retained()
+		for bad in (self.manifest | {"evidence": "bad"},
+			self.manifest | {"next": {"fr": "b" * 64, "en": self.manifest["old"]["en"]}},
+			{key: value for key, value in self.manifest.items() if key != "evidence"},
+			{key: value for key, value in (self.manifest | {"version": 1}).items() if key != "evidence"}):
+			with self.assertRaises(RuntimeError):
+				T["validate_manifest"](bad)
+		with self.assertRaises(RuntimeError):
+			T["expected_intent"](self.manifest, {}, self.paths, self.new)
+		record = {"phase": "revoked"}
+		T["validate_native_progress"](self.manifest, record, self.active, None, self.paths, self.new)
+		with self.assertRaises(RuntimeError):
+			T["validate_native_progress"](self.manifest, record, self.active, {}, self.paths, self.new)
+		with self.assertRaises(RuntimeError):
+			T["validate_native_progress"](self.manifest, record,
+				self.active | {"en": {"review": "different"}}, None, self.paths, self.new)
+
+	def test_retained_release_resumes_without_handoff_or_descriptor_replacement(self):
+		self.retained()
+		self.failed = "checkout"
+		with self.assertRaises(RuntimeError):
+			self.coordinate()
+		record = self.progress()
+		self.assertEqual(record["phase"], "revoked")
+		self.verify_hold(record["hold_id"])
+		self.assertFalse(self.intent)
+		self.assertEqual(self.active, self.old)
+		self.failed = "http"
+		with self.assertRaises(RuntimeError):
+			self.coordinate()
+		self.assertEqual(self.progress()["phase"], "selected")
+		self.verify_hold(record["hold_id"])
+		self.assertEqual(self.active, self.old)
+		self.assertFalse(self.intent)
+		self.assertFalse(self.sealed)
+		self.failed = None
+		self.coordinate()
+		self.assert_complete()
+		self.assertEqual(T["load_completed"](self.state, self.manifest, load)["hold_id"], record["hold_id"])
+
 
 	def test_bootstrap_requires_explicit_manifest_and_resumes_after_checkout(self):
 		self.manifest = T["validate_manifest"](self.manifest | {"version": 2, "predecessor": "revocation-only"})

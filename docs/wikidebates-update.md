@@ -15,10 +15,12 @@ précise. Sans cible, main est figé au début de la commande. Aucun
 `git pull`, `composer update` ou `git submodule update --remote` additionnel.
 Le mode normal vaut approbation explicite de la cible fusionnée compatible,
 sans lecture du terminal ni saisie du SHA. `--interactive` conserve la
-confirmation historique. Si les observations FR/EN ne correspondent plus
-au contrat de maintenance approuvé, la commande s'arrête avant le hold :
-examiner le diff et la CI, puis utiliser `--yes` pour approuver explicitement
-l'instantané fusionné figé au début de la commande. `--target SHA` reste
+confirmation historique. Avec le protocole relationnel Core installé, un
+changement de digest runtime historique ne demande pas de recertification.
+Les observations FR/EN doivent cependant démontrer le même contrat relationnel
+réel ; une preuve manquante ou différente arrête la commande avant le hold.
+Sur un ancien Core sans protocole, la recertification runtime explicite
+reste possible après revue du diff et de la CI via `--yes`. `--target SHA` reste
 facultatif si l'on souhaite imposer précisément la version revue. Les migrations
 non admises restent refusées même avec `--yes`.
 
@@ -33,9 +35,10 @@ producteur restent une opération distincte, après validation explicite.
 Un ancien lanceur qui ne connaît pas cette admission ne doit pas être
 contourné avec `--yes` : utiliser d'abord un lanceur approuvé qui la contient.
 
-Une livraison Farm/Core strictement statique réutilise le coordinateur
-compatible existant : seuls les chemins explicitement admis par la politique
-statique existante et, le cas échéant, l'unique gitlink Core sont concernés.
+Sur un ancien Core sans protocole relationnel, une livraison Farm/Core
+strictement statique réutilise le coordinateur compatible existant. Une fois
+le protocole installé, les livraisons ordinaires suivent le même parcours
+staging/reprise, sans exception historique de chemin ou de SHA.
 Une interruption entre le checkout Farm et Core est reprise uniquement pour
 les deux extrémités exactes enregistrées. Une livraison avec PHP, autres
 gitlinks ou Composer est
@@ -57,20 +60,41 @@ ce n'est pas une sandbox pour du PHP non fiable.
 
 Examiner le diff exact et les résultats CI (et la validation du vrai
 Minerva privé si applicable) avant toute approbation exceptionnelle. Le lancement ordinaire est lui-même
-l'accord opérateur pour un contrat compatible. Le programme construit
-alors les descripteurs à partir de cette approbation explicite, du diff
-identifié et des observations, jamais d'un runtime simplement constaté.
+l'accord opérateur pour un contrat compatible. Si les deux observations
+cibles satisfont encore les contrats approuvés, les deux descripteurs actifs
+sont conservés à l'identique : aucun handoff natif ni nouveau descripteur.
+Le manifeste de conservation lie les empreintes des descripteurs, les deux
+paires Git et les preuves de préparation. Le parcours relationnel exige
+les mêmes bases, schémas, captures vérifiées et sources/empreintes de revue
+FR/EN avant, en staging et après checkout. Les observations complètes du
+runtime restent des preuves de stabilité et de portabilité du candidat,
+et la sémantique native doit rester inchangée ; elles ne servent plus à
+imposer l'égalité au digest historique de maintenance. Aucun descripteur
+n'est fabriqué en cas de preuve relationnelle insuffisante. La voie de
+recertification/handoff historique reste réservée aux contrats anciens
+ou transitions indépendamment approuvées.
 Il enregistre les preuves, le runner figé et le plan avant le hold.
 La préparation, les téléchargements et l'approbation ont lieu sous le
 verrou partagé : le cron ordinaire peut continuer. Le verrou exclusif n'est
 pris que pour la reprise du plan figé, sa revalidation et son application.
 Les certificats ne sont révoqués qu'après ce point. Le coordinateur
-natif effectue la transition, avec checkout fast-forward, mise à jour des
-pins exacts, vérification des dépendances et comparaison du runtime
-installé à la cible approuvée. Les six panneaux dynamiques et les six
+de livraison effectue la transition, avec checkout fast-forward, mise à jour
+des pins exacts, vérification des dépendances et comparaison du runtime
+installé à la cible approuvée. Pour une conservation, le même journal et le
+même hold exigent les revues FR/EN inchangées, l'absence de handoff et les
+observations exactes avant révocation et après checkout ; une interruption
+conserve le hold. La conservation ne dispense d'aucune validation
+SQL/HTTP. Le lanceur Core reçoit `--retain-review` uniquement sous le hold
+exact, avec absence d'intent/handoff, deux preuves relationnelles positives
+et attestation effective de maintenance des relations. Les six panneaux dynamiques et les six
 versions HTTP sont contrôlés, puis le hold est libéré. La surveillance du cron n'est plus bloquante après acceptation. Un diagnostic
 facultatif examine uniquement les reçus privés des 450 dernières secondes,
 compatibles avec les deux descripteurs actifs, bases, schémas et captures.
+Le diagnostic accepte soit la preuve runtime historique, soit une vraie
+preuve relationnelle et l'événement de maintenance correspondant (même
+capture, zéro pending, certificat publié). Les reçus sous hold ou handoff
+ne sont pas des renouvellements ordinaires. L'indicateur de preflight
+`relation` signifie cette forme de preuve, pas un digest runtime artificiel.
 Il ne certifie ni l'origine cron ni l'état SQL présent. Il ne remplace jamais
 les contrôles SQL/HTTP du déploiement. `--verify-cron` observe à la demande
 trois nouveaux renouvellements, sans installer. `--no-cron-check` désactive
@@ -90,8 +114,12 @@ et les contrôles, sans modifier la configuration Git permanente. Les protection
 GitHub ne sont pas modifiées.
 
 Limites intentionnelles : pas de migration SQL, changement de configuration
-locale, changement du lanceur natif/protocole de verrou, ajout/suppression
-de gitlink ou changement de gitlink imbriqué. Le filtre de chemins SQL ne
+locale, changement du protocole de verrou, ajout/suppression
+de gitlink ou changement de gitlink imbriqué. Une modification du lanceur
+natif exige une livraison séparée, limitée au seul gitlink Core et au
+lanceur CLI/tests/docs, une cible fusionnée exacte explicitement revue et
+le protocole relationnel supporté par le candidat. Les changements
+d'application mélangés à ce protocole sont refusés. Le filtre de chemins SQL ne
 prouve pas l'absence de migration implicite : la revue reste obligatoire.
 Une cible qui dépend d'un chemin de staging ou de fichiers locaux non
 versionnés supplémentaires est refusée avant la révocation. Les transitions

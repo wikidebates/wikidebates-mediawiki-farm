@@ -382,6 +382,82 @@ class CommandPolicy(unittest.TestCase):
 		self.assertEqual(M["release_class"](launcher, reviews, reviews | {"en": {"compat": "other"}}),
 			"GRAPH_RECERTIFICATION")
 
+	def test_retained_evidence_is_bound_and_requires_bilingual_compatibility(self):
+		transition = runpy.run_path(str(Path(__file__).resolve().parents[2] / "maintenance/GraphReleaseTransition.py"))
+		launcher = {"reviewed_runtime_matches": lambda review, observation: review["compat"] == observation["compat"]}
+		old = {lang: {"compat": lang} for lang in M["LANGS"]}
+		before = {lang: {"compat": lang, "runtime_parts": {"native_config_sha256": "same"},
+			"runtime_sha256": "old"} for lang in M["LANGS"]}
+		targets = {lang: before[lang] | {"runtime_sha256": "new"} for lang in M["LANGS"]}
+		endpoints = {"from": {"farm": "a" * 40, "core": "b" * 40},
+			"to": {"farm": "c" * 40, "core": "d" * 40}}
+		record = {"configuration": {}, "dev": False, "prepared_vendor": None, "before": before,
+			"target": targets, "reviews": {}, "operator": "ordinary-command:" + endpoints["to"]["farm"]}
+		manifest = M["retained_manifest"](transition, endpoints, old, record)
+		check = M["validate_retained_evidence"]
+		check(transition, launcher, manifest, old, record)
+		self.assertEqual(manifest["old"], manifest["next"])
+		for changed in (record | {"dev": True}, record | {"prepared_vendor": "foreign"},
+			record | {"operator": "interactive:" + "e" * 40},
+			record | {"target": targets | {"en": targets["en"] | {"compat": "different"}}},
+			record | {"target": targets | {"fr": targets["fr"] | {"runtime_parts": {"native_config_sha256": "different"}}}}):
+			with self.assertRaises(RuntimeError):
+				check(transition, launcher, manifest, old, changed)
+		# Even a newly hashed record cannot authorize drift, foreign approval, or native semantics.
+		for changed in (record | {"operator": "ordinary-command:" + "e" * 40},
+			record | {"target": targets | {"en": targets["en"] | {"compat": "different"}}},
+			record | {"target": targets | {"fr": targets["fr"] | {"runtime_parts": {"native_config_sha256": "different"}}}}):
+			with self.assertRaises(RuntimeError):
+				check(transition, launcher, M["retained_manifest"](transition, endpoints, old, changed), old, changed)
+
+
+	def test_retained_relations_require_both_same_proven_installations_not_runtime(self):
+		transition = runpy.run_path(str(Path(__file__).resolve().parents[2] / "maintenance/GraphReleaseTransition.py"))
+		launcher = {"reviewed_runtime_matches": lambda *args: False}
+		old = {lang: {"database_sha256": lang, "schema_sha256": {"schema": "same"}} for lang in M["LANGS"]}
+		before = {lang: {"runtime_parts": {"native_config_sha256": "same"}, "runtime_sha256": "old"}
+			for lang in M["LANGS"]}
+		target = {lang: before[lang] | {"runtime_sha256": "different"} for lang in M["LANGS"]}
+		relation = {lang: old[lang] | {"relation_only_maintenance": True,
+			"configured_review_descriptor_sha256": transition["digest"](old[lang]),
+			"configured_review_source_sha256": "a" * 64, "capture_sha256": "b" * 64} for lang in M["LANGS"]}
+		endpoints = {"from": {"farm": "a" * 40, "core": "b" * 40},
+			"to": {"farm": "c" * 40, "core": "d" * 40}}
+		record = {"configuration": {}, "dev": False, "prepared_vendor": None, "before": before,
+			"target": target, "reviews": {}, "operator": "ordinary-command:" + endpoints["to"]["farm"],
+			"relation": {"before": relation, "target": relation}}
+		validate = M["validate_retained_evidence"]
+		def check(value):
+			validate(transition, launcher, M["retained_manifest"](transition, endpoints, old, value), old, value)
+		check(record)
+		for bad in ({"relation_only_maintenance": False}, {"database_sha256": "foreign"},
+			{"schema_sha256": {}}, {"configured_review_descriptor_sha256": "f" * 64}):
+			mixed = relation | {"en": relation["en"] | bad}
+			with self.assertRaises(RuntimeError):
+				check(record | {"relation": {"before": mixed, "target": mixed}})
+		with self.assertRaises(RuntimeError):
+			check(record | {"relation": {"before": relation,
+				"target": relation | {"fr": relation["fr"] | {"capture_sha256": "f" * 64}}}})
+		with self.assertRaises(RuntimeError):
+			check(record | {"target": target | {"fr": target["fr"] | {"runtime_parts": {"native_config_sha256": "different"}}}})
+
+	def test_native_launcher_delta_requires_separate_exact_cli_release(self):
+		farm = [(M["CORE"], "160000", "160000")]
+		core = [("maintenance/runArgumentGraphCampaign.py", "100644", "100644"),
+			("tests/argumentGraphLauncher.py", "100644", "100644")]
+		old, new = ("100644", "a" * 40), ("100644", "b" * 40)
+		gate = M["reviewed_launcher_delta"]
+		self.assertTrue(gate(farm, core, old, new, exact_review=True))
+		self.assertFalse(gate(farm, core, old, new, exact_review=False))
+		self.assertFalse(gate(farm, core, old, old, exact_review=True))
+		self.assertFalse(gate(farm + [("LocalSettingsHooks.php", "100644", "100644")], core, old, new, exact_review=True))
+		self.assertFalse(gate(farm, core + [("src/X.php", "100644", "100644")], old, new, exact_review=True))
+		self.assertFalse(gate(farm, core, old, ("120000", "b" * 40), exact_review=True))
+		self.assertFalse(M["retained_protocol"]({"RETAINED_REVIEW_PROTOCOL": 1}))
+		self.assertTrue(M["retained_protocol"]({"RETAINED_REVIEW_PROTOCOL": 1,
+			"reviewed_relation_matches": lambda *args: False, "relation_maintenance_matches": lambda *args: False}))
+
+
 	def test_checkout_verification_keeps_required_files_and_dirty_checks(self):
 		with tempfile.TemporaryDirectory() as temp:
 			root = Path(temp)
