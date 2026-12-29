@@ -656,7 +656,22 @@ def main():
 		print("CHANGED_COMPONENT=" + path + " " + json.dumps([p for p, _, _ in changes]), flush=True)
 		return changes
 
+	# Detect the narrow reviewed capture repair only after verifying the
+	# changed component and exact immutable delta. Other deployments retain
+	# their original admission, handoff and approval rules.
+	capture_repair = False
+	if changed_pins == {CORE}:
+		admit_component(CORE)
+		capture_repair = D["capture_repair_release"](farm_raw, raw_delta(core, old_core, new_core))
+	if capture_repair:
+		require(resume or (args.target == target and (args.rehearse or args.approval in ("yes", "interactive"))),
+			"Capture repair requires an explicit exact reviewed target")
+		strict_neutral = True
+		L["reviewed_installation_matches"] = D["capture_repair_validator"](git, core, new_core)
+
 	def is_static():
+		if capture_repair:
+			return True
 		if reconcile_hook:
 			return False
 		if changed_pins == {CORE} and not D["unreviewed"](farm_delta, farm=True, raw=farm_raw):
@@ -704,11 +719,11 @@ def main():
 	launcher_path = "maintenance/runArgumentGraphCampaign.py"
 	old_launcher = tree(core, old_core).get(launcher_path)
 	new_launcher = tree(core, new_core).get(launcher_path)
-	require(launcher_transition_allowed(old_core, new_core, old_launcher, new_launcher,
+	require(capture_repair or launcher_transition_allowed(old_core, new_core, old_launcher, new_launcher,
 		exact_review=resume or (args.target == target and (args.rehearse or args.approval in ("yes", "interactive"))),
 		only_core=changed_pins == {CORE}), "Deploy native launcher changes separately")
 	if old_launcher != new_launcher:
-		print("NATIVE_LAUNCHER_TRANSITION=REVIEWED_CORE_557", flush=True)
+		print("NATIVE_LAUNCHER_TRANSITION=" + ("REVIEWED_TOUCH_CAPTURE" if capture_repair else "REVIEWED_CORE_557"), flush=True)
 
 	def collisions():
 		if head() == old_ref:
@@ -874,6 +889,9 @@ def main():
 				if before[lang]["runtime_parts"][k] != targets[lang]["runtime_parts"][k]],
 				"candidate_compatibility": targets[lang]["maintenance_compatibility_sha256"]}), flush=True)
 		verify_candidate(stage)
+		if capture_repair:
+			require(D["neutral_release_observations"](old, before, targets),
+				"Capture repair must preserve both exact reviewed runtimes; no handoff or checkout")
 		if args.rehearse:
 			if old_ref == target:
 				require(all(before[lang] == targets[lang] for lang in LANGS), "Staged predecessor does not reproduce live runtime")
