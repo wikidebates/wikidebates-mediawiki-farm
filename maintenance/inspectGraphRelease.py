@@ -119,6 +119,22 @@ def check_installation(launcher, review, path, event):
 	require(launcher["shared_review_matches"](path, review, event), "Shared descriptor differs")
 
 
+def relation_witness(launcher, review, path, event):
+	"""Read-only proof of the same installed relation contract, not a runtime digest."""
+	require(event.get("relation_only_maintenance") is True, "Relation-only preflight unavailable")
+	check_installation(launcher, review, path, event)
+	return {key: event[key] for key in ("database_sha256", "configured_review_source_sha256",
+		"configured_review_descriptor_sha256", "relation_only_maintenance")} | {
+		"schema_sha256": event["reviewed_installation"]["schema_sha256"],
+		"capture_sha256": event["reviewed_installation"]["capture_sha256"]}
+
+
+def relation_maintenance_matches(preflight, event):
+	return (event.get("relation_only_maintenance") is True and event.get("reviewed_maintenance") is True and
+		event.get("previous_scan_complete") is True and
+		event.get("metadata_sha256") == preflight["reviewed_installation"]["capture_sha256"])
+
+
 WAKEUP_EXCLUSION_VERSION = 1
 
 def acquire_wakeup_exclusion(state):
@@ -153,7 +169,7 @@ def renewal_sample(folder, load, reviews, paths, launcher, since):
 		return None
 	summary = T["private_read"](summary_path, load)
 	if summary.get("mode") != "maintain-reviewed" or summary.get("status") != "complete" or any(
-		key.startswith("handoff") for key in summary):
+		key.startswith("handoff") or key == "deployment_hold" for key in summary):
 		return None
 	wikis = summary.get("wikis", {})
 	if set(wikis) != set(LANGUAGES):
@@ -164,8 +180,15 @@ def renewal_sample(folder, load, reviews, paths, launcher, since):
 			return None
 		preflight = read_event(folder / (lang + "-preflight.jsonl"), "preflight")
 		if preflight.get("ready") is not True or preflight.get("database_sha256") != reviews[lang]["database_sha256"] or \
-			not launcher["reviewed_runtime_matches"](reviews[lang], preflight) or \
 			not launcher["shared_review_matches"](paths[lang], reviews[lang], preflight):
+			return None
+		if preflight.get("relation_only_maintenance") is True:
+			if not launcher["reviewed_installation_matches"](reviews[lang], preflight):
+				return None
+			relation = read_event(folder / (lang + "-maintain-reviewed.jsonl"), "reconciliation-start")
+			if not relation_maintenance_matches(preflight, relation):
+				return None
+		elif not launcher["reviewed_runtime_matches"](reviews[lang], preflight):
 			return None
 		event = read_event(folder / (lang + "-maintain-reviewed.jsonl"), "maintained")
 		seal = event.get("reviewed_maintenance_checkpoint", {})
@@ -216,9 +239,13 @@ def preflight_flags(folder, reviews, paths, launcher):
 				"ready": row.get("ready") is True,
 				"database": row.get("database_sha256") == review["database_sha256"],
 				"installation": bool(launcher["reviewed_installation_matches"](review, row)),
-				"runtime": bool(launcher["reviewed_runtime_matches"](review, row)),
 				"shared_review": bool(launcher["shared_review_matches"](paths[lang], review, row)),
 			}
+			if row.get("relation_only_maintenance") is True:
+				result[lang]["relation"] = bool(result[lang]["ready"] and result[lang]["database"] and
+					result[lang]["installation"] and result[lang]["shared_review"])
+			else:
+				result[lang]["runtime"] = bool(launcher["reviewed_runtime_matches"](review, row))
 		except (OSError, RuntimeError, ValueError, KeyError, TypeError):
 			result[lang] = None
 	return result

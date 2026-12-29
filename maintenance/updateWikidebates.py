@@ -228,6 +228,26 @@ def launcher_transition_allowed(old_core, new_core, old_blob, new_blob, *, exact
 	)
 
 
+def reviewed_launcher_delta(farm_delta, core_delta, old_blob, new_blob, *, exact_review):
+	"""Separate, exact CLI-only native launcher release; no mixed application delivery.
+
+	The staged target must additionally implement the retained protocol.
+	Neither an unknown mode nor an unrelated PHP change qualifies.
+	"""
+	return (exact_review and farm_delta == [(CORE, "160000", "160000")] and
+		old_blob is not None and new_blob is not None and old_blob != new_blob and
+		old_blob[0] == new_blob[0] == "100644" and
+		("maintenance/runArgumentGraphCampaign.py", "100644", "100644") in core_delta and
+		all(old == new == "100644" and (path == "maintenance/runArgumentGraphCampaign.py" or
+			path.startswith("tests/") or path.startswith("docs/")) for path, old, new in core_delta))
+
+
+def retained_protocol(launcher):
+	return (launcher.get("RETAINED_REVIEW_PROTOCOL") == 1 and
+		callable(launcher.get("reviewed_relation_matches")) and
+		callable(launcher.get("relation_maintenance_matches")))
+
+
 def version(raw):
 	m = re.search(rb"define\(\s*'MW_VERSION',\s*'(1\.43\.[0-9]+)'\s*\);", raw)
 	require(m is not None, "Only stable MediaWiki 1.43.x is supported")
@@ -335,7 +355,8 @@ def retained_manifest(transition, endpoints, old, record):
 
 
 def validate_retained_evidence(transition, launcher, manifest, old, record):
-	require(set(record) == {"configuration", "dev", "prepared_vendor", "before", "target", "reviews", "operator"} and
+	fields = {"configuration", "dev", "prepared_vendor", "before", "target", "reviews", "operator"}
+	require(set(record) in (fields, fields | {"relation"}) and
 		record["reviews"] == {} and transition["digest"](record) == manifest["evidence"],
 		"Recorded retained review evidence changed")
 	require(record["operator"] in ("ordinary-command:" + manifest["to"]["farm"],
@@ -343,9 +364,21 @@ def validate_retained_evidence(transition, launcher, manifest, old, record):
 	for lang in LANGS:
 		require(transition["digest"](old[lang]) == manifest["old"][lang] == manifest["next"][lang],
 			"Recorded retained review changed: " + lang)
-		for key in ("before", "target"):
-			require(launcher["reviewed_runtime_matches"](old[lang], record[key][lang]),
-				"Retained runtime compatibility differs: " + lang)
+		if "relation" in record:
+			relation = record["relation"]
+			require(set(relation) == {"before", "target"} and set(relation["before"]) == set(LANGS) and
+				set(relation["target"]) == set(LANGS) and relation["before"][lang] == relation["target"][lang],
+				"Retained relation evidence differs: " + lang)
+			witness = relation["target"][lang]
+			require(witness["relation_only_maintenance"] is True and
+				witness["database_sha256"] == old[lang]["database_sha256"] and
+				witness["schema_sha256"] == old[lang]["schema_sha256"] and
+				witness["configured_review_descriptor_sha256"] == manifest["old"][lang],
+				"Retained relation contract differs: " + lang)
+		else:
+			for key in ("before", "target"):
+				require(launcher["reviewed_runtime_matches"](old[lang], record[key][lang]),
+					"Retained runtime compatibility differs: " + lang)
 		stable_config(record["before"][lang], record["target"][lang])
 
 
@@ -680,8 +713,9 @@ def main():
 	# Detect the narrow reviewed capture repair only after verifying the
 	# changed component and exact immutable delta. Other deployments retain
 	# their original admission, handoff and approval rules.
+	relation_protocol = retained_protocol(L)
 	capture_repair = False
-	if changed_pins == {CORE}:
+	if not relation_protocol and changed_pins == {CORE}:
 		admit_component(CORE)
 		capture_repair = D["capture_repair_release"](farm_raw, raw_delta(core, old_core, new_core))
 	if capture_repair:
@@ -722,7 +756,7 @@ def main():
 		# Reuse the existing narrow Core/Farm static allowlist. Persist the
 		# exact endpoints before release of the shared lock, including the
 		# possible interrupted Farm-first gitlink checkout.
-		if not args.rehearse and not strict_neutral and is_static():
+		if not args.rehearse and not relation_protocol and not strict_neutral and is_static():
 			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
 			approve_release(target, True, interactive=args.approval == "interactive")
 			folder = new_folder()
@@ -740,11 +774,14 @@ def main():
 	launcher_path = "maintenance/runArgumentGraphCampaign.py"
 	old_launcher = tree(core, old_core).get(launcher_path)
 	new_launcher = tree(core, new_core).get(launcher_path)
-	require(capture_repair or launcher_transition_allowed(old_core, new_core, old_launcher, new_launcher,
-		exact_review=resume or (args.target == target and (args.rehearse or args.approval in ("yes", "interactive"))),
-		only_core=changed_pins == {CORE}), "Deploy native launcher changes separately")
+	exact_review = resume or (args.target == target and (args.rehearse or args.approval in ("yes", "interactive")))
+	native_transition = changed_pins == {CORE} and reviewed_launcher_delta(farm_delta, admit_component(CORE),
+		old_launcher, new_launcher, exact_review=exact_review)
+	require(native_transition or capture_repair or launcher_transition_allowed(old_core, new_core, old_launcher, new_launcher,
+		exact_review=exact_review, only_core=changed_pins == {CORE}), "Deploy native launcher changes separately")
 	if old_launcher != new_launcher:
-		print("NATIVE_LAUNCHER_TRANSITION=" + ("REVIEWED_TOUCH_CAPTURE" if capture_repair else "REVIEWED_CORE_557"), flush=True)
+		print("NATIVE_LAUNCHER_TRANSITION=" + ("REVIEWED_RETAINED_PROTOCOL" if native_transition else
+			"REVIEWED_TOUCH_CAPTURE" if capture_repair else "REVIEWED_CORE_557"), flush=True)
 
 	def collisions():
 		if head() == old_ref:
@@ -774,25 +811,27 @@ def main():
 				base.extend(["--" + lang + "-" + key, settings[key]])
 				selectors[lang].extend(["--" + key, settings[key]])
 
-	def observe(lang, label, install=mw, candidate=False):
+	def observe(lang, label, install=mw, candidate=False, relation=False):
 		settings = campaign["binding"]["config"][lang]
 		maint = install / CORE / "maintenance"
 		env = os.environ | {"MW_INSTALL_PATH": str(install), "WD_GRAPH_BASE_SETTINGS": settings["base"],
 			"WD_GRAPH_SERVER": settings.get("server") or ""}
 		cmd = [php, "-d", "opcache.enable_cli=0"]
-		if candidate:
+		if candidate and not relation:
 			cmd += [str(install / "maintenance/run.php"), str(HERE / "ObserveFarmRelease.php")]
 			env["WD_RELEASE_STAGE"] = str(install)
 		else:
 			cmd += [str(maint / "RunArgumentGraphCampaign.php")]
 		cmd += ["--conf", str(maint / "ArgumentGraphSettings.php"), "--language", lang,
 			"--campaign-id", campaign["tokens"][lang], "--mode", "preflight", "--observe-review-installation", *selectors[lang]]
+		if relation:
+			cmd.append("--relation-only-maintenance")
 		raw = run(label + "-" + lang, cmd, cwd=install, env=env, timeout=180)
 		rows = D["structured_events"](raw, "preflight")
 		require(len(rows) == 1, "Missing preflight: " + lang)
 		row = rows[0]
 		I["check_installation"](L, current()[lang], paths[lang], row)
-		if candidate:
+		if candidate and not relation:
 			probe = D["structured_events"](raw, "release-paths")
 			require(len(probe) == 1, "Missing staged hook path evidence")
 			staged_paths_ok(row, probe[0])
@@ -801,6 +840,15 @@ def main():
 	def twice(lang, label, install=mw, candidate=False):
 		return I["stable_pair"](observe(lang, label + "-1", install, candidate),
 			observe(lang, label + "-2", install, candidate))
+
+	def relation_observations(label, install=mw, candidate=False):
+		reviews = current()
+		return {lang: I["relation_witness"](L, reviews[lang], paths[lang],
+			observe(lang, label, install, candidate, relation=True)) for lang in LANGS}
+
+	def verify_target_protocol(install):
+		require(retained_protocol(runpy.run_path(str(install / CORE / launcher_path))),
+			"Exact target does not implement retained relation maintenance")
 
 	def composer_install(dest, ref, lock, dev):
 		for name in LOCK_FILES:
@@ -882,11 +930,14 @@ def main():
 		configuration = file_hashes(mw, CONFIGS)
 		dev = verify_vendor(mw / "vendor", old_lock)
 		old = current()
+		relation = relation_protocol or native_transition
 		before = {}
 		for lang in LANGS:
 			L["validate_review"](old[lang], lang, state, campaign)
 			before[lang] = twice(lang, "before")
-			require(L["reviewed_runtime_matches"](old[lang], before[lang]), "Predecessor review differs: " + lang)
+			if not relation:
+				require(L["reviewed_runtime_matches"](old[lang], before[lang]), "Predecessor review differs: " + lang)
+		relations_before = relation_observations("relation-before") if relation else None
 		folder = new_folder()
 		stage = private(folder / "candidate")
 		print("PREPARING_EXACT_RELEASE=" + str(stage), flush=True)
@@ -902,6 +953,8 @@ def main():
 		require((stage / "vendor").stat().st_dev == (mw / "vendor").stat().st_dev == folder.stat().st_dev,
 			"Staged vendor and backup must be on the production filesystem")
 		verify_candidate(stage)
+		if relation:
+			verify_target_protocol(stage)
 		targets = {}
 		for lang in LANGS:
 			targets[lang] = twice(lang, "candidate", stage, True)
@@ -909,6 +962,10 @@ def main():
 			print(json.dumps({"language": lang, "changed_runtime_parts": [k for k in before[lang]["runtime_parts"]
 				if before[lang]["runtime_parts"][k] != targets[lang]["runtime_parts"][k]],
 				"candidate_compatibility": targets[lang]["maintenance_compatibility_sha256"]}), flush=True)
+		relations_target = relation_observations("relation-candidate", stage, True) if relation else None
+		if relation:
+			require(relations_before == relations_target, "Candidate relation installation or reader contract differs")
+			print("PLAN=RETAINED_RELATIONS", flush=True)
 		verify_candidate(stage)
 		if capture_repair:
 			require(D["neutral_release_observations"](old, before, targets),
@@ -917,14 +974,17 @@ def main():
 			if old_ref == target:
 				require(all(before[lang] == targets[lang] for lang in LANGS), "Staged predecessor does not reproduce live runtime")
 			require(current() == old and file_hashes(mw, CONFIGS) == configuration, "Predecessor changed during rehearsal")
-			save(folder / "rehearsal.json", {"from": old_ref, "to": target, "before": before, "target": targets})
+			rehearsal = {"from": old_ref, "to": target, "before": before, "target": targets}
+			if relation:
+				rehearsal["relation"] = {"before": relations_before, "target": relations_target}
+			save(folder / "rehearsal.json", rehearsal)
 			cleanup_stage(stage)
 			print("REHEARSAL=COMPLETE; no deployment or approval", flush=True)
 			return 0
 		# The additional dispatcher scope is only a candidate until both
 		# live/staged observation pairs and the exact approved runtime agree.
 		# Otherwise use the existing reviewed transition, with no exception.
-		if strict_neutral and is_static() and D["neutral_release_observations"](old, before, targets):
+		if not relation_protocol and not native_transition and strict_neutral and is_static() and D["neutral_release_observations"](old, before, targets):
 			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
 			approve_release(target, True, interactive=args.approval == "interactive")
 			clean()
@@ -944,14 +1004,15 @@ def main():
 			cleanup_stage(stage)
 			print("PREPARATION=COMPLETE", flush=True)
 			return 0
-		classification = release_class(L, old, targets)
-		print("PLAN=" + classification, flush=True)
+		classification = "RETAINED_RELATIONS" if relation else release_class(L, old, targets)
+		if not relation:
+			print("PLAN=" + classification, flush=True)
 		# Ordinary command approval is limited to the already compatible
 		# maintenance contract. A changed contract needs explicit review.
 		print("Review exact code and CI: https://github.com/wikidebates/wikidebates-mediawiki-farm/compare/" +
 			old_ref + "..." + target, flush=True)
 		print("No schema migration will be run. Confirm only after reviewing the diff, component pins and tests.", flush=True)
-		operator = approve_release(target, classification == "COMPATIBLE_APPLICATION",
+		operator = approve_release(target, classification in ("COMPATIBLE_APPLICATION", "RETAINED_RELATIONS"),
 			interactive=args.approval == "interactive", exact_review=args.approval == "yes")
 		clean()
 		collisions()
@@ -964,8 +1025,10 @@ def main():
 		prepared_vendor = vendor_digest(stage / "vendor") if composer_changed else None
 		record = {"configuration": configuration, "dev": dev, "prepared_vendor": prepared_vendor,
 			"before": before, "target": targets, "reviews": {}}
-		if classification == "COMPATIBLE_APPLICATION":
+		if classification in ("COMPATIBLE_APPLICATION", "RETAINED_RELATIONS"):
 			record["operator"] = operator
+			if relation:
+				record["relation"] = {"before": relations_before, "target": relations_target}
 			manifest = retained_manifest(T, {"from": {"farm": old_ref, "core": old_core},
 				"to": {"farm": target, "core": new_core}}, old, record)
 			validate_retained_evidence(T, L, manifest, old, record)
@@ -1010,6 +1073,7 @@ def main():
 	require(manifest["from"] == {"farm": old_ref, "core": old_core} and manifest["to"] == {"farm": target, "core": new_core},
 		"Recorded Git endpoints differ")
 	retain = T["retains_review"](manifest)
+	relation = retain and "relation" in record
 	if retain:
 		validate_retained_evidence(T, L, manifest, old, record)
 	for lang in LANGS:
@@ -1046,6 +1110,11 @@ def main():
 			else:
 				require(L["reviewed_runtime_matches"](old[lang], observe(lang, "revalidate-before-hold")), "Predecessor runtime changed before hold")
 		verify_candidate(stage)
+		if relation:
+			verify_target_protocol(stage)
+			require(relation_observations("relation-revalidate-before") == record["relation"]["before"] and
+				relation_observations("relation-revalidate-candidate", stage, True) == record["relation"]["target"],
+				"Retained relation proof changed before hold")
 		verify_vendor(mw / "vendor", old_lock, dev)
 		if composer_changed:
 			verify_vendor(folder / "vendor-before", old_lock, dev)
@@ -1064,9 +1133,16 @@ def main():
 		command = base + ["--reviewed-checkpoint-seconds", "300", "--confirm", approval, *D["MAINTENANCE_OPTIONS"], *extra]
 		if hold is not None:
 			command += ["--deployment-hold-id", hold]
+			if relation and seal:
+				command += ["--retain-review"]
 		raw = run(label, command)
 		if seal:
 			require(D["published"](raw, int(time.time())), "Both certificates must be published")
+			if relation:
+				rows = D["structured_events"](raw, "reconciliation-start")
+				require(len(rows) == 2 and all(row.get("relation_only_maintenance") is True and
+					row.get("reviewed_maintenance") is True and row.get("previous_scan_complete") is True
+					for row in rows), "Both retained relation renewals must be attested")
 
 	def revoke(label):
 		raw = run(label, base + ["--reviewed-checkpoint-seconds", "0", "--confirm", "revoke-reviewed-graph"])
@@ -1079,6 +1155,9 @@ def main():
 			require(intent() is None, "Retained release cannot have a native handoff")
 			for lang in LANGS:
 				require(twice(lang, "stage-before") == before[lang], "Retained predecessor evidence changed: " + lang)
+			if relation:
+				require(relation_observations("relation-stage-before") == record["relation"]["before"],
+					"Retained predecessor relation changed")
 			return
 		if intent() is None:
 			for lang in LANGS:
@@ -1136,6 +1215,10 @@ def main():
 			require(actual == expected if retain else all(actual[k] == expected[k] for k in keys),
 				"Installed runtime differs from independently reviewed candidate: " + lang)
 			print("TARGET_" + lang.upper() + "=OK", flush=True)
+		if relation:
+			verify_target_protocol(mw)
+			require(relation_observations("relation-installed") == record["relation"]["target"],
+				"Installed relation evidence differs from reviewed candidate")
 		if not retain and current() != new:
 			positive("select-native", "select-reviewed-graph-handoff", ["--select-review-handoff", "forward"], hold)
 		require(current() == new, "Selected review differs")
@@ -1182,6 +1265,13 @@ def main():
 	def accept(hold=None):
 		if retain:
 			verify_completed()
+			# Also revalidate a resumed selected phase before publishing.
+			for lang in LANGS:
+				require(twice(lang, "verify-retained") == targets[lang], "Retained target evidence changed: " + lang)
+			if relation:
+				verify_target_protocol(mw)
+				require(relation_observations("relation-renew-target") == record["relation"]["target"],
+					"Retained target relation changed")
 		positive("renew-target", hold=hold)
 		bad = canaries()
 		if bad:
@@ -1196,9 +1286,6 @@ def main():
 		require(pair() == manifest["to"] and current() == new and intent() is None, "Target handoff incomplete")
 		require(file_hashes(mw, CONFIGS) == configuration, "Configuration differs")
 		verify_vendor(mw / "vendor", new_lock, dev)
-		if retain:
-			for lang in LANGS:
-				require(twice(lang, "verify-retained") == targets[lang], "Retained target evidence changed: " + lang)
 
 	if completed:
 		verify_completed()

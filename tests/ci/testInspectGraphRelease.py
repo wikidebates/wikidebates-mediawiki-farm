@@ -264,6 +264,66 @@ class InspectionTests(unittest.TestCase):
 		observe(stamp + 361)
 		self.assertEqual(sorted(str(p) for p in runs.rglob("*")), before)
 
+	def test_relation_receipt_needs_real_installation_shared_review_and_maintenance(self):
+		runs = self.root / "maintenance-runs"
+		runs.mkdir(mode=0o700)
+		folder = runs / "20261208T215101Z-aabbcc"
+		folder.mkdir(mode=0o700)
+		stamp = datetime.datetime(2026, 12, 8, 21, 51, 1, tzinfo=datetime.timezone.utc).timestamp()
+		reviews = {lang: {"database_sha256": lang} for lang in ("fr", "en")}
+		paths = {lang: self.root / (lang + "-review.json") for lang in reviews}
+		launcher = {"reviewed_installation_matches": lambda review, row: row["installation_match"],
+			"reviewed_runtime_matches": lambda *args: False,
+			"shared_review_matches": lambda path, review, row: row["shared_match"]}
+		def write(name, *rows):
+			path = folder / name
+			path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+			path.chmod(0o600)
+		summary = {"mode": "maintain-reviewed", "status": "complete",
+			"wikis": {lang: {"reviewed_maintenance_checkpoint_status": "checkpoint-written"} for lang in reviews}}
+		write("summary.json", summary)
+		rows = {lang: {"event": "preflight", "ready": True, "database_sha256": lang,
+			"installation_match": True, "shared_match": True, "relation_only_maintenance": True,
+			"reviewed_installation": {"capture_sha256": "a" * 64, "schema_sha256": {"schema": "b" * 64}},
+			"configured_review_source_sha256": "c" * 64, "configured_review_descriptor_sha256": "d" * 64}
+			for lang in reviews}
+		relation = {"event": "reconciliation-start", "relation_only_maintenance": True,
+			"reviewed_maintenance": True, "previous_scan_complete": True, "metadata_sha256": "a" * 64}
+		maintained = {"event": "maintained", "status": "idle", "pending_count_after_observed": 0,
+			"reviewed_maintenance_checkpoint": {"status": "checkpoint-written", "checkpoint_written": True,
+				"potential_valid_until": int(stamp) + 300}}
+		for lang in reviews:
+			write(lang + "-preflight.jsonl", rows[lang])
+			write(lang + "-maintain-reviewed.jsonl", relation, maintained)
+		def health():
+			return M["cron_health"](runs, lambda path: json.loads(path.read_text()), reviews, paths, launcher, stamp + 1)
+		self.assertEqual(health()["status"], "healthy")
+		self.assertEqual(health()["latest_preflight"]["fr"], {"ready": True, "database": True,
+			"installation": True, "shared_review": True, "relation": True})
+		witness = M["relation_witness"](launcher, reviews["fr"], paths["fr"], rows["fr"])
+		self.assertEqual(witness["capture_sha256"], "a" * 64)
+		for bad in ({"ready": False}, {"database_sha256": "foreign"}, {"installation_match": False},
+			{"shared_match": False}, {"relation_only_maintenance": False}):
+			write("fr-preflight.jsonl", rows["fr"] | bad)
+			self.assertEqual(health()["reason"], "no_recent_renewal_evidence")
+			with self.assertRaises(RuntimeError):
+				M["relation_witness"](launcher, reviews["fr"], paths["fr"], rows["fr"] | bad)
+		write("fr-preflight.jsonl", rows["fr"])
+		for bad in ({"metadata_sha256": "f" * 64}, {"previous_scan_complete": False},
+			{"reviewed_maintenance": False}, {"relation_only_maintenance": False}):
+			write("fr-maintain-reviewed.jsonl", relation | bad, maintained)
+			self.assertEqual(health()["reason"], "no_recent_renewal_evidence")
+		write("fr-maintain-reviewed.jsonl", maintained)
+		self.assertEqual(health()["reason"], "no_recent_renewal_evidence")
+		write("fr-maintain-reviewed.jsonl", relation, maintained | {"pending_count_after_observed": 1})
+		self.assertEqual(health()["reason"], "no_recent_renewal_evidence")
+		write("fr-maintain-reviewed.jsonl", relation, maintained)
+		write("summary.json", summary | {"deployment_hold": True})
+		self.assertEqual(health()["reason"], "no_recent_renewal_evidence")
+		write("summary.json", summary)
+		self.assertEqual(health()["status"], "healthy")
+
+
 	def test_health_command_sanitizes_unexpected_installation_error(self):
 		with (patch.dict(M["D"], {"PRODUCTION": self.root}), patch.object(
 			runpy, "run_path", side_effect=SyntaxError("private path")),
