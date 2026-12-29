@@ -275,6 +275,7 @@ def migration_release_scope(farm_delta, core_delta, changed_pins):
 			path.startswith("tests/")) for path, old, new in farm_delta) and
 		all(old == new == "100644" and (path.startswith(("src/ArgumentGraph/", "tests/")) or path in (
 			"src/Reading/ReviewedCacheCoverage.php", "maintenance/ArgumentGraphReviewedMaintenance.php",
+			"maintenance/ArgumentGraphDependencySeal.php",
 			"maintenance/RunArgumentGraphCampaign.php", "maintenance/runArgumentGraphCampaign.py",
 			"maintenance/runArgumentGraphDependencyObservation.py")) for path, old, new in core_delta))
 
