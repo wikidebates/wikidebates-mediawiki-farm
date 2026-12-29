@@ -45,11 +45,13 @@ namespace {
 		}
 		throw new RuntimeException( 'NOT REFUSED: ' . $label );
 	}
+	// The native semantic fence also checks unused templates.
+	define( 'NS_TEMPLATE', 10 );
 	check( PHP_SAPI === 'cli' && PHP_MAJOR_VERSION === 8 && PHP_MINOR_VERSION === 4 &&
 		count( $argv ) === 2, 'PHP 8.4 and exact Core fixture' );
 	$core = realpath( $argv[1] );
 	check( is_string( $core ), 'Core fixture' );
-	foreach ( [ 'GraphStore', 'GraphChangeJournal', 'GraphNavigationReview', 'GraphNavigationCache',
+	foreach ( [ 'GraphStore', 'GraphCandidate', 'GraphChangeJournal', 'GraphNavigationReview', 'GraphNavigationCache',
 		'GraphReadReview', 'GraphScopedNavigationProof', 'GraphDependencyMutationGuard' ] as $class ) {
 		require_once $core . '/src/ArgumentGraph/' . $class . '.php';
 	}
