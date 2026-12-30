@@ -65,6 +65,87 @@ Exemple sur une PR autorisée, une fois les autres validations terminées :
 gh pr merge NUMERO --repo wikidebates/NOM_DU_DEPOT --auto --merge --match-head-commit SHA_REVU
 ```
 
+## Développement sobre et cycle de vie des PR
+
+Cette procédure complète les protections ci-dessus et s'applique aux travaux
+de développement Wikidebates (Core #552, Farm #992). Elle ne remplace ni les
+contrats propres aux composants ni les décisions éditoriales et autorisations
+de publication ou de production.
+
+### Avant de développer ou de reprendre
+
+1. Rechercher par besoin fonctionnel dans les tickets, PR ouvertes **et fermées**,
+   branches, code et docs canoniques des dépôts concernés. Examiner les travaux
+   déjà fusionnés, les preuves réutilisables et, lorsque pertinent, les versions
+   effectivement installées. Un résultat de recherche absent ou une case
+   décochée ne prouve pas l'absence de fonctionnalité ; signaler les accès manquants.
+2. Dans le ticket ou la PR de référence, consigner brièvement les références
+   utiles, l'existant, le delta nécessaire, le responsable et les dépendances.
+   Réutiliser une branche pertinente après vérification de sa tête et de ses
+   usages ; ne pas modifier une branche d'un autre chantier sans coordination.
+   Une PR nouvelle est justifiée seulement par un delta distinct, livrable ou
+   expérimental utile, non couvert par un travail existant.
+3. Démontrer le besoin avant d'ajouter un service, un workflow, un script ou
+   un contrat. Mutualiser les mécanismes communs (CI, verrous, supervision,
+   reçus, reprise, diagnostics) sans élargir ni confondre les droits. Préférer
+   compléter l'infrastructure actuelle. En cas de bénéfice incertain, mesurer
+   au moyen des outils existants ou différer ; ne pas inventer d'indicateurs.
+4. Dimensionner le raisonnement, les appels aux outils et la validation au
+   risque. Lire les résultats avec les identités exactes, grouper les opérations
+   et éviter les campagnes intermédiaires inutiles. Réutiliser un test uniquement
+   si l'arbre/commit, les dépendances, les entrées, l'environnement et la durée
+   de validité pertinents n'ont pas changé. Une preuve locale ou historique
+   ne remplace jamais un check obligatoire ni une recette de production.
+   Les changements transversaux, de sécurité, de données, permission ou
+   déploiement exigent la couverture élargie applicable. Aucun gain de quota,
+   de temps ou d'énergie ne justifie une régression ou un contournement.
+
+### Suivre et décider dans les artefacts existants
+
+Pour une PR humaine, utiliser son modèle existant s'il convient ; compléter
+la description ou le ticket de référence avec les champs utiles suivants,
+sans dupliquer un registre ou imposer ce modèle aux PR générées :
+
+- **Objet / type** : livraison, expérimentation (hypothèse, critère de décision)
+  ou validation seule (TEST ONLY, ne pas fusionner) ; références et delta.
+- **État / responsable / prochaine action** : motif concret du brouillon,
+  dépendance référencée, conditions de sortie et personne ou mécanisme chargé
+  de la prochaine étape. Un report explicite précise son motif et son déclencheur.
+- **Décision** : distinguer approuvé à réaliser, candidat validé en attente
+  d'arbitrage, blocage technique, dépendance, report et autorisation de fusion,
+  de déploiement ou d'activation. Lier la décision du propriétaire, son périmètre,
+  ses éventuelles conditions et les éléments qui restent à faire. Réutiliser une
+  autorisation applicable ; ne pas la déduire d'un test vert ou la généraliser à
+  un autre périmètre. Une décision ultérieure contradictoire prévaut.
+- **Preuves** : tête/base ou arbre exact, contrôles et liens, résultats,
+  limites et dépendances ; distinguer code fusionné, installé et recetté
+  en production, avec les SHA/reçus pertinents. Ne jamais fabriquer une preuve.
+
+Sortir un brouillon livrable lorsque les changements et critères de sortie
+sont satisfaits, la tête est stable, les revues et tests pertinents sont passés
+et les autorisations applicables sont acquises. Appliquer la procédure de
+fusion native protégée ci-dessus ; attendre le coordinateur pour ses candidats.
+Une validation seule est clôturée après conservation des preuves, sans fusion.
+Une expérimentation est clôturée avec sa conclusion ou reprise sous un objectif
+livrable justifié. La fusion n'implique ni installation ni activation.
+
+Après une intégration, rechercher les PR ouvertes qui recouvrent le besoin,
+comparer leurs apports au code canonique (pas seulement titre, chemins, SHA ou
+similarité technique). Distinguer équivalence totale, partielle,
+fonctionnalité distincte et obsolescence. Pour une intégration partielle,
+récupérer les seuls apports utiles avec leurs tests et dépendances. Clôturer
+un doublon seulement après avoir lié la livraison de remplacement, justifié la
+décision et conservé les preuves et branches nécessaires. Ne jamais clôturer
+automatiquement sur un rapprochement heuristique.
+
+En attente de CI, consulter les états de la tête pertinente et examiner les
+échecs ; ne pas relancer un run identique sans cause ou changement. Poursuivre
+les actions indépendantes ; conserver le lien direct, le blocage et la suite
+dans le chantier si l'observation doit attendre. Ne pas réarbitrer une décision
+déjà prise sans nouvel élément. À la fin, consigner les seuls résultats acquis
+et les tâches résiduelles dans les tickets concernés ; les règles permanentes
+restent dans cette politique, non sous forme de cases à cocher éternelles.
+
 ## Sous-modules et reproductibilite
 
 - Le depot de la ferme contient 53 gitlinks enregistres au 23 novembre 2026, dont un sous-module d'outillage Docker facultatif sous `extensions/CrawlerProtection/build`.
