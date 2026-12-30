@@ -187,6 +187,64 @@ def neutral_record_witnesses(record, approval, old_ref, target, reviews, configu
 	return {lang: neutral_runtime_witness(reviews[lang], record["before"][lang]) for lang in LANGUAGES}
 
 
+
+# Narrow repair of the already deployed touch-capture upgrade. Keep the
+# normal static release protocol, including the exact staged live/runtime
+# comparison, private pending record, checkout and HTTP/certificate gates.
+# This is not a general launcher or PHP admission.
+CAPTURE_LAUNCHER = "maintenance/runArgumentGraphCampaign.py"
+CAPTURE_LAUNCHER_OLD = "9f3c3e09a9020ba3604889339585b9ac84625998"
+CAPTURE_LAUNCHER_NEW = "21ae9da94634afd3aea322786ebc801029144e34"
+CAPTURE_TESTS = frozenset(("tests/argumentGraphLauncher.py", "tests/argumentGraphQuarantineCli.php",
+	"tests/argumentGraphQuarantineCliSettings.php", "tests/argumentGraphQuarantineLauncher.py"))
+CAPTURE_FARM_AUX = frozenset(("maintenance/updateWikidebates.py", SCRIPT, "tests/ci/testUpdateWikidebates.py",
+	TEST))
+# #1098 was independently merged after #1100. Its optional anonymous
+# warning hook is the sole already-merged application change in this range.
+FORM_WARNING = "extensions/PageFormsWikidebates/includes/PF_FormPrinter.php"
+FORM_WARNING_OLD = "7b60c47bc34110059a0cfe4ef3c752c0db588923"
+FORM_WARNING_NEW = "ef33b30bde88476fd07d03426deb5fd39f4cd896"
+
+
+def exact_modified_blob(raw, path, old, new):
+	expected = (":100644 100644 " + old + " " + new + " M\0" + path + "\0").encode()
+	fields = raw.split(b"\0")
+	return any(fields[i] + b"\0" + fields[i + 1] + b"\0" == expected
+		for i in range(0, len(fields) - 1, 2))
+
+
+def capture_repair_release(farm_raw, core_raw):
+	"""Only the exact shared guard repair, its tests and delivery adapter."""
+	farm, core = changes(farm_raw), changes(core_raw)
+	if not exact_modified_blob(core_raw, CAPTURE_LAUNCHER, CAPTURE_LAUNCHER_OLD, CAPTURE_LAUNCHER_NEW):
+		return False
+	if any(path != CAPTURE_LAUNCHER and (path not in CAPTURE_TESTS or old != new or new != "100644")
+		for path, old, new in core):
+		return False
+	if not (CORE, "160000", "160000") in farm:
+		return False
+	for path, old, new in farm:
+		if path == CORE and old == new == "160000":
+			continue
+		if path == FORM_WARNING and exact_modified_blob(farm_raw, path, FORM_WARNING_OLD, FORM_WARNING_NEW):
+			continue
+		if path not in CAPTURE_FARM_AUX or old != new or new != "100644":
+			return False
+	return True
+
+
+def capture_repair_validator(git, core, target):
+	"""Read the exact reviewed candidate guard, never run its CLI off-checkout."""
+	raw = git(core, "show", target + ":" + CAPTURE_LAUNCHER)
+	require(hashlib.sha1(("blob %d\0" % len(raw)).encode() + raw).hexdigest() == CAPTURE_LAUNCHER_NEW,
+		"Capture repair validator differs from the reviewed Git blob")
+	with tempfile.TemporaryDirectory(prefix="wd-capture-proof-") as directory:
+		path = Path(directory) / "runArgumentGraphCampaign.py"
+		path.write_bytes(raw)
+		# run_path imports definitions only: __name__ is not __main__.
+		return runpy.run_path(str(path))["reviewed_installation_matches"]
+
+
 def unreviewed(entries, *, farm, raw=None):
 	"""Only ordinary tracked files in a narrow non-server scope are eligible.
 
@@ -436,6 +494,7 @@ def main():
 	if args.review_plan:
 		approval_path = args.review_plan.expanduser().absolute()
 		manifest = transition["validate_manifest"](transition["private_read"](approval_path, load))
+		require(not transition["retains_review"](manifest), "Retained review requires the staged updater")
 		bootstrap = transition["revocation_only_predecessor"](manifest)
 		progress = transition["load_progress"](state, manifest, load)
 		if progress is None and actual == manifest["to"]:
@@ -474,14 +533,20 @@ def main():
 	farm_changes = changes(farm_raw)
 	core_raw = git(core, "diff", "--raw", "--no-abbrev", "-z", "--no-renames", core_before, core_target, "--")
 	core_changes = changes(core_raw)
-	strict_neutral = manifest is None and dispatcher_neutral_delta(farm_raw)
+	capture_repair = manifest is None and capture_repair_release(farm_raw, core_raw)
+	strict_neutral = manifest is None and (dispatcher_neutral_delta(farm_raw) or capture_repair)
 	if strict_neutral:
-		require(core_before == core_target, "Neutral dispatcher scope requires unchanged Core")
+		require(capture_repair or core_before == core_target, "Neutral dispatcher scope requires unchanged Core")
 		require(args.apply_reviewed_compatible_release and args.static_from is not None,
 			"Neutral dispatcher scope must use the staged updater route")
 	blocked = ["Farm:" + path for path in unreviewed(farm_changes, farm=True, raw=farm_raw)] + \
 		["Core:" + path for path in (incompatible_paths(core_changes, raw=core_raw) if manifest else unreviewed(core_changes, farm=False))]
-	if blocked:
+	if capture_repair:
+		# The exact immutable diff was admitted above. Only the existing
+		# frozen, staged route may apply it. The SQL writer still runs the
+		# installed launcher after checkout.
+		launcher["reviewed_installation_matches"] = capture_repair_validator(git, core, core_target)
+	if blocked and not capture_repair:
 		print(json.dumps({"new_review_required": blocked}, ensure_ascii=True), flush=True)
 		raise RuntimeError("Independent graph review required before checkout; no files or seals changed")
 	if actual["farm"] != target:

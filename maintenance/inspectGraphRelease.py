@@ -111,12 +111,45 @@ def read_event(path, kind):
 	return rows[0]
 
 
-def check_installation(launcher, review, path, event):
-	require(event.get("ready") is True and event.get("database_sha256") == review["database_sha256"],
+def database_matches(launcher, review, event, state=None):
+	if isinstance(state, dict) and "relation_binding" in state:
+		return callable(launcher.get("reviewed_database_matches")) and launcher["reviewed_database_matches"](review, event, state)
+	return event.get("database_sha256") == review["database_sha256"]
+
+
+def installation_matches(launcher, review, event, state=None):
+	if isinstance(state, dict) and "relation_binding" in state:
+		return callable(launcher.get("relation_binding_matches")) and launcher["relation_binding_matches"](state, event)
+	return launcher["reviewed_installation_matches"](review, event)
+
+
+def check_installation(launcher, review, path, event, state=None):
+	require(event.get("ready") is True and database_matches(launcher, review, event, state),
 		"Selected database or readiness differs")
-	require(launcher["reviewed_installation_matches"](review, event),
+	require(installation_matches(launcher, review, event, state),
 		"Schema/capture/checkpoint metadata differs")
 	require(launcher["shared_review_matches"](path, review, event), "Shared descriptor differs")
+
+
+def relation_witness(launcher, review, path, event, state=None):
+	"""Read-only proof of the same installed relation contract, not a runtime digest."""
+	require(event.get("relation_only_maintenance") is True, "Relation-only preflight unavailable")
+	check_installation(launcher, review, path, event, state)
+	return actual_relation_witness(event)
+
+
+def actual_relation_witness(event):
+	require(event.get("relation_only_maintenance") is True, "Relation-only preflight unavailable")
+	return {key: event[key] for key in ("database_sha256", "configured_review_source_sha256",
+		"configured_review_descriptor_sha256", "relation_only_maintenance")} | {
+		"schema_sha256": event["reviewed_installation"]["schema_sha256"],
+		"capture_sha256": event["reviewed_installation"]["capture_sha256"]}
+
+
+def relation_maintenance_matches(preflight, event):
+	return (event.get("relation_only_maintenance") is True and event.get("reviewed_maintenance") is True and
+		event.get("previous_scan_complete") is True and
+		event.get("metadata_sha256") == preflight["reviewed_installation"]["capture_sha256"])
 
 
 WAKEUP_EXCLUSION_VERSION = 1
@@ -141,7 +174,8 @@ def acquire_wakeup_exclusion(state):
 		raise
 
 
-def renewal_sample(folder, load, reviews, paths, launcher, since):
+def renewal_sample(folder, load, reviews, paths, launcher, since, states=None):
+	states = states or {}
 	"""Return a successful ordinary bilingual pass, not a handoff or revocation."""
 	if not STAMP.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
 		return None
@@ -153,7 +187,7 @@ def renewal_sample(folder, load, reviews, paths, launcher, since):
 		return None
 	summary = T["private_read"](summary_path, load)
 	if summary.get("mode") != "maintain-reviewed" or summary.get("status") != "complete" or any(
-		key.startswith("handoff") for key in summary):
+		key.startswith("handoff") or key == "deployment_hold" for key in summary):
 		return None
 	wikis = summary.get("wikis", {})
 	if set(wikis) != set(LANGUAGES):
@@ -163,9 +197,16 @@ def renewal_sample(folder, load, reviews, paths, launcher, since):
 		if wikis[lang].get("reviewed_maintenance_checkpoint_status") != "checkpoint-written":
 			return None
 		preflight = read_event(folder / (lang + "-preflight.jsonl"), "preflight")
-		if preflight.get("ready") is not True or preflight.get("database_sha256") != reviews[lang]["database_sha256"] or \
-			not launcher["reviewed_runtime_matches"](reviews[lang], preflight) or \
+		if preflight.get("ready") is not True or not database_matches(launcher, reviews[lang], preflight, states.get(lang)) or \
 			not launcher["shared_review_matches"](paths[lang], reviews[lang], preflight):
+			return None
+		if preflight.get("relation_only_maintenance") is True:
+			if not installation_matches(launcher, reviews[lang], preflight, states.get(lang)):
+				return None
+			relation = read_event(folder / (lang + "-maintain-reviewed.jsonl"), "reconciliation-start")
+			if not relation_maintenance_matches(preflight, relation):
+				return None
+		elif not launcher["reviewed_runtime_matches"](reviews[lang], preflight):
 			return None
 		event = read_event(folder / (lang + "-maintain-reviewed.jsonl"), "maintained")
 		seal = event.get("reviewed_maintenance_checkpoint", {})
@@ -206,7 +247,8 @@ def existing_private_dir(path):
 	return path
 
 
-def preflight_flags(folder, reviews, paths, launcher):
+def preflight_flags(folder, reviews, paths, launcher, states=None):
+	states = states or {}
 	result = {}
 	for lang in LANGUAGES:
 		try:
@@ -214,17 +256,21 @@ def preflight_flags(folder, reviews, paths, launcher):
 			review = reviews[lang]
 			result[lang] = {
 				"ready": row.get("ready") is True,
-				"database": row.get("database_sha256") == review["database_sha256"],
-				"installation": bool(launcher["reviewed_installation_matches"](review, row)),
-				"runtime": bool(launcher["reviewed_runtime_matches"](review, row)),
+				"database": bool(database_matches(launcher, review, row, states.get(lang))),
+				"installation": bool(installation_matches(launcher, review, row, states.get(lang))),
 				"shared_review": bool(launcher["shared_review_matches"](paths[lang], review, row)),
 			}
+			if row.get("relation_only_maintenance") is True:
+				result[lang]["relation"] = bool(result[lang]["ready"] and result[lang]["database"] and
+					result[lang]["installation"] and result[lang]["shared_review"])
+			else:
+				result[lang]["runtime"] = bool(launcher["reviewed_runtime_matches"](review, row))
 		except (OSError, RuntimeError, ValueError, KeyError, TypeError):
 			result[lang] = None
 	return result
 
 
-def cron_health(runs, load, reviews, paths, launcher, now):
+def cron_health(runs, load, reviews, paths, launcher, now, states=None):
 	"""Evaluate fresh ordinary bilingual lease receipts, never mutate state."""
 	existing_private_dir(runs)
 	result = {"status": "unavailable", "reason": "no_recent_renewal_evidence",
@@ -247,10 +293,10 @@ def cron_health(runs, load, reviews, paths, launcher, now):
 				continue
 			if result["latest_attempt_age_seconds"] is None:
 				result["latest_attempt_age_seconds"] = int(now - stamp)
-				result["latest_preflight"] = preflight_flags(folder, reviews, paths, launcher)
-			sample = renewal_sample(folder, load, reviews, paths, launcher, 0)
+				result["latest_preflight"] = preflight_flags(folder, reviews, paths, launcher, states)
+			sample = renewal_sample(folder, load, reviews, paths, launcher, 0, states)
 			if sample is None or any(flags is None or not all(flags.values())
-				for flags in preflight_flags(folder, reviews, paths, launcher).values()):
+				for flags in preflight_flags(folder, reviews, paths, launcher, states).values()):
 				continue
 			age = now - sample["started"]
 			remaining = min(sample["expiry"].values()) - now
@@ -286,7 +332,8 @@ def health_command(args):
 			return launcher["pending_handoff"](state) is not None or any(
 				T["exists"](state / name) for name in (T["HOLD"], T["PROGRESS"]))
 		pending_before = transition_pending()
-		result = cron_health(state / "maintenance-runs", load, reviews, paths, launcher, time.time())
+		states = {lang: T["private_read"](state / (lang + ".json"), load) for lang in LANGUAGES}
+		result = cron_health(state / "maintenance-runs", load, reviews, paths, launcher, time.time(), states)
 		if pending_before or transition_pending():
 			result.update(status="unavailable", reason="deployment_transition_pending")
 		elif any(T["private_read"](paths[lang], load, 16384) != reviews[lang] for lang in LANGUAGES):
@@ -418,6 +465,7 @@ def main():
 	reviews = {lang: T["private_read"](paths[lang], load, 16384) for lang in LANGUAGES}
 	for lang in LANGUAGES:
 		launcher["validate_review"](reviews[lang], lang, state, plan)
+	states = {lang: T["private_read"](state / (lang + ".json"), load) for lang in LANGUAGES}
 
 	def git(root, *arguments, fds=()):
 		return subprocess.check_output(["git", "-C", str(root), *arguments], pass_fds=fds)
@@ -454,7 +502,7 @@ def main():
 				samples = []
 				for folder in (state / "maintenance-runs").iterdir():
 					try:
-						sample = renewal_sample(folder, load, reviews, paths, launcher, since)
+						sample = renewal_sample(folder, load, reviews, paths, launcher, since, states)
 						if sample:
 							samples.append(sample)
 					except (OSError, RuntimeError, ValueError, KeyError):
@@ -553,7 +601,7 @@ def main():
 				pass_fds=fds, timeout=90)
 		require(result.returncode == 0, label + "/" + lang + " preflight failed; private log retained")
 		event = read_event(log, "preflight")
-		check_installation(launcher, reviews[lang], paths[lang], event)
+		check_installation(launcher, reviews[lang], paths[lang], event, states[lang])
 		return event
 
 	# A legacy observation can fail solely due to the already confirmed

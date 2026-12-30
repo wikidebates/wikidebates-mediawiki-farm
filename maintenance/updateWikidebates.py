@@ -210,6 +210,95 @@ def pins(entries):
 	return {p: oid for p, (mode, oid) in entries.items() if mode == "160000"}
 
 
+
+def launcher_transition_allowed(old_core, new_core, old_blob, new_blob, *, exact_review, only_core):
+	"""Keep the ordinary launcher guard; admit only the reviewed #557 migration."""
+	if old_blob is not None and old_blob == new_blob:
+		return True
+	# Core #557 changes only ordinary maintenance selection; deployment
+	# handoff/hold commands retain the previous protocol. Bind the sole
+	# migration to the reviewed complete Core endpoints and both blobs.
+	return exact_review and only_core and (
+		old_core, new_core, old_blob, new_blob
+	) == (
+		"c0134f7f0b1bdae992b7d4f49a28131a2ca32a0a",
+		"10775cc2d8df3306e1e4b682dc69f19efd9a8b23",
+		("100644", "17156511824cf5f019f3b148161650b5f50c97f7"),
+		("100644", "9f3c3e09a9020ba3604889339585b9ac84625998"),
+	)
+
+
+def reviewed_launcher_delta(farm_delta, core_delta, old_blob, new_blob, *, exact_review):
+	"""Separate, exact CLI-only native launcher release; no mixed application delivery.
+
+	The staged target must additionally implement the retained protocol.
+	Neither an unknown mode nor an unrelated PHP change qualifies.
+	"""
+	return (exact_review and farm_delta == [(CORE, "160000", "160000")] and
+		old_blob is not None and new_blob is not None and old_blob != new_blob and
+		old_blob[0] == new_blob[0] == "100644" and
+		("maintenance/runArgumentGraphCampaign.py", "100644", "100644") in core_delta and
+		all(old == new == "100644" and (path == "maintenance/runArgumentGraphCampaign.py" or
+			path.startswith("tests/") or path.startswith("docs/")) for path, old, new in core_delta))
+
+
+def relation_binding_protocol(launcher):
+	return (retained_protocol(launcher) and callable(launcher.get("legacy_migration_matches")) and
+		callable(launcher.get("relation_binding_matches")))
+
+
+def migration_witness(launcher, review, path, event, saved=None):
+	"""Return evidence, not authority. The old exact review is reproduced
+	by the staged Core; a resumed migration must match the persisted binding.
+	"""
+	require(event.get("ready") is True and launcher["shared_review_matches"](path, review, event),
+		"Reviewed migration configuration differs")
+	if saved is not None and "relation_binding" in saved:
+		require(launcher["relation_binding_matches"](saved, event), "Migrated relation binding differs")
+		return saved["relation_binding"]
+	require(launcher["legacy_migration_matches"](review, event), "Exact legacy relation proof differs")
+	binding = {"format": "relation-binding-v1", "owner_sha256": event["relation_owner_sha256"],
+		"schema_sha256": event["relation_schema_sha256"], "capture_sha256": event["capture"]["relation_metadata_sha256"],
+		"continuity_sha256": event["relation_continuity_sha256"], "epoch_floor": event["relation_epoch"]}
+	require(launcher["relation_binding_matches"]({"relation_binding": binding}, event),
+		"Incomplete candidate relation binding")
+	return binding
+
+
+def migrate_reviewed_bindings(bindings, states, witness, migrate):
+	"""Within the existing deployment locks, verify both witnesses before
+	any cursor write. Resume with the same record; native migration is idempotent.
+	"""
+	for lang in LANGS:
+		require(witness(lang) == bindings[lang], "Migration evidence changed: " + lang)
+	for lang in LANGS:
+		rows = migrate(lang)
+		require(len(rows) == 1 and rows[0].get("status") in ("migrated", "already-current") and
+			rows[0].get("checkpoint_written") is False and rows[0].get("relation_binding") == bindings[lang] and
+			states()[lang].get("relation_binding") == bindings[lang], "Relation migration not proved: " + lang)
+
+
+def migration_release_scope(farm_delta, core_delta, changed_pins):
+	"""A migration is only a reviewed Core graph change plus this delivery
+	adaptation. No config, dependency, schema, unrelated runtime or pin change.
+	"""
+	return (changed_pins == {CORE} and
+		all(old == new == ("160000" if path == CORE else "100644") and
+			(path in (CORE, "maintenance/updateWikidebates.py", "maintenance/inspectGraphRelease.py") or
+			path.startswith("tests/")) for path, old, new in farm_delta) and
+		all(old == new == "100644" and (path.startswith(("src/ArgumentGraph/", "tests/")) or path in (
+			"src/Reading/ReviewedCacheCoverage.php", "maintenance/ArgumentGraphReviewedMaintenance.php",
+			"maintenance/ArgumentGraphDependencySeal.php",
+			"maintenance/RunArgumentGraphCampaign.php", "maintenance/runArgumentGraphCampaign.py",
+			"maintenance/runArgumentGraphDependencyObservation.py")) for path, old, new in core_delta))
+
+
+def retained_protocol(launcher):
+	return (launcher.get("RETAINED_REVIEW_PROTOCOL") == 1 and
+		callable(launcher.get("reviewed_relation_matches")) and
+		callable(launcher.get("relation_maintenance_matches")))
+
+
 def version(raw):
 	m = re.search(rb"define\(\s*'MW_VERSION',\s*'(1\.43\.[0-9]+)'\s*\);", raw)
 	require(m is not None, "Only stable MediaWiki 1.43.x is supported")
@@ -310,11 +399,69 @@ def release_class(launcher, reviews, observations):
 		for lang in LANGS) else "GRAPH_RECERTIFICATION")
 
 
+def retained_manifest(transition, endpoints, old, record):
+	reviews = {lang: transition["digest"](old[lang]) for lang in LANGS}
+	return transition["validate_manifest"]({"version": 4, **endpoints,
+		"old": reviews, "next": reviews, "evidence": transition["digest"](record)})
+
+
+def validate_retained_evidence(transition, launcher, manifest, old, record, states=None):
+	states = states or {}
+	fields = {"configuration", "dev", "prepared_vendor", "before", "target", "reviews", "operator"}
+	require(set(record) in (fields, fields | {"relation"}, fields | {"relation", "bindings"},
+		fields | {"relation", "bindings", "migration"}) and
+		record["reviews"] == {} and transition["digest"](record) == manifest["evidence"],
+		"Recorded retained review evidence changed")
+	migrating = "migration" in record
+	operators = ("explicit-exact-command:", "interactive:") if migrating else ("ordinary-command:", "interactive:")
+	require(record["operator"] in tuple(prefix + manifest["to"]["farm"] for prefix in operators), "Retained release approval differs")
+	if migrating:
+		require(isinstance(record["migration"], str) and 1 <= len(record["migration"]) <= 255 and
+			"mariadb" in record["migration"].lower(), "Exact historical MariaDB version required")
+	for lang in LANGS:
+		require(transition["digest"](old[lang]) == manifest["old"][lang] == manifest["next"][lang],
+			"Recorded retained review changed: " + lang)
+		if "relation" in record:
+			relation = record["relation"]
+			require(set(relation) == {"before", "target"} and set(relation["before"]) == set(LANGS) and
+				set(relation["target"]) == set(LANGS) and relation["before"][lang] == relation["target"][lang],
+				"Retained relation evidence differs: " + lang)
+			witness = relation["target"][lang]
+			require(witness["relation_only_maintenance"] is True and
+				("bindings" in record or (witness["database_sha256"] == old[lang]["database_sha256"] and
+				witness["schema_sha256"] == old[lang]["schema_sha256"])) and
+				witness["configured_review_descriptor_sha256"] == manifest["old"][lang],
+				"Retained relation contract differs: " + lang)
+			if "bindings" in record:
+				require(set(record["bindings"]) == set(LANGS), "Both relation bindings required")
+				binding = record["bindings"][lang]
+				require(isinstance(binding, dict) and set(binding) == {"format", "owner_sha256", "schema_sha256",
+					"capture_sha256", "continuity_sha256", "epoch_floor"} and binding.get("format") == "relation-binding-v1" and
+					all(isinstance(binding[key], str) and re.fullmatch(r"[0-9a-f]{64}", binding[key])
+						for key in ("owner_sha256", "capture_sha256", "continuity_sha256")) and
+					isinstance(binding["schema_sha256"], dict) and set(binding["schema_sha256"]) ==
+					{"wk_argument_graph_change", "wk_argument_graph_edge", "wk_argument_graph_page"} and
+					all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+						for value in binding["schema_sha256"].values()) and
+					type(binding["epoch_floor"]) is int and binding["epoch_floor"] >= 0, "Invalid relation migration binding")
+				saved = states.get(lang, {})
+				if "relation_binding" in saved:
+					require(saved["relation_binding"] == binding, "Persisted relation binding changed")
+				else:
+					require(migrating, "Unmigrated relation proof cannot approve ordinary release")
+		else:
+			for key in ("before", "target"):
+				require(launcher["reviewed_runtime_matches"](old[lang], record[key][lang]),
+					"Retained runtime compatibility differs: " + lang)
+		stable_config(record["before"][lang], record["target"][lang])
+
+
 def recent_renewals(state, load, reviews, paths, launcher, now):
 	"""Diagnostic only; never use historical receipts to accept a deployment.
 	The files do not establish whether cron or a manual invocation ran them.
 	"""
 	samples = []
+	states = {lang: T["private_read"](state / (lang + ".json"), load) for lang in LANGS}
 	cutoff = now - 450
 	earliest = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(cutoff))
 	latest = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
@@ -322,12 +469,12 @@ def recent_renewals(state, load, reviews, paths, launcher, now):
 		if not I["STAMP"].fullmatch(folder.name) or not earliest <= folder.name[:16] <= latest:
 			continue
 		try:
-			sample = I["renewal_sample"](folder, load, reviews, paths, launcher, cutoff)
+			sample = I["renewal_sample"](folder, load, reviews, paths, launcher, cutoff, states)
 			if not sample or sample["started"] > now:
 				continue
 			for lang in LANGS:
 				I["check_installation"](launcher, reviews[lang], paths[lang],
-					I["read_event"](folder / (lang + "-preflight.jsonl"), "preflight"))
+					I["read_event"](folder / (lang + "-preflight.jsonl"), "preflight"), states[lang])
 			samples.append(sample)
 		except (OSError, RuntimeError, ValueError, KeyError, TypeError):
 			continue
@@ -434,14 +581,19 @@ def main():
 	parser.add_argument("--interactive", dest="approval", action="store_const", const="interactive",
 		help="Require exact interactive approval instead")
 	parser.add_argument("--target", help="Optional exact merged Farm SHA; default origin/main")
+	parser.add_argument("--migrate-relation-binding-from", help="One-time exact historical MariaDB version; requires an exact reviewed target")
 	parser.add_argument("--no-cron-check", action="store_true", help="Skip the non-blocking recent maintenance diagnostic (legacy option)")
 	args = parser.parse_args()
 	require(args.target is None or SHA.fullmatch(args.target), "Use an exact 40-character target SHA")
+	if args.migrate_relation_binding_from is not None:
+		require(args.target is not None and (args.rehearse or args.approval in ("yes", "interactive")) and
+			1 <= len(args.migrate_relation_binding_from) <= 255 and "mariadb" in args.migrate_relation_binding_from.lower(),
+			"Binding migration requires explicit exact target, historical version and review")
 	mw = D["PRODUCTION"].resolve(strict=True)
 	core = mw / CORE
 	wrapper = mw / "maintenance/withFarmDeploymentLock.py"
 	if args.verify_cron:
-		require(args.target is None and not args.no_cron_check,
+		require(args.target is None and not args.no_cron_check and not args.migrate_relation_binding_from,
 			"--verify-cron is a separate read-only action")
 		require("WD_FARM_DEPLOY_LOCK_FD" not in os.environ, "Do not observe cron under the deployment lock")
 		return subprocess.call([sys.executable, str(mw / "maintenance/inspectGraphRelease.py"), "--verify-cron"])
@@ -515,6 +667,9 @@ def main():
 	def delta(repo, old, new):
 		return D["changes"](raw_delta(repo, old, new))
 
+	def states():
+		return {lang: T["private_read"](state / (lang + ".json"), load) for lang in LANGS}
+
 	def current():
 		return {lang: T["private_read"](paths[lang], load, 16384) for lang in LANGS}
 
@@ -527,7 +682,7 @@ def main():
 		print("CRON_OBSERVATION=DEFERRED", flush=True)
 		try:
 			with timings.measure("recent-maintenance"):
-				evidence = recent_renewals(state, load, current(), paths, L, time.time())
+				evidence = recent_renewals(state, load, current(), paths, runpy.run_path(str(core / "maintenance/runArgumentGraphCampaign.py")), time.time())
 			print("RECENT_COMPATIBLE_MAINTENANCE=" + ("THREE_RENEWALS" if evidence else "NOT_YET_AVAILABLE"), flush=True)
 		except (OSError, RuntimeError, ValueError, KeyError, TypeError):
 			print("RECENT_COMPATIBLE_MAINTENANCE=UNAVAILABLE", flush=True)
@@ -555,14 +710,21 @@ def main():
 			operation_lock.close()
 			return subprocess.call([sys.executable, str(runner / "updateWikidebates.py"), *sys.argv[1:]], pass_fds=(fd,))
 		if pointer["kind"] == "static":
+			require(not args.migrate_relation_binding_from, "Finish recorded static release before migration")
 			old_ref, target = pointer["from"], pointer["target"]
 			require(SHA.fullmatch(old_ref) and SHA.fullmatch(target) and folder.name == old_ref + "-" + target,
 				"Invalid static journal")
 		else:
 			manifest = T["validate_manifest"](T["private_read"](folder / "release.json", load))
-			require(T["digest"](manifest) == pointer["approval"] and manifest["version"] == 1,
+			require(T["digest"](manifest) == pointer["approval"] and manifest["version"] in (1, 4),
 				"Pending approval differs")
 			old_ref, target = manifest["from"]["farm"], manifest["to"]["farm"]
+			saved_record = T["private_read"](folder / "evidence.json", load, 1024 * 1024)
+			require(T["digest"](saved_record) == manifest.get("evidence") if T["retains_review"](manifest) else
+				not args.migrate_relation_binding_from, "Pending relation migration evidence differs")
+			if "migration" in saved_record:
+				require(args.migrate_relation_binding_from in (None, saved_record["migration"]), "Resume exact binding migration")
+				args.migrate_relation_binding_from = saved_record["migration"]
 		require(args.target is None or args.target == target, "Finish recorded target first")
 	else:
 		require(not T["exists"](state / T["PROGRESS"]) and not T["exists"](state / T["HOLD"]) and
@@ -638,7 +800,24 @@ def main():
 		print("CHANGED_COMPONENT=" + path + " " + json.dumps([p for p, _, _ in changes]), flush=True)
 		return changes
 
+	# Detect the narrow reviewed capture repair only after verifying the
+	# changed component and exact immutable delta. Other deployments retain
+	# their original admission, handoff and approval rules.
+	relation_protocol = retained_protocol(L)
+	capture_repair = False
+	migrating = args.migrate_relation_binding_from is not None
+	if not relation_protocol and not migrating and changed_pins == {CORE}:
+		admit_component(CORE)
+		capture_repair = D["capture_repair_release"](farm_raw, raw_delta(core, old_core, new_core))
+	if capture_repair:
+		require(resume or (args.target == target and (args.rehearse or args.approval in ("yes", "interactive"))),
+			"Capture repair requires an explicit exact reviewed target")
+		strict_neutral = True
+		L["reviewed_installation_matches"] = D["capture_repair_validator"](git, core, new_core)
+
 	def is_static():
+		if capture_repair:
+			return True
 		if reconcile_hook:
 			return False
 		if changed_pins == {CORE} and not D["unreviewed"](farm_delta, farm=True, raw=farm_raw):
@@ -668,7 +847,7 @@ def main():
 		# Reuse the existing narrow Core/Farm static allowlist. Persist the
 		# exact endpoints before release of the shared lock, including the
 		# possible interrupted Farm-first gitlink checkout.
-		if not args.rehearse and not strict_neutral and is_static():
+		if not migrating and not args.rehearse and not relation_protocol and not strict_neutral and is_static():
 			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
 			approve_release(target, True, interactive=args.approval == "interactive")
 			folder = new_folder()
@@ -677,14 +856,33 @@ def main():
 			print("PREPARATION=COMPLETE", flush=True)
 			return 0
 
+	if migrating:
+		require(migration_release_scope(farm_delta, admit_component(CORE), changed_pins),
+			"Binding migration requires a separately reviewed graph-only delta")
+		for name in RUNNER_FILES:
+			path = "maintenance/" + name
+			require(new_tree.get(path) == ("100644", I["blob_id"](HERE / name)),
+				"Migration requires the exact merged runner: " + name)
 	for name in ("maintenance/withFarmDeploymentLock.py", "maintenance/GraphReleaseTransition.py",
 		"maintenance/inspectGraphRelease.py"):
+		if migrating and name == "maintenance/inspectGraphRelease.py":
+			continue  # exact reviewed adaptive runner checked above
 		require(old_tree.get(name) == new_tree.get(name), "Deploy coordinator changes separately: " + name)
 	require(not migration_paths(farm_delta), "Schema, vendor tree, symlink or gitmodule change requires separate release")
 	for path in sorted(changed_pins):
 		admit_component(path)
-	require(tree(core, old_core).get("maintenance/runArgumentGraphCampaign.py") ==
-		tree(core, new_core).get("maintenance/runArgumentGraphCampaign.py"), "Deploy native launcher changes separately")
+	launcher_path = "maintenance/runArgumentGraphCampaign.py"
+	old_launcher = tree(core, old_core).get(launcher_path)
+	new_launcher = tree(core, new_core).get(launcher_path)
+	exact_review = resume or (args.target == target and (args.rehearse or args.approval in ("yes", "interactive")))
+	native_transition = changed_pins == {CORE} and reviewed_launcher_delta(farm_delta, admit_component(CORE),
+		old_launcher, new_launcher, exact_review=exact_review)
+	require(migrating or native_transition or capture_repair or launcher_transition_allowed(old_core, new_core, old_launcher, new_launcher,
+		exact_review=exact_review, only_core=changed_pins == {CORE}), "Deploy native launcher changes separately")
+	if old_launcher != new_launcher:
+		print("NATIVE_LAUNCHER_TRANSITION=" + ("REVIEWED_RELATION_BINDING" if migrating else
+			"REVIEWED_RETAINED_PROTOCOL" if native_transition else
+			"REVIEWED_TOUCH_CAPTURE" if capture_repair else "REVIEWED_CORE_557"), flush=True)
 
 	def collisions():
 		if head() == old_ref:
@@ -714,25 +912,46 @@ def main():
 				base.extend(["--" + lang + "-" + key, settings[key]])
 				selectors[lang].extend(["--" + key, settings[key]])
 
-	def observe(lang, label, install=mw, candidate=False):
+	def selected_launcher(install):
+		return runpy.run_path(str(install / CORE / launcher_path))
+
+	def observe(lang, label, install=mw, candidate=False, relation=False):
 		settings = campaign["binding"]["config"][lang]
 		maint = install / CORE / "maintenance"
 		env = os.environ | {"MW_INSTALL_PATH": str(install), "WD_GRAPH_BASE_SETTINGS": settings["base"],
 			"WD_GRAPH_SERVER": settings.get("server") or ""}
 		cmd = [php, "-d", "opcache.enable_cli=0"]
-		if candidate:
+		if candidate and not relation:
 			cmd += [str(install / "maintenance/run.php"), str(HERE / "ObserveFarmRelease.php")]
 			env["WD_RELEASE_STAGE"] = str(install)
 		else:
 			cmd += [str(maint / "RunArgumentGraphCampaign.php")]
 		cmd += ["--conf", str(maint / "ArgumentGraphSettings.php"), "--language", lang,
 			"--campaign-id", campaign["tokens"][lang], "--mode", "preflight", "--observe-review-installation", *selectors[lang]]
+		if relation:
+			cmd.append("--relation-only-maintenance")
+		is_target = candidate or head(core) == new_core
+		if migrating and is_target:
+			cmd.extend(["--observe-legacy-sql-version", args.migrate_relation_binding_from])
 		raw = run(label + "-" + lang, cmd, cwd=install, env=env, timeout=180)
 		rows = D["structured_events"](raw, "preflight")
 		require(len(rows) == 1, "Missing preflight: " + lang)
 		row = rows[0]
-		I["check_installation"](L, current()[lang], paths[lang], row)
-		if candidate:
+		review = current()[lang]
+		saved = states()[lang]
+		if migrating and not is_target:
+			# Source observation is not approval; the staged target must
+			# reproduce every historic binding and the same raw observation.
+			capture = row.get("capture", {})
+			require(row.get("ready") is True and row.get("foreign_tables") == [] and
+				capture.get("status") == "metadata-match" and capture.get("matched_triggers") == 21 and
+				row.get("reviewed_installation", {}).get("schema_sha256") == review["schema_sha256"] and
+				L["shared_review_matches"](paths[lang], review, row), "Migration predecessor observation differs")
+		elif migrating:
+			migration_witness(selected_launcher(install), review, paths[lang], row, saved)
+		else:
+			I["check_installation"](L, review, paths[lang], row, saved)
+		if candidate and not relation:
 			probe = D["structured_events"](raw, "release-paths")
 			require(len(probe) == 1, "Missing staged hook path evidence")
 			staged_paths_ok(row, probe[0])
@@ -741,6 +960,15 @@ def main():
 	def twice(lang, label, install=mw, candidate=False):
 		return I["stable_pair"](observe(lang, label + "-1", install, candidate),
 			observe(lang, label + "-2", install, candidate))
+
+	def relation_observations(label, install=mw, candidate=False):
+		reviews = current()
+		return {lang: I["actual_relation_witness"](observe(lang, label, install, candidate, relation=True))
+			for lang in LANGS}
+
+	def verify_target_protocol(install):
+		require((relation_binding_protocol if migrating else retained_protocol)(selected_launcher(install)),
+			"Exact target does not implement retained relation maintenance")
 
 	def composer_install(dest, ref, lock, dev):
 		for name in LOCK_FILES:
@@ -822,11 +1050,14 @@ def main():
 		configuration = file_hashes(mw, CONFIGS)
 		dev = verify_vendor(mw / "vendor", old_lock)
 		old = current()
+		relation = relation_protocol or native_transition or migrating
 		before = {}
 		for lang in LANGS:
 			L["validate_review"](old[lang], lang, state, campaign)
 			before[lang] = twice(lang, "before")
-			require(L["reviewed_runtime_matches"](old[lang], before[lang]), "Predecessor review differs: " + lang)
+			if not relation:
+				require(L["reviewed_runtime_matches"](old[lang], before[lang]), "Predecessor review differs: " + lang)
+		relations_before = relation_observations("relation-before") if relation else None
 		folder = new_folder()
 		stage = private(folder / "candidate")
 		print("PREPARING_EXACT_RELEASE=" + str(stage), flush=True)
@@ -842,6 +1073,8 @@ def main():
 		require((stage / "vendor").stat().st_dev == (mw / "vendor").stat().st_dev == folder.stat().st_dev,
 			"Staged vendor and backup must be on the production filesystem")
 		verify_candidate(stage)
+		if relation:
+			verify_target_protocol(stage)
 		targets = {}
 		for lang in LANGS:
 			targets[lang] = twice(lang, "candidate", stage, True)
@@ -849,19 +1082,39 @@ def main():
 			print(json.dumps({"language": lang, "changed_runtime_parts": [k for k in before[lang]["runtime_parts"]
 				if before[lang]["runtime_parts"][k] != targets[lang]["runtime_parts"][k]],
 				"candidate_compatibility": targets[lang]["maintenance_compatibility_sha256"]}), flush=True)
+		relations_target = relation_observations("relation-candidate", stage, True) if relation else None
+		bindings = None
+		if migrating:
+			bindings = {lang: migration_witness(selected_launcher(stage), old[lang], paths[lang],
+				observe(lang, "migration-candidate", stage, True, relation=True), states()[lang]) for lang in LANGS}
+		elif relation and all("relation_binding" in saved for saved in states().values()):
+			bindings = {lang: saved["relation_binding"] for lang, saved in states().items()}
+		if relation:
+			require(relations_before == relations_target, "Candidate relation installation or reader contract differs")
+			require(relations_before["fr"]["database_sha256"] != relations_before["en"]["database_sha256"],
+				"FR and EN must select distinct databases")
+			print("PLAN=RETAINED_RELATIONS", flush=True)
 		verify_candidate(stage)
+		if capture_repair:
+			require(D["neutral_release_observations"](old, before, targets),
+				"Capture repair must preserve both exact reviewed runtimes; no handoff or checkout")
 		if args.rehearse:
 			if old_ref == target:
 				require(all(before[lang] == targets[lang] for lang in LANGS), "Staged predecessor does not reproduce live runtime")
 			require(current() == old and file_hashes(mw, CONFIGS) == configuration, "Predecessor changed during rehearsal")
-			save(folder / "rehearsal.json", {"from": old_ref, "to": target, "before": before, "target": targets})
+			rehearsal = {"from": old_ref, "to": target, "before": before, "target": targets}
+			if relation:
+				rehearsal["relation"] = {"before": relations_before, "target": relations_target}
+			if bindings is not None:
+				rehearsal["bindings"] = bindings
+			save(folder / "rehearsal.json", rehearsal)
 			cleanup_stage(stage)
 			print("REHEARSAL=COMPLETE; no deployment or approval", flush=True)
 			return 0
 		# The additional dispatcher scope is only a candidate until both
 		# live/staged observation pairs and the exact approved runtime agree.
 		# Otherwise use the existing reviewed transition, with no exception.
-		if strict_neutral and is_static() and D["neutral_release_observations"](old, before, targets):
+		if not relation_protocol and not native_transition and strict_neutral and is_static() and D["neutral_release_observations"](old, before, targets):
 			print("PLAN=COMPATIBLE_STATIC_RELEASE", flush=True)
 			approve_release(target, True, interactive=args.approval == "interactive")
 			clean()
@@ -881,14 +1134,15 @@ def main():
 			cleanup_stage(stage)
 			print("PREPARATION=COMPLETE", flush=True)
 			return 0
-		classification = release_class(L, old, targets)
-		print("PLAN=" + classification, flush=True)
+		classification = "RETAINED_RELATIONS" if relation else release_class(L, old, targets)
+		if not relation:
+			print("PLAN=" + classification, flush=True)
 		# Ordinary command approval is limited to the already compatible
 		# maintenance contract. A changed contract needs explicit review.
 		print("Review exact code and CI: https://github.com/wikidebates/wikidebates-mediawiki-farm/compare/" +
 			old_ref + "..." + target, flush=True)
 		print("No schema migration will be run. Confirm only after reviewing the diff, component pins and tests.", flush=True)
-		operator = approve_release(target, classification == "COMPATIBLE_APPLICATION",
+		operator = approve_release(target, not migrating and classification in ("COMPATIBLE_APPLICATION", "RETAINED_RELATIONS"),
 			interactive=args.approval == "interactive", exact_review=args.approval == "yes")
 		clean()
 		collisions()
@@ -899,28 +1153,45 @@ def main():
 			shutil.copytree(mw / "vendor", folder / "vendor-before", symlinks=True)
 			verify_vendor(folder / "vendor-before", old_lock, dev)
 		prepared_vendor = vendor_digest(stage / "vendor") if composer_changed else None
-		new, evidence = {}, {}
-		for lang in LANGS:
-			ev = {"language": lang, "from": {"farm": old_ref, "core": old_core},
-				"to": {"farm": target, "core": new_core}, "old": T["digest"](old[lang]),
-				"configuration": configuration, "pins": new_pins, "candidate": targets[lang], "prepared_vendor": prepared_vendor,
-				"operator": operator, "scope": "exact merged release with explicit command or interactive approval"}
-			web = ev | {"kind": "web"}
-			reader = ev | {"kind": "reader", "web_deployment_sha256": T["digest"](web)}
-			new[lang] = old[lang] | {"maintenance_runtime_sha256": targets[lang]["runtime_sha256"],
-				"maintenance_compatibility_sha256": targets[lang]["maintenance_compatibility_sha256"],
-				"review_sha256": T["digest"](ev), "web_deployment_sha256": T["digest"](web),
-				"reader_review_sha256": T["digest"](reader)}
-			L["validate_review"](new[lang], lang, state, campaign)
-			L["validate_handoff_pair"](old[lang], new[lang], lang)
-			save(folder / (lang + "-previous.json"), old[lang])
-			save(folder / (lang + "-review.json"), new[lang])
-			evidence[lang] = {"maintenance": ev, "web": web, "reader": reader}
-		manifest = T["validate_manifest"]({"version": 1, "from": {"farm": old_ref, "core": old_core},
-			"to": {"farm": target, "core": new_core}, "old": {lang: T["digest"](old[lang]) for lang in LANGS},
-			"next": {lang: T["digest"](new[lang]) for lang in LANGS}})
-		save(folder / "evidence.json", {"configuration": configuration, "dev": dev, "prepared_vendor": prepared_vendor, "before": before,
-			"target": targets, "reviews": evidence})
+		record = {"configuration": configuration, "dev": dev, "prepared_vendor": prepared_vendor,
+			"before": before, "target": targets, "reviews": {}}
+		if classification in ("COMPATIBLE_APPLICATION", "RETAINED_RELATIONS"):
+			record["operator"] = operator
+			if relation:
+				record["relation"] = {"before": relations_before, "target": relations_target}
+			if bindings is not None:
+				record["bindings"] = bindings
+			if migrating:
+				record["migration"] = args.migrate_relation_binding_from
+			manifest = retained_manifest(T, {"from": {"farm": old_ref, "core": old_core},
+				"to": {"farm": target, "core": new_core}}, old, record)
+			validate_retained_evidence(T, L, manifest, old, record, states())
+			for lang in LANGS:
+				save(folder / (lang + "-previous.json"), old[lang])
+			print("REVIEWS=RETAIN_FR_EN", flush=True)
+		else:
+			new, evidence = {}, {}
+			for lang in LANGS:
+				ev = {"language": lang, "from": {"farm": old_ref, "core": old_core},
+					"to": {"farm": target, "core": new_core}, "old": T["digest"](old[lang]),
+					"configuration": configuration, "pins": new_pins, "candidate": targets[lang], "prepared_vendor": prepared_vendor,
+					"operator": operator, "scope": "exact merged release with explicit command or interactive approval"}
+				web = ev | {"kind": "web"}
+				reader = ev | {"kind": "reader", "web_deployment_sha256": T["digest"](web)}
+				new[lang] = old[lang] | {"maintenance_runtime_sha256": targets[lang]["runtime_sha256"],
+					"maintenance_compatibility_sha256": targets[lang]["maintenance_compatibility_sha256"],
+					"review_sha256": T["digest"](ev), "web_deployment_sha256": T["digest"](web),
+					"reader_review_sha256": T["digest"](reader)}
+				L["validate_review"](new[lang], lang, state, campaign)
+				L["validate_handoff_pair"](old[lang], new[lang], lang)
+				save(folder / (lang + "-previous.json"), old[lang])
+				save(folder / (lang + "-review.json"), new[lang])
+				evidence[lang] = {"maintenance": ev, "web": web, "reader": reader}
+			manifest = T["validate_manifest"]({"version": 1, "from": {"farm": old_ref, "core": old_core},
+				"to": {"farm": target, "core": new_core}, "old": {lang: T["digest"](old[lang]) for lang in LANGS},
+				"next": {lang: T["digest"](new[lang]) for lang in LANGS}})
+			record["reviews"] = evidence
+		save(folder / "evidence.json", record)
 		save(folder / "release.json", manifest)
 		save(pending, {"kind": "reviewed", "folder": folder.name, "runner": freeze(folder), "approval": T["digest"](manifest)})
 		print("PREPARATION=COMPLETE", flush=True)
@@ -929,13 +1200,21 @@ def main():
 		stage = folder / "candidate"
 		record = T["private_read"](folder / "evidence.json", load, 1024 * 1024)
 		configuration, dev, prepared_vendor, before, targets, evidence = (record[k] for k in ("configuration", "dev", "prepared_vendor", "before", "target", "reviews"))
-		old = {lang: load(folder / (lang + "-previous.json")) for lang in LANGS}
-		new = {lang: load(folder / (lang + "-review.json")) for lang in LANGS}
+		old = {lang: T["private_read"](folder / (lang + "-previous.json"), load) for lang in LANGS}
+		new = old if T["retains_review"](manifest) else {
+			lang: T["private_read"](folder / (lang + "-review.json"), load) for lang in LANGS}
 
 	require(manifest["from"] == {"farm": old_ref, "core": old_core} and manifest["to"] == {"farm": target, "core": new_core},
 		"Recorded Git endpoints differ")
+	retain = T["retains_review"](manifest)
+	relation = retain and "relation" in record
+	require(migrating == ("migration" in record), "Migration approval scope differs")
+	if retain:
+		validate_retained_evidence(T, L, manifest, old, record, states())
 	for lang in LANGS:
 		L["validate_review"](old[lang], lang, state, campaign)
+		if retain:
+			continue
 		L["validate_review"](new[lang], lang, state, campaign)
 		L["validate_handoff_pair"](old[lang], new[lang], lang)
 		require(T["digest"](old[lang]) == manifest["old"][lang] and T["digest"](new[lang]) == manifest["next"][lang],
@@ -961,8 +1240,21 @@ def main():
 	if progress is None:
 		collisions()
 		for lang in LANGS:
-			require(L["reviewed_runtime_matches"](old[lang], observe(lang, "revalidate-before-hold")), "Predecessor runtime changed before hold")
+			if retain:
+				require(twice(lang, "revalidate-before-hold") == before[lang], "Retained predecessor evidence changed: " + lang)
+			else:
+				require(L["reviewed_runtime_matches"](old[lang], observe(lang, "revalidate-before-hold")), "Predecessor runtime changed before hold")
 		verify_candidate(stage)
+		if relation:
+			verify_target_protocol(stage)
+			require(relation_observations("relation-revalidate-before") == record["relation"]["before"] and
+				relation_observations("relation-revalidate-candidate", stage, True) == record["relation"]["target"],
+				"Retained relation proof changed before hold")
+			if migrating:
+				for lang in LANGS:
+					row = observe(lang, "migration-before-hold", stage, True, relation=True)
+					require(migration_witness(selected_launcher(stage), old[lang], paths[lang], row, states()[lang]) ==
+						record["bindings"][lang], "Migration evidence changed before hold: " + lang)
 		verify_vendor(mw / "vendor", old_lock, dev)
 		if composer_changed:
 			verify_vendor(folder / "vendor-before", old_lock, dev)
@@ -981,17 +1273,74 @@ def main():
 		command = base + ["--reviewed-checkpoint-seconds", "300", "--confirm", approval, *D["MAINTENANCE_OPTIONS"], *extra]
 		if hold is not None:
 			command += ["--deployment-hold-id", hold]
+			if relation and seal:
+				command += ["--retain-review"]
 		raw = run(label, command)
 		if seal:
 			require(D["published"](raw, int(time.time())), "Both certificates must be published")
+			if relation:
+				rows = D["structured_events"](raw, "reconciliation-start")
+				require(len(rows) == 2 and all(row.get("relation_only_maintenance") is True and
+					row.get("reviewed_maintenance") is True and row.get("previous_scan_complete") is True
+					for row in rows), "Both retained relation renewals must be attested")
+
+	def staged_command(lang, label, mode, confirm, extra=()):
+		# Called only under the existing exclusive Farm lock, durable
+		# deployment hold and native launcher lock. The candidate tree is
+		# independently verified, and PHP acquires the native database lock.
+		require(migrating and lock_mode == "exclusive" and T["exists"](state / T["HOLD"]),
+			"Binding migration requires the approved deployment hold")
+		settings = campaign["binding"]["config"][lang]
+		maint = stage / CORE / "maintenance"
+		env = os.environ | {"MW_INSTALL_PATH": str(stage), "WD_GRAPH_BASE_SETTINGS": settings["base"],
+			"WD_GRAPH_SERVER": settings.get("server") or ""}
+		command = [php, "-d", "opcache.enable_cli=0", str(maint / "RunArgumentGraphCampaign.php"),
+			"--conf", str(maint / "ArgumentGraphSettings.php"), "--language", lang,
+			"--campaign-id", campaign["tokens"][lang], "--mode", mode, "--confirm", confirm,
+			"--expected-database", record["relation"]["target"][lang]["database_sha256"],
+			"--state", str(state / (lang + ".json")), "--reviewed-maintenance-file", str(paths[lang]),
+			*selectors[lang], *extra]
+		return run(label + "-" + lang, command, cwd=stage, env=env, timeout=180)
+
+	def migrate_bindings(hold):
+		require(T["private_read"](state / T["HOLD"], load, 1024) == {"version": 1, "id": hold},
+			"Exact migration hold differs")
+		verify_candidate(stage)
+		verify_target_protocol(stage)
+		with T["campaign_lock"](state):
+			migrate_reviewed_bindings(record["bindings"], states,
+				lambda lang: migration_witness(selected_launcher(stage), old[lang], paths[lang],
+					observe(lang, "migration-revalidate", stage, True, relation=True), states()[lang]),
+				lambda lang: D["structured_events"](staged_command(lang, "migrate-binding", "migrate-relation-binding",
+					"migrate-reviewed-relation-binding", ["--observe-legacy-sql-version", record["migration"]]),
+					"relation-binding-migrated"))
+		print("RELATION_BINDING=FR_EN_MIGRATED", flush=True)
 
 	def revoke(label):
-		raw = run(label, base + ["--reviewed-checkpoint-seconds", "0", "--confirm", "revoke-reviewed-graph"])
+		if migrating and head(core) != new_core:
+			verify_candidate(stage)
+			with T["campaign_lock"](state):
+				require(all(states()[lang].get("relation_binding") == record["bindings"][lang] for lang in LANGS),
+					"Both migrated bindings required before revocation")
+				raw = b"\n".join(staged_command(lang, label, "maintain-reviewed", "revoke-reviewed-graph",
+					["--reviewed-checkpoint-seconds", "0"]) for lang in LANGS)
+		else:
+			raw = run(label, base + ["--reviewed-checkpoint-seconds", "0", "--confirm", "revoke-reviewed-graph"])
 		require(D["revoked"](raw), "Exact revocation failed")
 		print("CHECKPOINTS=REVOKED", flush=True)
 
 	def stage_native(hold):
 		require(pair() == manifest["from"] and current() == old, "Predecessor differs")
+		if retain:
+			require(intent() is None, "Retained release cannot have a native handoff")
+			for lang in LANGS:
+				require(twice(lang, "stage-before") == before[lang], "Retained predecessor evidence changed: " + lang)
+			if relation:
+				require(relation_observations("relation-stage-before") == record["relation"]["before"],
+					"Retained predecessor relation changed")
+			if migrating:
+				migrate_bindings(hold)
+			return
 		if intent() is None:
 			for lang in LANGS:
 				require(L["reviewed_runtime_matches"](old[lang], observe(lang, "stage-before")), "Predecessor drift")
@@ -1040,17 +1389,22 @@ def main():
 		print("COMPOSER=LOCKED_VERIFIED", flush=True)
 
 	def select(hold):
-		intent(True)
+		intent(not retain)
 		for lang in LANGS:
 			actual = twice(lang, "installed")
 			expected = targets[lang]
 			keys = ("runtime_sha256", "maintenance_compatibility_sha256", "runtime_parts")
-			require(all(actual[k] == expected[k] for k in keys), "Installed runtime differs from independently reviewed candidate: " + lang)
+			require(actual == expected if retain else all(actual[k] == expected[k] for k in keys),
+				"Installed runtime differs from independently reviewed candidate: " + lang)
 			print("TARGET_" + lang.upper() + "=OK", flush=True)
-		if current() != new:
+		if relation:
+			verify_target_protocol(mw)
+			require(relation_observations("relation-installed") == record["relation"]["target"],
+				"Installed relation evidence differs from reviewed candidate")
+		if not retain and current() != new:
 			positive("select-native", "select-reviewed-graph-handoff", ["--select-review-handoff", "forward"], hold)
 		require(current() == new, "Selected review differs")
-		intent(True)
+		intent(not retain)
 
 	def api(lang, label, params):
 		cmd = [curl, "-fsS", "--max-time", "25", "--proto", "=https", "--header", "Cache-Control: no-cache",
@@ -1091,6 +1445,15 @@ def main():
 		return bad
 
 	def accept(hold=None):
+		if retain:
+			verify_completed()
+			# Also revalidate a resumed selected phase before publishing.
+			for lang in LANGS:
+				require(twice(lang, "verify-retained") == targets[lang], "Retained target evidence changed: " + lang)
+			if relation:
+				verify_target_protocol(mw)
+				require(relation_observations("relation-renew-target") == record["relation"]["target"],
+					"Retained target relation changed")
 		positive("renew-target", hold=hold)
 		bad = canaries()
 		if bad:
