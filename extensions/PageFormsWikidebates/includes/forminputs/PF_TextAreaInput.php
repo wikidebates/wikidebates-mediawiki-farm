@@ -185,6 +185,17 @@ class PFTextAreaInput extends PFFormInput {
 			$rows = 5;
 		}
 
+		// In Wikidebates, a one-row autogrowing plain field is a short
+		// value (it wraps visually, but Enter must not insert a newline).
+		// Keep ordinary textareas, free text, sections and editors multiline.
+		if ( (string)$rows === '1' && array_key_exists( 'autogrow', $this->mOtherArgs ) &&
+			!array_key_exists( 'editor', $this->mOtherArgs ) &&
+			!array_key_exists( 'isSection', $this->mOtherArgs ) &&
+			$this->mInputName !== 'pf_free_text'
+		) {
+			$className .= ' pf-singleline-text';
+		}
+
 		$textarea_attrs = [
 			'tabindex' => $wgPageFormsTabIndex,
 			'name' => $this->mInputName,

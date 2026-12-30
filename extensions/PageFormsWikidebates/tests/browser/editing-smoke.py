@@ -283,6 +283,10 @@ with sync_playwright() as p:
 	page.wait_for_function("document.activeElement.id === 'body'")
 	assert page.evaluate('window.sent === 0'), 'Invalid form submitted'
 	page.locator('#body').fill('Citation body')
+	page.locator('#body').press('Enter')
+	assert page.locator('#body').input_value() == 'Citation body\n', 'Multiline field lost its newline'
+	assert page.evaluate('window.sent === 0'), 'Multiline Enter submitted the form'
+	page.locator('#body').fill('Citation body')
 	page.wait_for_function("document.querySelectorAll('.errorMessage').length === 0")
 	page.evaluate("mw.pageFormsInstances.remove(jQuery('.multipleTemplateInstance'))")
 	page.locator('.pf-instance-undo button').click()
@@ -299,9 +303,28 @@ with sync_playwright() as p:
 	assert page.evaluate("jQuery('#tokens').data('select2').selection.$search.val() === '\u00ea'")
 	assert page.evaluate("document.activeElement === jQuery('#tokens').data('select2').selection.$search[0]")
 	page.evaluate("jQuery('#tokens').select2('close')")
-	page.locator('button[name=wpSave]').click()
-	page.wait_for_timeout(300)
+	# Insert the rendered short-field contract without loading autogrow.
+	# Form-level delegation must work immediately, also for dynamic rows.
+	page.evaluate("""() => {
+		const field = document.createElement('textarea');
+		field.id = 'displayed-title';
+		field.name = 'Objection[1a][displayed-title]';
+		field.className = 'autoGrow pf-singleline-text';
+		field.rows = 1;
+		document.querySelector('.editButtons').before(field);
+		const preview = document.createElement('button');
+		preview.type = 'submit';
+		preview.name = 'wpPreview';
+		document.querySelector('.editButtons').prepend(preview);
+		document.querySelector('form').addEventListener('submit', event => {
+			window.lastSubmitter = event.submitter.name;
+		});
+	} """)
+	page.locator('#displayed-title').fill('Edited title')
+	page.locator('#displayed-title').press('Enter')
 	page.wait_for_function('window.sent === 1', timeout=3000)
+	assert page.locator('#displayed-title').input_value() == 'Edited title', 'Enter inserted a title newline'
+	assert page.evaluate("window.lastSubmitter === 'wpSave'"), 'Enter did not invoke Save'
 	# Test the combined form styles at desktop and mobile widths.
 	for mobile in [False, True]:
 		layout = browser.new_page(viewport={'width': 360 if mobile else 1000, 'height': 700}, has_touch=mobile)
@@ -309,5 +332,5 @@ with sync_playwright() as p:
 		check_instance_geometry(layout, mobile)
 		layout.close()
 	assert not errors, '\n'.join(errors)
-	print(json.dumps({'browser':browser.version, 'checks': ['visible-only initialization', 'offscreen value retained', 'scroll initialization', 'invalid submit prevented', 'error focus', 'progressive repair', 'undo restores values', 'composition and focus', 'single valid submission', 'full stylesheet desktop/mobile geometry', 'nested and collapsed instances', 'no toolbar/field overlap', 'movement glyphs visibly painted even with SVG suppressed', 'all actions adjacent and aligned at right edge'], 'page_errors':errors}, indent='\t'))
+	print(json.dumps({'browser':browser.version, 'checks': ['visible-only initialization', 'offscreen value retained', 'scroll initialization', 'invalid submit prevented', 'error focus', 'progressive repair', 'undo restores values', 'composition and focus', 'single valid submission from short field without autogrow', 'multiline Enter retained', 'full stylesheet desktop/mobile geometry', 'nested and collapsed instances', 'no toolbar/field overlap', 'movement glyphs visibly painted even with SVG suppressed', 'all actions adjacent and aligned at right edge'], 'page_errors':errors}, indent='\t'))
 	browser.close()

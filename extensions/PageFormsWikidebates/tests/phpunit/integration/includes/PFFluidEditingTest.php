@@ -8,6 +8,8 @@ use MediaWiki\Title\Title;
  * @covers PFTreeInput
  * @covers PFValuesUtils
  * @covers PFFormPrinter
+ * @covers PFTextAreaInput
+ * @covers PFTextInput
  * @group Database
  * @group PageForms
  */
@@ -21,6 +23,33 @@ class PFFluidEditingTest extends MediaWikiIntegrationTestCase {
 			'wgPageFormsAutocompleteWordFallback' => true,
 			'wgPageFormsCategoryTraversalLimit' => 2000,
 		] );
+	}
+
+	public function testSingleLineTextAreaContract(): void {
+		$cases = [
+			[ 'Objection[1a][titre-affiché]', [ 'rows' => '1', 'autogrow' => true ], true ],
+			[ 'Pro argument[1a][displayed-title]', [ 'rows' => 1, 'autogrow' => true ], true ],
+			[ 'Item[Body]', [ 'rows' => 3, 'autogrow' => true ], false ],
+			[ 'Item[Body]', [ 'rows' => 1 ], false ],
+			[ 'Item[Body]', [], false ],
+			[ 'Item[Body]', [ 'rows' => 1, 'autogrow' => true, 'editor' => 'visualeditor' ], false ],
+			[ 'pf_free_text', [ 'rows' => 1, 'autogrow' => true ], false ],
+			[ 'Body', [ 'rows' => 1, 'autogrow' => true, 'isSection' => true ], false ],
+		];
+		foreach ( $cases as [ $name, $args, $short ] ) {
+			// Inspect the field attributes even when an optional editor is loaded.
+			$input = new class( 1, 'Text', $name, false, $args ) extends PFTextAreaInput {
+				public function attributes(): array {
+					return $this->getTextAreaAttributes();
+				}
+			};
+			$classes = explode( ' ', $input->attributes()['class'] );
+			$this->assertSame( $short, in_array( 'pf-singleline-text', $classes, true ), $name );
+		}
+		$this->assertStringContainsString(
+			'pf-singleline-text',
+			PFTextInput::getHTML( 'Text', 'Item[Title]', false, false, [] )
+		);
 	}
 
 	public function testArgumentPageTitleByteLimit(): void {

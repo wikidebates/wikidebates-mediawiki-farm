@@ -204,6 +204,46 @@
 		$form.data( 'pfSubmitBound', true );
 		const form = $form[ 0 ];
 
+		// Short textareas wrap visually but behave like text inputs. Delegate
+		// here, not in the lazy autogrow widget: new/restored instances and
+		// fields whose module has not loaded yet must behave identically.
+		form.addEventListener( 'keydown', ( event ) => {
+			const field = event.target;
+			if ( event.key !== 'Enter' || event.defaultPrevented || event.isComposing ||
+				event.keyCode === 229 || !field.matches( 'textarea.pf-singleline-text, textarea[name="wpSummary"]' ) ||
+				field.form !== form || field.matches( ':disabled' ) || field.readOnly ||
+				field.closest( '.multipleTemplateStarter, .pf-removed-instance, .hiddenByPF, .ve-area-wrapper' ) ||
+				field.matches( '.visualeditor, .wikieditor' )
+			) {
+				return;
+			}
+
+			event.preventDefault();
+			if ( event.repeat || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
+				$form.data( 'pfSubmissionPending' ) || $form.data( 'submitted' )
+			) {
+				return;
+			}
+			const submitter = form.querySelector(
+				'button[name="wpSave"][type="submit"], input[name="wpSave"][type="submit"], ' +
+				'#wpSave button[type="submit"], #wpSave input[type="submit"], ' +
+				'button#wpSave[type="submit"], input#wpSave[type="submit"]'
+			) || ( form.method === 'get' && form.querySelector(
+				'button[name="wpRunQuery"][type="submit"], input[name="wpRunQuery"][type="submit"]'
+			) );
+			if ( !submitter || submitter.form !== form || submitter.matches( ':disabled' ) ) {
+				return;
+			}
+			// Commit change/blur handlers just as clicking Save would (including
+			// any automatic relation label). Use the normal validation pipeline.
+			field.blur();
+			if ( typeof HTMLFormElement.prototype.requestSubmit === 'function' ) {
+				HTMLFormElement.prototype.requestSubmit.call( form, submitter );
+			} else {
+				submitter.click();
+			}
+		} );
+
 		function handleSubmit( event ) {
 			const replay = $form.data( 'pfValidatedSubmit' );
 			if ( replay ) {
