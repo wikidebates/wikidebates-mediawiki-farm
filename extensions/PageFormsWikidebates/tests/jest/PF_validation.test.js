@@ -168,6 +168,84 @@ test.each( [ '#save', '#wpPreview', '#diff' ] )( 'native %s waits, preserves the
 	expect( env.requestSubmit ).toHaveBeenCalledTimes( 1 );
 } );
 
+function pressEnter( field, options = {} ) {
+	const event = new KeyboardEvent( 'keydown', Object.assign( {
+		key: 'Enter', bubbles: true, cancelable: true
+	}, options ) );
+	field.dispatchEvent( event );
+	return event;
+}
+
+test.each( [
+	[ 'Argument pour[1a][titre-affiché]', 'autoGrow pf-singleline-text' ],
+	[ 'Con argument[2a][displayed-title]', 'autoGrow pf-singleline-text pf-autogrow-initialized' ],
+	[ 'Reference[Title]', 'autoGrow pf-singleline-text' ],
+	[ 'wpSummary', 'oo-ui-inputWidget-input' ]
+] )( 'Enter in dynamic short field %s uses normal Save before/after autogrow', async ( name, classes ) => {
+	if ( name === 'wpSummary' ) {
+		$( '[name="wpSummary"]' ).remove();
+	}
+	const field = $( '<textarea rows="1">' ).attr( { name, class: classes } )
+		.val( 'New text' ).appendTo( env.$form )[ 0 ];
+	const blurred = jest.fn();
+	field.addEventListener( 'blur', blurred );
+	field.focus();
+	changed();
+	// Preview precedes Save: Enter must not select the default submitter.
+	$( '#wpPreview' ).closest( 'span' ).prependTo( env.$form.find( '.editButtons' ) );
+	expect( pressEnter( field ).defaultPrevented ).toBe( true );
+	expect( blurred ).toHaveBeenCalledTimes( 1 );
+	expect( env.requestSubmit ).toHaveBeenCalledTimes( 1 );
+	expect( env.requestSubmit.mock.calls[ 0 ][ 0 ] ).toBe( $( '#save' )[ 0 ] );
+	expect( pressEnter( field, { repeat: true } ).defaultPrevented ).toBe( true );
+	expect( pressEnter( field ).defaultPrevented ).toBe( true );
+	await settle();
+	expect( env.requests ).toHaveLength( 1 );
+	complete( 0 );
+	await settle();
+	expect( env.requestSubmit ).toHaveBeenCalledTimes( 2 );
+	expect( env.submitted ).toHaveLength( 1 );
+	expect( env.submitted[ 0 ].submitter ).toBe( $( '#save' )[ 0 ] );
+	expect( new URLSearchParams( env.submitted[ 0 ].data ).get( name ) ).toBe( 'New text' );
+} );
+
+test( 'Enter in multiline fields and composing or consumed keyboard events is not intercepted', () => {
+	const $short = $( '<textarea rows="1" class="pf-singleline-text">' ).appendTo( env.$form );
+	const $editor = $( '<textarea class="pf-singleline-text visualeditor">' ).appendTo( env.$form );
+	const $widget = $( '<input class="select2-search__field">' ).appendTo( env.$form );
+	const $hidden = $( '<div class="multipleTemplateStarter"><textarea class="pf-singleline-text"></textarea></div>' ).appendTo( env.$form );
+	expect( pressEnter( $( '#body' )[ 0 ] ).defaultPrevented ).toBe( false );
+	expect( pressEnter( $editor[ 0 ] ).defaultPrevented ).toBe( false );
+	expect( pressEnter( $widget[ 0 ] ).defaultPrevented ).toBe( false );
+	expect( pressEnter( $hidden.find( 'textarea' )[ 0 ] ).defaultPrevented ).toBe( false );
+	expect( pressEnter( $short[ 0 ], { isComposing: true } ).defaultPrevented ).toBe( false );
+	expect( pressEnter( $short[ 0 ], { keyCode: 229 } ).defaultPrevented ).toBe( false );
+	expect( pressEnter( $short[ 0 ], { repeat: true } ).defaultPrevented ).toBe( true );
+	expect( pressEnter( $short[ 0 ], { shiftKey: true } ).defaultPrevented ).toBe( true );
+	$short.on( 'keydown', ( event ) => event.preventDefault() );
+	pressEnter( $short[ 0 ] );
+	expect( env.requestSubmit ).not.toHaveBeenCalled();
+} );
+
+test( 'Enter never falls back to preview or a disabled Save', () => {
+	const field = $( '<textarea class="pf-singleline-text">' ).appendTo( env.$form )[ 0 ];
+	$( '#save' ).prop( 'disabled', true );
+	expect( pressEnter( field ).defaultPrevented ).toBe( true );
+	$( '#save' ).remove();
+	expect( pressEnter( field ).defaultPrevented ).toBe( true );
+	expect( env.requestSubmit ).not.toHaveBeenCalled();
+} );
+
+test( 'query fields still select the explicit Run query action', async () => {
+	env.$form.attr( 'method', 'get' );
+	$( '#save' ).attr( 'name', 'wpRunQuery' );
+	const field = $( '<textarea class="pf-singleline-text" name="Item[Query]">' ).appendTo( env.$form )[ 0 ];
+	expect( pressEnter( field ).defaultPrevented ).toBe( true );
+	await settle();
+	expect( env.submitted ).toHaveLength( 1 );
+	expect( env.submitted[ 0 ].submitter.name ).toBe( 'wpRunQuery' );
+} );
+
 test( 'a failed native validation unlocks the form and a retry can succeed', async () => {
 	changed();
 	submit();

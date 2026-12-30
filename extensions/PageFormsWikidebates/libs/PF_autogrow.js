@@ -28,35 +28,6 @@ function autoGrowBindEvents( textArea ) {
 	} );
 
 	if ( textArea.classList.contains( 'pf-singleline-text' ) ) {
-		textArea.addEventListener( 'keydown', function( e ) {
-			if ( e.key === 'Enter' ) {
-				e.preventDefault();
-
-				const form = textArea.closest( 'form' );
-
-				if ( form ) {
-					const saveButton = form.querySelector(
-						'#wpSave button[type="submit"], ' +
-						'#wpSave input[type="submit"], ' +
-						'button#wpSave[type="submit"], ' +
-						'input#wpSave[type="submit"], ' +
-						'button[name="wpSave"][type="submit"], ' +
-						'input[name="wpSave"][type="submit"]'
-					);
-
-					if ( saveButton && typeof form.requestSubmit === 'function' ) {
-						form.requestSubmit( saveButton );
-					} else if ( saveButton ) {
-						saveButton.click();
-					} else if ( typeof form.requestSubmit === 'function' ) {
-						form.requestSubmit();
-					} else {
-						form.submit();
-					}
-				}
-			}
-		} );
-
 		textArea.addEventListener( 'paste', function( e ) {
 			const clipboard = e.clipboardData || window.clipboardData;
 			const text = clipboard ? clipboard.getData( 'text' ) : '';

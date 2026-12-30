@@ -1,5 +1,12 @@
 # CHANGELOG Wikidebates
 
+## Enter in short form fields (December 2026)
+- Recognize plain one-row autogrowing textareas (including displayed argument
+  titles) as short fields while keeping free text, sections and editors multiline.
+- Delegate Enter to the shared submission handler, independently of lazy
+  autogrow initialization. Preserve validation, the Save/Run query action,
+  composition and the double-submit lock; never fall back to raw submission.
+
 ## Internal VisualEditor provider (December 2026)
 - Import the exact pinned VEForAll implementation into PageFormsWikidebates.
 - Register the existing editor interfaces only when the standalone extension is absent.
