@@ -47,7 +47,7 @@ sudo chmod 644 "$owner_dir/approval.json"
 PYTHONPATH="$PWD/maintenance" python3 -B - "$owner_dir/approval.json" <<'PYOWNER'
 import sys
 from pathlib import Path
-from graphScopeFiles import root_scope_authorized
+from rebindGraphScope import root_scope_authorized
 path = Path(sys.argv[1])
 assert root_scope_authorized(path, "1".zfill(64), "2".zfill(64))
 assert not root_scope_authorized(path, "1".zfill(64), "3".zfill(64))
@@ -58,7 +58,7 @@ sudo rm -f -- "$owner_dir/approval.json"
 PYTHONPATH="$PWD/maintenance" python3 -B - "$owner_dir/approval.json" <<'PYOWNER'
 import sys
 from pathlib import Path
-from graphScopeFiles import root_scope_authorized
+from rebindGraphScope import root_scope_authorized
 assert not root_scope_authorized(Path(sys.argv[1]), "1".zfill(64), "2".zfill(64))
 print("WD_SCOPE_OWNER_AUTHORITY=PASS")
 PYOWNER
