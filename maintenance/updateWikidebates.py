@@ -299,6 +299,16 @@ def retained_protocol(launcher):
 		callable(launcher.get("relation_maintenance_matches")))
 
 
+def retained_deployment_command(base, hold, *, suspend=False):
+	"""Reuse the indexed companion only during an exact retained deployment."""
+	command = [base[0], str(Path(base[1]).with_name("runArgumentGraphDependencyObservation.py")), *base[2:],
+		"--deployment-hold-id", hold, "--reviewed-checkpoint-seconds", "0" if suspend else "300"]
+	if suspend:
+		return command + ["--confirm", "suspend-reviewed-graph"]
+	return command + ["--confirm", "maintain-reviewed-graph-observation", "--maintain-dependency-observation",
+		*D["MAINTENANCE_OPTIONS"]]
+
+
 def version(raw):
 	m = re.search(rb"define\(\s*'MW_VERSION',\s*'(1\.43\.[0-9]+)'\s*\);", raw)
 	require(m is not None, "Only stable MediaWiki 1.43.x is supported")
@@ -1208,6 +1218,7 @@ def main():
 		"Recorded Git endpoints differ")
 	retain = T["retains_review"](manifest)
 	relation = retain and "relation" in record
+	indexed_retained = relation and not migrating and all(L["stable_binding_present"](value) for value in states().values())
 	require(migrating == ("migration" in record), "Migration approval scope differs")
 	if retain:
 		validate_retained_evidence(T, L, manifest, old, record, states())
@@ -1270,11 +1281,14 @@ def main():
 		return value
 
 	def positive(label, approval="maintain-reviewed-graph", extra=(), hold=None, seal=True):
-		command = base + ["--reviewed-checkpoint-seconds", "300", "--confirm", approval, *D["MAINTENANCE_OPTIONS"], *extra]
-		if hold is not None:
-			command += ["--deployment-hold-id", hold]
-			if relation and seal:
-				command += ["--retain-review"]
+		if indexed_retained and hold is not None and approval == "maintain-reviewed-graph" and not extra and seal:
+			command = retained_deployment_command(base, hold)
+		else:
+			command = base + ["--reviewed-checkpoint-seconds", "300", "--confirm", approval, *D["MAINTENANCE_OPTIONS"], *extra]
+			if hold is not None:
+				command += ["--deployment-hold-id", hold]
+				if relation and seal:
+					command += ["--retain-review"]
 		raw = run(label, command)
 		if seal:
 			require(D["published"](raw, int(time.time())), "Both certificates must be published")
@@ -1324,6 +1338,9 @@ def main():
 					"Both migrated bindings required before revocation")
 				raw = b"\n".join(staged_command(lang, label, "maintain-reviewed", "revoke-reviewed-graph",
 					["--reviewed-checkpoint-seconds", "0"]) for lang in LANGS)
+		elif indexed_retained and label == "revoke-predecessor":
+			hold = T["private_read"](state / T["HOLD"], load, 1024)["id"]
+			raw = run(label, retained_deployment_command(base, hold, suspend=True))
 		else:
 			raw = run(label, base + ["--reviewed-checkpoint-seconds", "0", "--confirm", "revoke-reviewed-graph"])
 		require(D["revoked"](raw), "Exact revocation failed")
