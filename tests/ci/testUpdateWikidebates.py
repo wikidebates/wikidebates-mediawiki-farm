@@ -26,6 +26,20 @@ def put(path, state):
 	(path / "marker").write_text(path.name)
 
 
+class RetainedDeployment(unittest.TestCase):
+	def test_retained_companion_commands_reuse_exact_hold_and_selectors(self):
+		base = ["python3", "/installed/maintenance/runArgumentGraphCampaign.py", "--mode", "maintain-reviewed",
+			"--fr-review", "/private/fr-review.json", "--en-review", "/private/en-review.json"]
+		hold = "1" * 32
+		command = M["retained_deployment_command"](base, hold, suspend=True)
+		self.assertEqual(command, [base[0], "/installed/maintenance/runArgumentGraphDependencyObservation.py",
+			*base[2:], "--deployment-hold-id", hold, "--reviewed-checkpoint-seconds", "0", "--confirm", "suspend-reviewed-graph"])
+		command = M["retained_deployment_command"](base, hold)
+		self.assertEqual(command, [base[0], "/installed/maintenance/runArgumentGraphDependencyObservation.py",
+			*base[2:], "--deployment-hold-id", hold, "--reviewed-checkpoint-seconds", "300",
+			"--confirm", "maintain-reviewed-graph-observation", "--maintain-dependency-observation", *M["D"]["MAINTENANCE_OPTIONS"]])
+
+
 class VendorRecovery(unittest.TestCase):
 	def exercise(self, states, interrupt=False):
 		with tempfile.TemporaryDirectory() as temp:
