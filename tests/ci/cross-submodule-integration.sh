@@ -19,7 +19,8 @@ for path in \
     extensions/Wikidebates \
     extensions/VisualEditor \
     extensions/Echo \
-	extensions/AbuseFilter; do
+	extensions/AbuseFilter \
+	extensions/EmbedVideo; do
     expected=$(git ls-files --stage -- "$path" | awk '$1 == "160000" { print $2 }')
     actual=$(git -C "$path" rev-parse HEAD 2>/dev/null || true)
     if [[ -z "$expected" || "$actual" != "$expected" ]]; then
@@ -117,6 +118,9 @@ wfLoadExtension( 'PageFormsWikidebates' );
 wfLoadExtension( 'Flow' );
 wfLoadExtension( 'Wikidebates' );
 wfLoadExtension( 'AbuseFilter' );
+wfLoadExtension( 'EmbedVideo' );
+// CI must not contact external video or thumbnail services.
+$wgEmbedVideoFetchExternalThumbnails = false;
 PHP
 export MW_CONFIG_FILE="$config/LocalSettings.php"
 # Flow ships abstract schema JSON but no pre-generated SQLite SQL file.
@@ -138,3 +142,9 @@ vendor/bin/phpunit extensions/AbuseFilter/tests/phpunit/unit/SpecsFormatterTest.
 vendor/bin/phpunit extensions/AbuseFilter/tests/phpunit/unit/Parser/TokenizerTest.php
 vendor/bin/phpunit extensions/AbuseFilter/tests/phpunit/unit/Special/SpecialAbuseFilterTest.php
 vendor/bin/phpunit extensions/AbuseFilter/tests/phpunit/integration/Special/SpecialAbuseFilterTest.php
+
+# Exercise the exact pinned EmbedVideo parser/consent/CSP policy on MW 1.43/PHP 8.4.
+vendor/bin/phpunit --filter 'testParseEVLRespectsEnabledServices|testParseEVLAllowsServiceAliases|testParseAutoplayPolicy|testParseYouTubeUrlWithQueryArguments' \
+	extensions/EmbedVideo/tests/phpunit/EmbedVideoTest.php
+vendor/bin/phpunit --filter 'testAddFunctionHooksPartial' \
+	extensions/EmbedVideo/tests/phpunit/EmbedVideoHooksTest.php
