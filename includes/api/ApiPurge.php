@@ -87,7 +87,7 @@ class ApiPurge extends ApiBase {
 			$purgeAuthStatus = PermissionStatus::newEmpty();
 			if ( $authority->authorizeAction( 'purge', $purgeAuthStatus ) ) {
 				// Directly purge and skip the UI part of purge()
-				$page->doPurge();
+				$page->doExplicitPurge();
 				$r['purged'] = true;
 			} else {
 				if ( $purgeAuthStatus->isRateLimitExceeded() ) {

@@ -51,7 +51,7 @@ class PurgeAction extends FormAction {
 			return Status::wrap( $status );
 		}
 
-		return $page->doPurge();
+		return $page->doExplicitPurge();
 	}
 
 	public function show() {

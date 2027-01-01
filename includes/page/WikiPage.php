@@ -1205,6 +1205,20 @@ class WikiPage implements Stringable, Page, PageRecord {
 	}
 
 	/**
+	 * Explicit refresh requested by the user or a targeted maintenance action.
+	 * Internal dependant purges still use doPurge() without this notification.
+	 */
+	public function doExplicitPurge(): bool {
+		if ( !$this->doPurge() ) {
+			return false;
+		}
+		MediaWikiServices::getInstance()->getHookContainer()->run(
+			'WikidebatesAfterExplicitPagePurge', [ $this ]
+		);
+		return true;
+	}
+
+	/**
 	 * Insert a new empty page record for this article.
 	 * This *must* be followed up by creating a revision
 	 * and running $this->updateRevisionOn( ... );
