@@ -100,6 +100,8 @@ export MW_CONFIG_FILE="$config/LocalSettings.php"
 vendor/bin/phpunit --filter 'testCheckLastModified|testClientCache' tests/phpunit/includes/Output/OutputPageTest.php
 # Verify source-history withdrawal at the actual native mutation boundaries.
 vendor/bin/phpunit tests/phpunit/integration/WikidebatesSourceHistoryFenceTest.php
+# Verify daily reports with a real test database and intercepted mail delivery.
+vendor/bin/phpunit tests/phpunit/maintenance/DailyRecentChangesMailTest.php
 cat >> "$config/LocalSettings.php" <<'PHP'
 $wgMainCacheType = CACHE_NONE;
 $wgParserCacheType = CACHE_NONE;
