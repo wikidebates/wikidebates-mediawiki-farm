@@ -99,10 +99,17 @@ class Hooks {
 	 * even if CDN URL purging was skipped or disabled by configuration.
 	 */
 	public static function onArticleRevisionVisibilitySet($title, $ids, $changes): void {
-		if (MediaWikiServices::getInstance()->getMainConfig()->get('MinervaFileCacheDirectory')) {
-			try { self::store()->invalidate($title->getPrefixedDBkey()); }
-			catch (\Throwable $e) { self::logFailure('visibility-invalidation', $e); }
+		$indirect = false;
+		try {
+			$policy = \MediaWiki\Extension\Wikidebates\Reading\FileReplayPolicy::class;
+			$reading = \MediaWiki\Extension\Wikidebates\Reading\ReadingHooks::class;
+			$indirect = is_callable([$reading, 'onlyVisibilityRestored']) &&
+				$reading::onlyVisibilityRestored($changes) &&
+				is_callable([$policy, 'indirectForTitle']) && $policy::indirectForTitle($title);
+		} catch (\Throwable $e) {
+			self::logFailure('visibility-policy', $e);
 		}
+		self::invalidateTitle($title, $indirect);
 	}
 
 	public static function logFailure(string $operation, \Throwable $e): void {

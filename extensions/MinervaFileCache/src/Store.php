@@ -586,12 +586,15 @@ class Store {
 	 * with complete source visibility and explicit hard event handlers may
 	 * choose this operation instead of invalidate().
 	 */
-	public function invalidateIndirect(string $page): void {
-		$dir = $this->pageDirectory($page);
+	public function invalidateIndirect(string $page, ?string $expectedGeneration = null): void {
+		$dir = $this->pageDirectory($page, $expectedGeneration === null);
+		if ($expectedGeneration !== null && !is_file($dir . '/generation')) { return; }
 		$lock = $this->lock($dir, 'page.lock', LOCK_EX);
 		if (!$lock) { throw new \RuntimeException('Cannot lock indirect invalidation'); }
 		try {
 			$current = @file_get_contents($dir . '/generation');
+			// A late publisher must not fence a newer generation.
+			if ($expectedGeneration !== null && $current !== $expectedGeneration) { return; }
 			$next = bin2hex(random_bytes(16));
 			$retained = is_string($current) && preg_match('/\A[a-f0-9]{32}\z/D', $current)
 				? $this->retainedGeneration($dir, $current) : $next;

@@ -630,7 +630,13 @@ try {
 		$replayBody, [], time() + 300, false, $replayProof, $replayV3), 'New publication joins stable retention generation');
 	$other = $replay->readSealedCandidate('Replay', 'other', true);
 	check($other['retained_generation'] === $sourceOriginal['generation'], 'New immutable envelope binds retained generation');
-	$replay->invalidateIndirect('Replay');
+	// Late post-publication race from a superseded generation is a no-op.
+	$replay->invalidateIndirect('Replay', $oldWriter);
+	check($replay->read('Replay', 'other', $replayNew)['generation'] === $freshWriter,
+		'A late older writer does not advance the newer generation');
+	$replay->invalidateIndirect('Replay', $freshWriter);
+	check($replay->read('Replay', 'other', $replayNew)['generation'] !== $freshWriter,
+		'Matching public identity race fences in-flight strict writes');
 	check($replay->readSealedCandidate('Replay', 'vector', true) === $sourceOriginal &&
 		$replay->readSealedCandidate('Replay', 'other', true) === $other, 'Repeated purge preserves both original publications');
 	check($replayFacts($replayPath) === $sourceFacts, 'Repeated purge preserves file facts');

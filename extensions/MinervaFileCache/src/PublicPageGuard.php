@@ -15,8 +15,13 @@ use MediaWiki\Title\Title;
  */
 final class PublicPageGuard {
 	public static function matches(Title $title, int $revisionId, string $touched): bool {
+		return self::status($title, $revisionId, $touched) === 'match';
+	}
+
+	/** Keep visibility vetoes distinct from a harmless identity race. */
+	public static function status(Title $title, int $revisionId, string $touched): string {
 		if (!$title->canExist() || $revisionId < 1 || $touched === '') {
-			return false;
+			return 'not-public';
 		}
 		$services = MediaWikiServices::getInstance();
 		$db = $services->getConnectionProvider()->getPrimaryDatabase();
@@ -30,14 +35,13 @@ final class PublicPageGuard {
 			[],
 			['revision' => ['JOIN', 'rev_id = page_latest AND rev_page = page_id']]
 		);
-		if (!$page || (int)$page->page_id < 1 ||
-			(int)$page->page_latest !== $revisionId ||
-			(string)$page->page_touched !== $touched ||
-			(int)$page->page_is_redirect !== 0 ||
-			(int)$page->rev_deleted !== 0) {
-			return false;
+		if (!$page || (int)$page->page_id < 1 || (int)$page->page_latest < 1 ||
+			(int)$page->page_is_redirect !== 0 || (int)$page->rev_deleted !== 0 ||
+			!$services->getPermissionManager()->userCan('read',
+				$services->getUserFactory()->newAnonymous(), $title)) {
+			return 'not-public';
 		}
-		return $services->getPermissionManager()->userCan('read',
-			$services->getUserFactory()->newAnonymous(), $title);
+		return (int)$page->page_latest === $revisionId && (string)$page->page_touched === $touched
+			? 'match' : 'changed';
 	}
 }
