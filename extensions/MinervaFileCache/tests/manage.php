@@ -67,7 +67,20 @@ if ($operation === 'initialize') {
 		->moveIfAllowed($user, 'Disposable test');
 	if (!$status->isOK()) { throw new RuntimeException('Move failed'); }
 } elseif ($operation === 'purge') {
-	$services->getWikiPageFactory()->newFromTitle(Title::newFromText('Cache study argument'))->doPurge();
+	$page = $services->getWikiPageFactory()->newFromTitle(Title::newFromText('Cache study argument'));
+	$seen = 0;
+	$services->getHookContainer()->register('WikidebatesAfterExplicitPagePurge',
+		static function ($purged) use ($page, &$seen): void {
+			if ($purged !== $page) { throw new RuntimeException('Unexpected explicit purge subject'); }
+			$seen++;
+		});
+	if (!$page->doPurge() || $seen !== 0 || !$page->doExplicitPurge() || $seen !== 1) {
+		throw new RuntimeException('Only a successful explicit purge must emit the subject hook');
+	}
+	$services->getHookContainer()->register('ArticlePurge', static fn($page): bool => false);
+	if ($page->doExplicitPurge() || $seen !== 1) {
+		throw new RuntimeException('Refused native purge must not emit the explicit subject hook');
+	}
 } elseif ($operation === 'visibility-hook') {
 	// Exercise the real postcommit hook dispatch and physical file deletion,
 	// without changing any revision visibility in the disposable test wiki.

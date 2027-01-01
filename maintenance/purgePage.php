@@ -65,7 +65,7 @@ class PurgePage extends Maintenance {
 			return;
 		}
 
-		if ( $page->doPurge() ) {
+		if ( $page->doExplicitPurge() ) {
 			$this->output( "Purged {$titleText}\n" );
 		} else {
 			$this->error( "Purge failed for {$titleText}" );
