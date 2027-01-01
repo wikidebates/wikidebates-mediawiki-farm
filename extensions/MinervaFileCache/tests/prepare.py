@@ -8,6 +8,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import shutil
 
 SOURCES = {
 	"mediawiki": ("mediawiki", "8c65f3e15450df456092626693350a8c729bd003"),
@@ -31,6 +32,12 @@ def prepare(root: Path) -> None:
 		subprocess.run([
 			"git", "-C", str(checkout), "checkout", "--quiet", "--detach", "FETCH_HEAD"
 		], check=True)
+
+	# This laboratory otherwise uses pinned upstream MediaWiki. Exercise the
+	# real Farm implementation of explicit page purges, not a synthetic hook.
+	farm = Path(__file__).resolve().parents[3]
+	shutil.copyfile(farm / "includes/page/WikiPage.php",
+		root / "mediawiki/includes/page/WikiPage.php")
 
 	for relative, target in {
 		"vendor": "../vendor",
