@@ -63,7 +63,7 @@
 				{
 					"name": "Check out pinned combined-extension dependencies for EN",
 					"if": "${{ matrix.language == 'en' }}",
-					"run": "git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- extensions/VisualEditor extensions/Echo extensions/AbuseFilter"
+					"run": "git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init --depth 1 -- extensions/VisualEditor extensions/Echo extensions/AbuseFilter extensions/EmbedVideo"
 				},
 				{
 					"name": "Exercise the actual combined-extension installation without SMW",
