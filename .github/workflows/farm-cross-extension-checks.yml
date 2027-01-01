@@ -15,6 +15,7 @@ on:
       - 'extensions/VisualEditor'
       - 'extensions/Echo'
       - 'extensions/AbuseFilter'
+      - 'extensions/EmbedVideo'
       - 'skins/MinervaNeue'
       - 'extensions/PageFormsWikidebates/**'
       - 'extensions/Flow/**'
@@ -44,6 +45,7 @@ on:
       - 'extensions/VisualEditor'
       - 'extensions/Echo'
       - 'extensions/AbuseFilter'
+      - 'extensions/EmbedVideo'
       - 'skins/MinervaNeue'
       - 'extensions/PageFormsWikidebates/**'
       - 'extensions/Flow/**'
@@ -82,7 +84,8 @@ jobs:
             extensions/Wikidebates \
             extensions/VisualEditor \
             extensions/Echo \
-            extensions/AbuseFilter
+            extensions/AbuseFilter \
+            extensions/EmbedVideo
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
