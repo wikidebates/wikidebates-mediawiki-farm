@@ -103,9 +103,9 @@ class Hooks {
 		try {
 			$policy = \MediaWiki\Extension\Wikidebates\Reading\FileReplayPolicy::class;
 			$reading = \MediaWiki\Extension\Wikidebates\Reading\ReadingHooks::class;
-			$indirect = is_callable([$reading, 'onlyVisibilityRestored']) &&
-				$reading::onlyVisibilityRestored($changes) &&
-				is_callable([$policy, 'indirectForTitle']) && $policy::indirectForTitle($title);
+			$indirect = is_callable([$reading, 'visibilityMayRetain']) &&
+				is_callable([$policy, 'indirectForTitle']) && $policy::indirectForTitle($title) &&
+				$reading::visibilityMayRetain($title, $changes);
 		} catch (\Throwable $e) {
 			self::logFailure('visibility-policy', $e);
 		}
