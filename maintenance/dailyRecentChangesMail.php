@@ -49,7 +49,10 @@ class DailyRecentChangesMail extends Maintenance {
 		$dbr = $services->getConnectionProvider()->getReplicaDatabase();
 		$titleFactory = $services->getTitleFactory();
 
-		$rows = $dbr->newSelectQueryBuilder()
+		// Optional list of canonical user names, configured in private LocalSettings.php.
+		$excludedUsers = $GLOBALS['wgWikidebatesDailyRecentChangesExcludedUsers'] ?? [];
+
+		$query = $dbr->newSelectQueryBuilder()
 			->select( [
 				'rc_timestamp',
 				'rc_namespace',
@@ -68,7 +71,13 @@ class DailyRecentChangesMail extends Maintenance {
 			->leftJoin( 'comment', null, 'comment_id = rc_comment_id' )
 			->where( [
 				'rc_bot' => 0,
-			] )
+			] );
+
+		if ( $excludedUsers ) {
+			$query->andWhere( $dbr->expr( 'actor_name', '!=', array_values( $excludedUsers ) ) );
+		}
+
+		$rows = $query
 			->andWhere( $dbr->expr( 'rc_timestamp', '>=', $startMw ) )
 			->andWhere( $dbr->expr( 'rc_timestamp', '<', $endMw ) )
 			->orderBy( 'rc_timestamp', 'ASC' )
@@ -109,19 +118,18 @@ class DailyRecentChangesMail extends Maintenance {
 
 		$dateLabel = $start->format( 'd/m/Y' );
 
-		if ( !$changes ) {
-			$this->output( "Aucune modification récente le $dateLabel : aucun mail envoyé.\n" );
-
-			return;
-		}
-
-		$changeCount = count( $changes );
-		$changeLabel = $changeCount > 1 ? 'modifications' : 'modification';
 		$subjectPrefix = $wiki === 'fr' ? 'Résumé quotidien' : 'Daily summary (' . $wiki . ')';
-		$subject = $subjectPrefix . ' — ' . $changeCount . " $changeLabel le $dateLabel";
+		$changeCount = count( $changes );
 
-		$body = "Modifications récentes du $dateLabel\n";
-		$body .= str_repeat( '=', 40 ) . "\n\n";
+		if ( $changeCount === 0 ) {
+			$subject = $subjectPrefix . " — aucune modification le $dateLabel";
+			$body = "Aucune modification le $dateLabel.\n";
+		} else {
+			$changeLabel = $changeCount > 1 ? 'modifications' : 'modification';
+			$subject = $subjectPrefix . ' — ' . $changeCount . " $changeLabel le $dateLabel";
+
+			$body = "Modifications récentes du $dateLabel\n";
+			$body .= str_repeat( '=', 40 ) . "\n\n";
 
 			$groupTitles = [
 				'page-deletions' => 'Suppressions de pages',
@@ -259,6 +267,7 @@ class DailyRecentChangesMail extends Maintenance {
 				$body .= implode( "\n", $groupedChanges[$groupKey] );
 				$body .= "\n";
 			}
+		}
 
 		foreach ( $recipients as $recipient ) {
 			$status = \UserMailer::send(
