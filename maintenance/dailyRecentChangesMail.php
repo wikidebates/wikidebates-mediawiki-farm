@@ -161,7 +161,8 @@ class DailyRecentChangesMail extends Maintenance {
 				$time = $date->format( 'H:i' );
 				$title = $change['title'];
 				$user = $change['user'];
-				$comment = $change['comment'];
+				// The mail body is plain text; decode stored HTML entities exactly once.
+				$comment = html_entity_decode( $change['comment'], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 				$url = $change['url'];
 				$type = (int)$change['type'];
 				$logType = $change['log_type'] ?? '';
