@@ -870,6 +870,7 @@ class WikiImporter {
 
 		$skip = false;
 		$badTitle = false;
+		$previousSubject = null;
 
 		while ( $skip ? $this->reader->next() : $this->reader->read() ) {
 			if ( $this->reader->nodeType == XMLReader::END_ELEMENT &&
@@ -906,6 +907,10 @@ class WikiImporter {
 
 					// $title is either an array of two titles or false.
 					if ( is_array( $title ) ) {
+						// Local identity, never the source XML's revision or page IDs.
+						$page = $this->wikiPageFactory->newFromTitle( $title[0] );
+						$page->loadPageData( IDBAccessObject::READ_LATEST );
+						$previousSubject = [ (int)$page->getId(), (int)$page->getLatest() ];
 						$this->pageCallback( $title );
 						[ $pageInfo['_title'], $foreignTitle ] = $title;
 					} else {
@@ -935,6 +940,7 @@ class WikiImporter {
 		if ( array_key_exists( '_title', $pageInfo ) ) {
 			/** @var Title $title */
 			$title = $pageInfo['_title'];
+			$pageInfo['_wikidebatesPreviousSubject'] = $previousSubject;
 			$this->pageOutCallback(
 				$title,
 				// @phan-suppress-next-line PhanPossiblyUndeclaredVariable Set together with _title key

@@ -209,12 +209,18 @@ trait CacheView {
 					$expires, $snapshot['fresh'] ?? false)) {
 					$this->diagnostic('BYPASS', 'not-stored');
 				} else {
-					// If visibility changes during atomic publication, evict
-					// the new generation instead of retaining that HTML.
-					if (!PublicPageGuard::matches($this->getTitle(),
-						$identity['revision'], (string)$identity['touched'])) {
-						$store->invalidate($page);
-						$this->diagnostic('BYPASS', 'not-public');
+					// If identity changes during atomic publication, fence
+					// that write generation without destroying reviewed variants.
+					// Actual or uncertain loss of visibility still revokes all files.
+					$status = PublicPageGuard::status($this->getTitle(),
+						$identity['revision'], (string)$identity['touched']);
+					if ($status !== 'match') {
+						if ($status === 'changed') {
+							$store->invalidateIndirect($page, $snapshot['generation']);
+						} else {
+							$store->invalidate($page);
+						}
+						$this->diagnostic('BYPASS', $status);
 					} else {
 						$this->privateResponse();
 					}

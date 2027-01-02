@@ -87,13 +87,21 @@ namespace {
 		'Stale revision ID is rejected');
 	$check(!PublicPageGuard::matches($title, 25, '20261122120001'),
 		'Stale page_touched is rejected');
+	$check(PublicPageGuard::status($title, 25, '20261122120001') === 'changed',
+		'Touch-only race is distinguished from lost visibility');
+	$check(PublicPageGuard::status($title, 26, '20261122120000') === 'changed',
+		'Public revision race is distinguished from lost visibility');
 	foreach ([1, 2, 4, 8, 15] as $mask) {
 		$db->revision->rev_deleted = $mask;
 		$check(!$allowed(), 'RevisionDelete bit ' . $mask . ' vetoes existing HIT');
+		$check(PublicPageGuard::status($title, 26, '20261122120001') === 'not-public',
+			'Identity mismatch cannot mask visibility reduction');
 	}
 	$db->revision->rev_deleted = 0;
 	$permission->allow = false;
 	$check(!$allowed(), 'Anonymous read revocation vetoes existing HIT');
+	$check(PublicPageGuard::status($title, 26, '20261122120001') === 'not-public',
+		'Identity mismatch cannot mask permission loss');
 	$permission->allow = true;
 	$check($allowed(), 'Read permission restoration allows same visible revision');
 	$db->page->page_is_redirect = 1;
