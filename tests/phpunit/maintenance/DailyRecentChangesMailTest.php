@@ -45,7 +45,7 @@ class DailyRecentChangesMailTest extends MaintenanceBaseTestCase {
 		}
 		if ( $otherEdit ) {
 			$this->assertStatusGood( $this->editPage(
-				$page, 'Other content', 'Other summary', NS_MAIN, $other
+				$page, 'Other content', 'Other summary: c&#39;est &eacute; &#x0153; &amp; &lt;b&gt; café &amp;#39; &unknown;', NS_MAIN, $other
 			) );
 		}
 
@@ -67,7 +67,7 @@ class DailyRecentChangesMailTest extends MaintenanceBaseTestCase {
 			if ( $otherEdit ) {
 				$this->assertSame( "Résumé quotidien — 1 modification le $date", $subject );
 				$this->assertStringContainsString( 'Modifications de contenus (1)', $body );
-				$this->assertStringContainsString( 'Other summary', $body );
+				$this->assertStringContainsString( "Résumé : Other summary: c'est é œ & <b> café &#39; &unknown;\n", $body );
 			} else {
 				$this->assertSame( "Résumé quotidien — aucune modification le $date", $subject );
 				$this->assertSame( "Aucune modification le $date.\n", $body );
